@@ -5,7 +5,6 @@ using System.Threading.Tasks;
 using Assets.Scripts;
 using Assets.Scripts.Flight;
 using Assets.Scripts.Flight.Proximity;
-using SP2TerrainDiffusion.Backend;
 using SP2TerrainDiffusion.Maps;
 using SP2TerrainDiffusion.Wind;
 using SP2TerrainDiffusion.Worlds;
@@ -13,77 +12,67 @@ using UnityEngine;
 
 namespace SP2TerrainDiffusion.Ground
 {
-    // One flight in a procedural-only world: builds the terrain around the spawn, keeps it registered with the game, feeds the wind, and
-    // cleans everything up when the scene changes or the plugin is reloaded.
-    // P4: the ground is the generator's raw output around the start found by the server (BlockTerrain), on a fixed grid of tiles; blocks
-    // not on disk yet are asked from the server and their tiles built when they arrive. Without a start point it is P3's test island.
-    // P5 replaces the fixed grid with streaming.
+    // One flight with generated ground: builds it, keeps it registered with the game, feeds the wind, and cleans everything up when the
+    // scene changes or the plugin is reloaded. Three kinds:
+    //   Generated  "Procedural only" with a start point: the Streamer, started synchronously around the spawn.
+    //   Hybrid     "Vanilla + procedural": the default map with its islands, the Streamer around them (kept clear by the HybridMask).
+    //   Test       "Procedural only" before the server found a start point: P3's test island.
     internal static class TdFlight
     {
         public const int GroundLayer = 20;   // the game's terrain layer (raycasts for landing gear, spawn, camera)
 
-        private sealed class TileHeights
-        {
-            public float[,] Normalized;
-            public float BaseY, SizeY, Min, Max;
-            public double Ms;
-        }
+        private enum Kind { None, Test, Generated, Hybrid }
 
-        private sealed class Tile
-        {
-            public Vector2Int Key;
-            public float X0, Z0;
-            public bool Built, Partial;
-            public Terrain Terrain;
-            public TerrainData Data;
-            public Task<TileHeights> Job;
-        }
-
-        private sealed class Fetch
-        {
-            public Task<ServerReply> Task;
-            public float RetryAt;
-        }
-
+        private static Kind kind;
+        private static WorldDefinition world;
         private static TdMap map;
-        private static IHeightField ground;
         private static TestTerrain test;
-        private static BlockTerrain blockField;
+        private static HybridMask mask;
+        private static Streamer streamer;
         private static GameObject root;
-        private static readonly Dictionary<Vector2Int, Tile> tiles = new Dictionary<Vector2Int, Tile>();
-        private static readonly Dictionary<Vector2Int, Fetch> fetches = new Dictionary<Vector2Int, Fetch>();
-        private static readonly List<Vector2Int> missingScratch = new List<Vector2Int>();
+        private static readonly List<TerrainData> testDatas = new List<TerrainData>();
         private static bool built;
-        private static float nextAdoptCheck, nextServerAsk, nextMissingScan;
+        private static float nextAdoptCheck;
 
-        public static bool IsActive => map != null;
-
-        // The ground's height function (test island or generated blocks).
-        public static IHeightField Field => ground;
+        public static bool IsActive => kind != Kind.None;
 
         public static GameObject Root => root;
 
-        // The map is loading (TdMap.LoadMap). Nothing can be built yet: the floating origin does not exist.
+        // The ground's height function (test island or streamed ground).
+        public static IHeightField Field => streamer != null ? streamer.Field : test;
+
+        // The procedural map is loading (TdMap.LoadMap). Nothing can be built yet: the floating origin does not exist.
         public static void Begin(TdMap tdMap)
         {
             End("new flight");
             map = tdMap;
+            world = tdMap.World;
             if (tdMap.Spawn != null)
             {
-                blockField = new BlockTerrain(WorldStore.FolderOf(tdMap.World.Id), tdMap.World.Seed);
-                ground = blockField;
+                kind = Kind.Generated;
             }
             else
             {
+                kind = Kind.Test;
                 test = new TestTerrain();
-                ground = test;
             }
+        }
+
+        // A "Vanilla + procedural" flight on the default map (called while the scene loads).
+        public static void BeginHybrid(WorldDefinition hybridWorld)
+        {
+            End("new flight");
+            world = hybridWorld;
+            kind = Kind.Hybrid;
+            string source;
+            mask = HybridMask.Load(out source);
+            Log.Info("[STREAM] '" + hybridWorld.Name + "' vanilla + procedural: " + mask.Text + " (" + source + ")");
         }
 
         // Called by the spawn guard before the aircraft is placed, and by Tick: builds what is missing near the position.
         public static void EnsureAround(Vector3 absolutePosition, float radius)
         {
-            if (!IsActive || built) return;
+            if (!IsActive || built || kind == Kind.Hybrid) return;   // hybrid: the aircraft starts on a vanilla island
             Build();
         }
 
@@ -96,24 +85,59 @@ namespace SP2TerrainDiffusion.Ground
             }
             if (!built && FloatingOriginScript.Instance != null && ProximityLoader.Instance != null && GameWorld.Instance != null) Build();
             if (!built) return;
-            if (blockField != null) TickBlocks();
-            WindHeightmapFeeder.Tick(ground);
+
+            Vector2 camera;
+            bool haveCamera = CameraPosition(out camera);
+            if (streamer != null && haveCamera) streamer.Tick(camera);
+
+            if (kind == Kind.Hybrid)
+            {
+                // Near the vanilla islands their own slope-wind map stays; farther out ours replaces it.
+                bool ours = haveCamera && mask.Distance(camera.x, camera.y) > TdConfig.HybridWindKeepVanillaKm.Value * 1000f;
+                if (ours) WindHeightmapFeeder.Tick(Field);
+                else WindHeightmapFeeder.RestoreVanilla();
+            }
+            else
+            {
+                WindHeightmapFeeder.Tick(Field);
+            }
             ThermalSpawner.Tick(test);
         }
 
-        // After F6 in flight the new copy of the plugin finds the map of the old one: take the flight over so the new code runs.
+        // Absolute x/z of the camera (the aircraft in normal flight).
+        public static bool CameraPosition(out Vector2 xz)
+        {
+            xz = Vector2.zero;
+            Camera camera = Camera.main;
+            if (camera == null || GameWorld.Instance == null) return false;
+            Vector3 p = camera.transform.position + GameWorld.Instance.FloatingOriginOffset;
+            xz = new Vector2(p.x, p.z);
+            return true;
+        }
+
+        // After F6 in flight the new copy of the plugin finds the flight of the old one: take it over so the new code runs.
         private static void TryAdopt()
         {
             if (Time.unscaledTime < nextAdoptCheck) return;
             nextAdoptCheck = Time.unscaledTime + 1f;
             Assets.Scripts.Game game = Assets.Scripts.Game.Instance;
-            if (game == null || !TdMap.IsOurs(game.CurrentMap) || FloatingOriginScript.Instance == null || ProximityLoader.Instance == null) return;
+            if (game == null || game.CurrentMap == null || FloatingOriginScript.Instance == null || ProximityLoader.Instance == null) return;
             if (UnityEngine.SceneManagement.SceneManager.GetActiveScene().name != "Terrain") return;
-            string id = game.CurrentMap.MapId.Substring(TdMap.IdPrefix.Length);
-            WorldDefinition world = WorldStore.Get(id);
-            if (world == null) return;
-            Log.Info("[MAP] taking over the flight in '" + world.Name + "' after a reload");
-            Begin(new TdMap(world));
+            if (TdMap.IsOurs(game.CurrentMap))
+            {
+                string id = game.CurrentMap.MapId.Substring(TdMap.IdPrefix.Length);
+                WorldDefinition w = WorldStore.Get(id);
+                if (w == null) return;
+                Log.Info("[MAP] taking over the flight in '" + w.Name + "' after a reload");
+                Begin(new TdMap(w));
+            }
+            else if (game.CurrentMap.MapId == "DefaultMap" && !Flow.WorldSession.MultiplayerIntent)
+            {
+                WorldDefinition w = WorldStore.Current;
+                if (w == null || w.Mode != WorldMode.Hybrid) return;
+                Log.Info("[MAP] taking over the vanilla + procedural flight in '" + w.Name + "' after a reload");
+                BeginHybrid(w);
+            }
         }
 
         private static void Build()
@@ -135,8 +159,22 @@ namespace SP2TerrainDiffusion.Ground
                 root.transform.SetParent(origin.transform, false);
                 root.transform.position = -GameWorld.Instance.FloatingOriginOffset;   // children use absolute coordinates
 
-                if (test != null) BuildTestIsland(look, clock, lookMs);
-                else BuildGenerated(look, clock, lookMs);
+                switch (kind)
+                {
+                    case Kind.Test:
+                        BuildTestIsland(look, clock, lookMs);
+                        break;
+                    case Kind.Generated:
+                        streamer = new Streamer(world, root, null);
+                        Vector3 start = map.StartPoint;
+                        streamer.Start(new Vector2(start.x, start.z), true);
+                        Log.Info("[GROUND] '" + world.Name + "' starts at " + map.Spawn.Text + "; look " + (look ? "SP2" : "plain") + " (" +
+                                 lookMs.ToString("0") + " ms); game terrains: " + ProximityLoader.Instance.Terrains.Count);
+                        break;
+                    case Kind.Hybrid:
+                        streamer = new Streamer(world, root, mask);   // starts at the camera on the first Tick
+                        break;
+                }
             }
             catch (Exception e)
             {
@@ -144,141 +182,52 @@ namespace SP2TerrainDiffusion.Ground
             }
         }
 
+        // ---- P3's test island ---------------------------------------------------------------------------------------------------
+
         private static void BuildTestIsland(bool look, Stopwatch clock, double lookMs)
         {
             int r = TdConfig.TestGridRadius.Value;
             float size = TdConfig.TestTileSize.Value;
             int res = TdConfig.TestHeightmapResolution.Value;
-            List<Tile> wanted = new List<Tile>();
+            float baseY = TestTerrain.SeaFloor - 5f;
+            float sizeY = test.MaxHeight - baseY + 10f;
+            List<Vector2Int> keys = new List<Vector2Int>();
             for (int gz = -r; gz <= r; gz++)
             for (int gx = -r; gx <= r; gx++)
+                keys.Add(new Vector2Int(gx, gz));
+            TestTerrain shape = test;
+            Task<float[,]>[] jobs = new Task<float[,]>[keys.Count];
+            for (int k = 0; k < keys.Count; k++)
             {
-                Tile t = new Tile { Key = new Vector2Int(gx, gz), X0 = (gx - 0.5f) * size, Z0 = (gz - 0.5f) * size };
-                tiles[t.Key] = t;
-                wanted.Add(t);
+                float x0 = (keys[k].x - 0.5f) * size, z0 = (keys[k].y - 0.5f) * size;
+                jobs[k] = Task.Run(() =>
+                {
+                    float[,] h = new float[res, res];
+                    float step = size / (res - 1);
+                    for (int iz = 0; iz < res; iz++)
+                    for (int ix = 0; ix < res; ix++)
+                        h[iz, ix] = Mathf.Clamp01((shape.Height(x0 + ix * step, z0 + iz * step) - baseY) / sizeY);
+                    return h;
+                });
             }
-            BuildNow(wanted, size, res, look);
-            Log.Info("[GROUND] test island built: " + wanted.Count + " tiles of " + size.ToString("0") + " m (" + res + "²), " + test.Describe + "; " +
+            Task.WaitAll(jobs);
+            for (int k = 0; k < keys.Count; k++)
+                BuildTestTile(keys[k], (keys[k].x - 0.5f) * size, (keys[k].y - 0.5f) * size, size, baseY, sizeY, jobs[k].Result, look);
+            Terrain.SetConnectivityDirty();
+            Physics.SyncTransforms();
+            Log.Info("[GROUND] test island built: " + keys.Count + " tiles of " + size.ToString("0") + " m (" + res + "²), " + test.Describe + "; " +
                      (look ? "SP2 look" : "plain material") + "; " + clock.Elapsed.TotalMilliseconds.ToString("0") + " ms (look " +
                      lookMs.ToString("0") + " ms); game terrains: " + ProximityLoader.Instance.Terrains.Count);
         }
 
-        // The tiles of the fixed grid around the start. Tiles whose blocks are all there are built now (heights on worker threads); the
-        // spawn's own tiles are built even with blocks missing (filled in when they arrive); the rest wait for the server.
-        private static void BuildGenerated(bool look, Stopwatch clock, double lookMs)
+        private static void BuildTestTile(Vector2Int key, float x0, float z0, float size, float baseY, float sizeY, float[,] heights, bool look)
         {
-            float size = Mathf.Max(100f, TdConfig.GroundTileSize.Value);
-            int res = TdConfig.GroundHeightmapResolution.Value;
-            int r = Mathf.Clamp(TdConfig.GroundGridRadius.Value, 0, 8);
-            Vector3 start = map.StartPoint;
-            int cx = Mathf.FloorToInt(start.x / size), cz = Mathf.FloorToInt(start.z / size);
-            float guard = TdConfig.SpawnGuardRadius.Value;
-
-            List<Tile> now = new List<Tile>();
-            int waiting = 0;
-            for (int tz = cz - r; tz <= cz + r; tz++)
-            for (int tx = cx - r; tx <= cx + r; tx++)
-            {
-                Tile t = new Tile { Key = new Vector2Int(tx, tz), X0 = tx * size, Z0 = tz * size };
-                tiles[t.Key] = t;
-                missingScratch.Clear();
-                blockField.Missing(t.X0, t.Z0, t.X0 + size, t.Z0 + size, missingScratch);
-                bool nearSpawn = DistanceToRect(start, t.X0, t.Z0, size) <= guard;
-                if (missingScratch.Count == 0 || nearSpawn)
-                {
-                    t.Partial = missingScratch.Count > 0;
-                    now.Add(t);
-                }
-                else
-                {
-                    waiting++;
-                }
-            }
-            BuildNow(now, size, res, look);
-
-            int partial = 0;
-            float lo = float.MaxValue, hi = float.MinValue;
-            foreach (Tile t in now)
-            {
-                if (t.Partial) partial++;
-                if (t.Data != null)
-                {
-                    lo = Mathf.Min(lo, t.Terrain.transform.localPosition.y);
-                    hi = Mathf.Max(hi, t.Terrain.transform.localPosition.y + t.Data.size.y);
-                }
-            }
-            Log.Info("[GROUND] generated ground around the start " + map.Spawn.Text + ": " + now.Count + " of " + tiles.Count + " tiles of " +
-                     size.ToString("0") + " m (" + res + "²) built in " + clock.Elapsed.TotalMilliseconds.ToString("0") + " ms (look " +
-                     lookMs.ToString("0") + " ms), heights " + (now.Count > 0 ? lo.ToString("0") + ".." + hi.ToString("0") + " m" : "-") +
-                     (partial > 0 ? "; " + partial + " built with blocks still missing" : "") + (waiting > 0 ? "; " + waiting + " wait for the server" : "") +
-                     "; " + blockField.Loaded + " block(s) read from disk; game terrains: " + ProximityLoader.Instance.Terrains.Count);
-        }
-
-        private static float DistanceToRect(Vector3 p, float x0, float z0, float size)
-        {
-            float dx = Mathf.Max(0f, Mathf.Max(x0 - p.x, p.x - (x0 + size)));
-            float dz = Mathf.Max(0f, Mathf.Max(z0 - p.z, p.z - (z0 + size)));
-            return Mathf.Sqrt(dx * dx + dz * dz);
-        }
-
-        // Heights of all tiles in parallel, then the terrains on the main thread.
-        private static void BuildNow(List<Tile> list, float size, int res, bool look)
-        {
-            IHeightField f = ground;
-            float floor = TdConfig.SeaFloorClamp.Value;
-            Task<TileHeights>[] jobs = new Task<TileHeights>[list.Count];
-            for (int k = 0; k < list.Count; k++)
-            {
-                Tile t = list[k];
-                jobs[k] = Task.Run(() => Sample(f, t.X0, t.Z0, size, res, floor));
-            }
-            Task.WaitAll(jobs);
-            for (int k = 0; k < list.Count; k++)
-            {
-                list[k].Built = true;
-                CreateTerrain(list[k], size, jobs[k].Result, look);
-            }
-            Terrain.SetConnectivityDirty();
-            Physics.SyncTransforms();
-        }
-
-        // Off the main thread: the tile's heights, normalised to its own vertical range (keeps the 16-bit heightmap precise).
-        private static TileHeights Sample(IHeightField f, float x0, float z0, float size, int res, float floor)
-        {
-            Stopwatch clock = Stopwatch.StartNew();
-            float[,] h = new float[res, res];
-            float step = size / (res - 1);
-            float min = float.MaxValue, max = float.MinValue;
-            for (int iz = 0; iz < res; iz++)
-            {
-                float z = z0 + iz * step;
-                for (int ix = 0; ix < res; ix++)
-                {
-                    float v = f.Height(x0 + ix * step, z);
-                    if (v < floor) v = floor;
-                    h[iz, ix] = v;
-                    if (v < min) min = v;
-                    if (v > max) max = v;
-                }
-            }
-            float baseY = min - 1f;
-            float sizeY = Mathf.Max(2f, max - min + 2f);
-            for (int iz = 0; iz < res; iz++)
-            for (int ix = 0; ix < res; ix++)
-                h[iz, ix] = (h[iz, ix] - baseY) / sizeY;
-            return new TileHeights { Normalized = h, BaseY = baseY, SizeY = sizeY, Min = min, Max = max, Ms = clock.Elapsed.TotalMilliseconds };
-        }
-
-        private static void CreateTerrain(Tile t, float size, TileHeights heights, bool look)
-        {
-            DestroyTerrain(t);
-            int res = heights.Normalized.GetLength(0);
+            int res = heights.GetLength(0);
             TerrainData td = new TerrainData();
-            td.name = "SP2TD_" + t.Key.x + "_" + t.Key.y;
-            td.heightmapResolution = res;                          // before size: setting the resolution resets the size
-            td.size = new Vector3(size, heights.SizeY, size);
-            td.SetHeights(0, 0, heights.Normalized);
-
+            td.name = "SP2TD_Test_" + key.x + "_" + key.y;
+            td.heightmapResolution = res;
+            td.size = new Vector3(size, sizeY, size);
+            td.SetHeights(0, 0, heights);
             TerrainLayer[] layers = look ? TerrainLook.Layers : null;
             if (layers != null)
             {
@@ -291,133 +240,23 @@ namespace SP2TerrainDiffusion.Ground
                     alpha[y, x, paint] = 1f;
                 td.SetAlphamaps(0, 0, alpha);
             }
-
+            testDatas.Add(td);
             GameObject go = Terrain.CreateTerrainGameObject(td);
             go.SetActive(false);
-            go.name = "SP2TD Tile " + t.Key.x + "," + t.Key.y;
+            go.name = "SP2TD Test " + key.x + "," + key.y;
             go.layer = GroundLayer;
             go.transform.SetParent(root.transform, false);
-            go.transform.localPosition = new Vector3(t.X0, heights.BaseY, t.Z0);
+            go.transform.localPosition = new Vector3(x0, baseY, z0);
             Terrain terrain = go.GetComponent<Terrain>();
             if (layers != null) TerrainLook.Apply(terrain);
             else PlainMaterial(terrain);
             go.SetActive(true);
             GameTerrainRegistry.Add(terrain);
-            t.Terrain = terrain;
-            t.Data = td;
-        }
-
-        private static void DestroyTerrain(Tile t)
-        {
-            if (t.Terrain != null)
-            {
-                GameTerrainRegistry.Remove(t.Terrain);
-                UnityEngine.Object.Destroy(t.Terrain.gameObject);
-            }
-            if (t.Data != null) UnityEngine.Object.Destroy(t.Data);
-            t.Terrain = null;
-            t.Data = null;
-        }
-
-        // ---- blocks missing at the start: ask the server, build the tiles when they arrive ------------------------------------------
-
-        private static void TickBlocks()
-        {
-            float now = Time.unscaledTime;
-
-            // Answers from the server.
-            List<Vector2Int> finished = null;
-            foreach (KeyValuePair<Vector2Int, Fetch> kv in fetches)
-            {
-                Fetch fetch = kv.Value;
-                if (fetch.Task == null || !fetch.Task.IsCompleted) continue;
-                ServerReply reply = fetch.Task.Result;
-                fetch.Task = null;
-                if (reply.Ok && blockField.Put(kv.Key.x, kv.Key.y, reply.Body))
-                {
-                    Log.Info("[NET] block (" + kv.Key.x + "," + kv.Key.y + ") " + (reply.Ms >= 1000 ? (reply.Ms / 1000).ToString("0.0") + " s" : reply.Ms.ToString("0") + " ms") +
-                             " " + (reply.Source == "disk" ? "hit (disk)" : "miss (generated)"));
-                    (finished ?? (finished = new List<Vector2Int>())).Add(kv.Key);
-                }
-                else
-                {
-                    fetch.RetryAt = now + 10f;
-                    Log.Warn("[NET] block (" + kv.Key.x + "," + kv.Key.y + ") failed after " + (reply.Ms / 1000).ToString("0.0") + " s: " +
-                             (reply.Ok ? "wrong size (" + reply.Body.Length + " bytes)" : reply.Describe()) + "; retrying in 10 s");
-                }
-            }
-            if (finished != null)
-                foreach (Vector2Int b in finished)
-                    fetches.Remove(b);
-
-            // Tiles: start the heights of those that can be completed, finish one per frame.
-            float size = Mathf.Max(100f, TdConfig.GroundTileSize.Value);
-            int res = TdConfig.GroundHeightmapResolution.Value;
-            bool scan = now >= nextMissingScan;
-            if (scan) nextMissingScan = now + 0.5f;
-            bool builtOne = false;
-            foreach (Tile t in tiles.Values)
-            {
-                if (t.Job != null)
-                {
-                    if (!t.Job.IsCompleted || builtOne) continue;
-                    Task<TileHeights> job = t.Job;
-                    t.Job = null;
-                    if (job.IsFaulted)
-                    {
-                        Log.Error("[GROUND] tile " + t.Key + " heights failed: " + job.Exception);
-                        continue;
-                    }
-                    Stopwatch clock = Stopwatch.StartNew();
-                    bool wasPartial = t.Partial;
-                    t.Partial = false;
-                    t.Built = true;
-                    CreateTerrain(t, size, job.Result, TerrainLook.Layers != null);
-                    Terrain.SetConnectivityDirty();
-                    builtOne = true;
-                    Log.Info("[GROUND] tile " + t.Key.x + "," + t.Key.y + (wasPartial ? " completed" : " built") + ": heights " +
-                             job.Result.Ms.ToString("0") + " ms off the main thread, " + clock.Elapsed.TotalMilliseconds.ToString("0.0") +
-                             " ms on it; " + job.Result.Min.ToString("0") + ".." + job.Result.Max.ToString("0") + " m");
-                    continue;
-                }
-                if ((t.Built && !t.Partial) || !scan) continue;
-                missingScratch.Clear();
-                blockField.Missing(t.X0, t.Z0, t.X0 + size, t.Z0 + size, missingScratch);
-                if (missingScratch.Count == 0)
-                {
-                    IHeightField f = ground;
-                    float floor = TdConfig.SeaFloorClamp.Value;
-                    float x0 = t.X0, z0 = t.Z0;
-                    t.Job = Task.Run(() => Sample(f, x0, z0, size, res, floor));
-                    continue;
-                }
-                foreach (Vector2Int b in missingScratch)
-                    if (!fetches.ContainsKey(b)) fetches[b] = new Fetch();
-            }
-
-            // Ask for the missing blocks once the world is open on the server (starting the server if needed).
-            bool open = Pregen.WorldOpenOnServer(map.World.Id);
-            foreach (KeyValuePair<Vector2Int, Fetch> kv in fetches)
-            {
-                Fetch fetch = kv.Value;
-                if (fetch.Task != null || now < fetch.RetryAt) continue;
-                if (!open)
-                {
-                    if (now >= nextServerAsk)
-                    {
-                        nextServerAsk = now + 2f;
-                        Pregen.Request(map.World);   // same world: keeps what is running; else starts the server and opens it
-                    }
-                    break;
-                }
-                fetch.Task = ServerApi.Get("/block" + ServerApi.Query("world", map.World.Id, "bi", kv.Key.x, "bj", kv.Key.y, "wait", 1),
-                    TdConfig.BlockRequestTimeout.Value + 5f);
-            }
         }
 
         private static Material plain;
 
-        private static void PlainMaterial(Terrain terrain)
+        internal static void PlainMaterial(Terrain terrain)
         {
             if (plain == null)
             {
@@ -430,33 +269,36 @@ namespace SP2TerrainDiffusion.Ground
         // Height of our terrain at an absolute position (null = not ours / nothing there).
         public static float? HeightAt(float x, float z)
         {
-            if (!IsActive) return null;
-            return ground.Height(x, z);
+            IHeightField f = Field;
+            return IsActive && f != null ? f.Height(x, z) : (float?)null;
         }
 
         public static void End(string why)
         {
-            if (map == null && root == null && tiles.Count == 0) return;
-            string id = map != null ? map.MapId : "?";
+            if (kind == Kind.None && root == null) return;
+            string what = kind == Kind.Hybrid ? "vanilla + procedural" : map != null ? map.MapId : "?";
             WindHeightmapFeeder.End();
             ThermalSpawner.End();
-            GameTerrainRegistry.Clear();
             int n = 0;
-            foreach (Tile t in tiles.Values)
-            {
-                if (t.Data != null) n++;
-                if (t.Data != null) UnityEngine.Object.Destroy(t.Data);
-            }
-            tiles.Clear();
-            fetches.Clear();   // answers still on their way are dropped
+            if (streamer != null) n += streamer.Dispose();
+            GameTerrainRegistry.Clear();
+            foreach (TerrainData td in testDatas)
+                if (td != null)
+                {
+                    UnityEngine.Object.Destroy(td);
+                    n++;
+                }
+            testDatas.Clear();
             if (root != null) UnityEngine.Object.Destroy(root);
             root = null;
+            streamer = null;
             built = false;
+            kind = Kind.None;
             map = null;
-            ground = null;
+            world = null;
             test = null;
-            blockField = null;
-            Log.Info("[GROUND] " + id + " ended (" + why + "): " + n + " tiles freed");
+            mask = null;
+            Log.Info("[GROUND] " + what + " ended (" + why + "): " + n + " tiles freed");
         }
     }
 }

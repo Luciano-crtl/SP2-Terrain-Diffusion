@@ -140,6 +140,64 @@ namespace SP2TerrainDiffusion.Ground
             return values.Length > 0 ? values : null;
         }
 
+        // Memory only (main thread safe): null when not loaded.
+        public float[] Peek(int bi, int bj)
+        {
+            float[] values;
+            return blocks.TryGetValue(Key(bi, bj), out values) && values.Length > 0 ? values : null;
+        }
+
+        // Memory, else disk (worker threads: reads a megabyte).
+        public float[] GetIfOnDisk(int bi, int bj)
+        {
+            return Get(bi, bj);
+        }
+
+        public void PutValues(int bi, int bj, float[] values)
+        {
+            if (values != null && values.Length == Samples * Samples) blocks[Key(bi, bj)] = values;
+        }
+
+        public static float[] DecodeBytes(byte[] data)
+        {
+            return Decode(data);
+        }
+
+        // Keeps the blocks within keepRadius blocks of (bi, bj); forgets misses too, so a block written since is read again.
+        public int TrimFar(int bi, int bj, int keepRadius)
+        {
+            int dropped = 0;
+            foreach (long key in blocks.Keys)
+            {
+                int ki = (int)(key >> 32);
+                int kj = (int)(uint)key;
+                float[] v;
+                if ((Math.Abs(ki - bi) > keepRadius || Math.Abs(kj - bj) > keepRadius) && blocks.TryRemove(key, out v) && v.Length > 0) dropped++;
+            }
+            return dropped;
+        }
+
+        // Bilinear on loaded blocks only; NaN where the block is not in memory.
+        public float HeightInMemory(float x, float z)
+        {
+            double fi = -z / (double)Spacing;
+            double fj = x / (double)Spacing;
+            int i = (int)Math.Floor(fi);
+            int j = (int)Math.Floor(fj);
+            int bi = FloorDiv(i + Block / 2, Block);
+            int bj = FloorDiv(j + Block / 2, Block);
+            float[] b = Peek(bi, bj);
+            if (b == null) return float.NaN;
+            int li = i - (bi * Block - Block / 2);
+            int lj = j - (bj * Block - Block / 2);
+            float ti = (float)(fi - i);
+            float tj = (float)(fj - j);
+            int k = li * Samples + lj;
+            float top = b[k] + (b[k + 1] - b[k]) * tj;
+            float bottom = b[k + Samples] + (b[k + Samples + 1] - b[k + Samples]) * tj;
+            return top + (bottom - top) * ti;
+        }
+
         private static float[] Decode(byte[] data)
         {
             if (data == null || data.Length != Samples * Samples * 4) return null;

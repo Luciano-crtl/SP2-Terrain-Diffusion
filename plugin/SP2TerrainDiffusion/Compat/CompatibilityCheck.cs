@@ -79,6 +79,9 @@ namespace SP2TerrainDiffusion.Compat
                 Type proximity = Find(game, "Assets.Scripts.Flight.Proximity.ProximityLoader");
                 Property(proximity, "Terrains");
                 FieldAny(proximity, "_proximityLoadedObjects");
+                // P5: raised for our tiles so the AI refreshes its height summary of a reused terrain.
+                FieldAny(proximity, "TerrainProximityLoaded");
+                FieldAny(proximity, "TerrainProximityUnloaded");
                 Property(Find(game, "Assets.Scripts.Flight.Proximity.ProximityLoadedObject"), "Terrains");
                 Property(Find(game, "Assets.Scripts.Flight.FloatingOriginScript"), "Instance");
                 Property(Find(game, "Assets.Scripts.GameWorld"), "FloatingOriginOffset");

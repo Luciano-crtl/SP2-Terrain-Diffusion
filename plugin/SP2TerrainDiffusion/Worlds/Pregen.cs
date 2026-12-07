@@ -18,7 +18,7 @@ namespace SP2TerrainDiffusion.Worlds
     // Background pre-generation of a world from the Worlds menu: the area around the start is generated while the player is still in the
     // menu, with a progress bar and an "Enter now" button that works at any time. Also keeps the world open on the server, so a flight
     // that misses blocks can ask for them (WorldOpenOnServer).
-    // P4: "Procedural only" worlds. Steps: server up -> POST /world/open -> POST /pregen -> poll GET /pregen.
+    // "Procedural only" and "Vanilla + procedural" worlds. Steps: server up -> POST /world/open -> POST /pregen -> poll GET /pregen.
     internal static class Pregen
     {
         private enum Step { None, WaitServer, Opening, Starting, Polling }
@@ -50,12 +50,12 @@ namespace SP2TerrainDiffusion.Worlds
                 Cancel();
                 return;
             }
-            if (target.Mode != WorldMode.ProceduralOnly)
+            if (target.Mode != WorldMode.ProceduralOnly && target.Mode != WorldMode.Hybrid)
             {
                 Cancel();
                 WorldId = target.Id;
                 State = PregenState.Unavailable;
-                Message = "nothing to pre-generate yet: '" + target.ModeText + "' worlds are generated from phase P5";
+                Message = "nothing to pre-generate for '" + target.ModeText + "'";
                 return;
             }
             // Same world and seed already in hand: keep going.

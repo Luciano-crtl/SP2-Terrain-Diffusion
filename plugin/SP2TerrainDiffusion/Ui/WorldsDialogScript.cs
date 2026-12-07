@@ -135,6 +135,7 @@ namespace SP2TerrainDiffusion.Ui
                 "DELETE WORLD",
                 d =>
                 {
+                    d.Close();   // with a handler the game leaves closing to us
                     if (Pregen.WorldId == id) Pregen.Cancel();
                     WorldStore.Delete(id);   // the list rebuilds itself when WorldStore.Version changes
                 });

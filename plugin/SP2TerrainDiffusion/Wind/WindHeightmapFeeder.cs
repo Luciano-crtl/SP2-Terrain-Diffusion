@@ -58,6 +58,13 @@ namespace SP2TerrainDiffusion.Wind
         private static float probeAt = -1f;
         private static int installs;
 
+        // The scene's own arrays (vanilla islands), kept while ours are installed so they can be put back (Vanilla + procedural).
+        private static bool haveOriginal;
+        private static NativeArray<float> originalData;
+        private static NativeArray<MipLevelInfo> originalMips;
+        private static Vector2 originalOrigin, originalSize;
+        private static bool originalCalculated;
+
         public static bool Ready => DataField != null && MipsField != null && OriginField != null && SizeField != null && CalculatedField != null;
 
         public static void Tick(IHeightField shape)
@@ -203,6 +210,17 @@ namespace SP2TerrainDiffusion.Wind
 
             NativeArray<float> oldData = source.HeightmapData;
             NativeArray<MipLevelInfo> oldMips = source.MipLevels;
+            bool keepOld = false;
+            if (!haveOriginal && source != created)
+            {
+                haveOriginal = true;
+                keepOld = true;
+                originalData = oldData;
+                originalMips = oldMips;
+                originalOrigin = (Vector2)OriginField.GetValue(source);
+                originalSize = (Vector2)SizeField.GetValue(source);
+                originalCalculated = (bool)CalculatedField.GetValue(source);
+            }
 
             CalculatedField.SetValue(source, true);
             DataField.SetValue(source, new NativeArray<float>(window.Data, Allocator.Persistent));
@@ -210,7 +228,7 @@ namespace SP2TerrainDiffusion.Wind
             OriginField.SetValue(source, window.Origin);
             SizeField.SetValue(source, window.Size);
 
-            if (oldData.IsCreated || oldMips.IsCreated)
+            if (!keepOld && (oldData.IsCreated || oldMips.IsCreated))
                 retired.Add(new Retired { Data = oldData, Mips = oldMips, Frame = Time.frameCount });
 
             installs++;
@@ -234,9 +252,37 @@ namespace SP2TerrainDiffusion.Wind
             }
         }
 
-        // The flight ended. A source we created goes with our terrain root (its OnDestroy frees the current arrays).
+        // Puts the scene's own slope-wind map back (near the vanilla islands). Ours is freed a few frames later.
+        public static void RestoreVanilla()
+        {
+            pending = null;
+            if (!haveOriginal) return;
+            haveOriginal = false;
+            hasWindow = false;
+            WindHeightmapSource source = WindHeightmapSource.Instance;
+            if (source == null || source == created)
+            {
+                if (originalData.IsCreated || originalMips.IsCreated)
+                    retired.Add(new Retired { Data = originalData, Mips = originalMips, Frame = Time.frameCount });
+                return;
+            }
+            NativeArray<float> ours = source.HeightmapData;
+            NativeArray<MipLevelInfo> oursMips = source.MipLevels;
+            DataField.SetValue(source, originalData);
+            MipsField.SetValue(source, originalMips);
+            OriginField.SetValue(source, originalOrigin);
+            SizeField.SetValue(source, originalSize);
+            CalculatedField.SetValue(source, originalCalculated);
+            if (ours.IsCreated || oursMips.IsCreated)
+                retired.Add(new Retired { Data = ours, Mips = oursMips, Frame = Time.frameCount });
+            Log.Info("[WIND] the islands' own slope-wind map is back (near the vanilla area)");
+        }
+
+        // The flight ended. A source we created goes with our terrain root (its OnDestroy frees the current arrays); a scene source
+        // gets its own arrays back.
         public static void End()
         {
+            RestoreVanilla();
             pending = null;
             hasWindow = false;
             failed = false;

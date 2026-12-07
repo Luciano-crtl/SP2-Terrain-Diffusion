@@ -44,11 +44,33 @@ namespace SP2TerrainDiffusion
         public static ConfigEntry<float> BlockRequestTimeout;
         public static ConfigEntry<bool> ShutdownServerOnQuit;
 
-        // ---- Generated ground (P4: the area around the spawn) ----
-        public static ConfigEntry<int> GroundGridRadius;
-        public static ConfigEntry<float> GroundTileSize;
-        public static ConfigEntry<int> GroundHeightmapResolution;
+        // ---- Streaming (P5) ----
+        public static ConfigEntry<float> ViewDistanceKm;
+        public static ConfigEntry<string> SplitDistancesKm;
+        public static ConfigEntry<float> MainThreadBudgetMs;
+        public static ConfigEntry<int> PoolPerLevel;
+        public static ConfigEntry<float> PrefetchSeconds;
+        public static ConfigEntry<int> MaxParallelPrepares;
+        public static ConfigEntry<int> MaxRequests;
+        public static ConfigEntry<int> KeepBlocksRadius;
+        public static ConfigEntry<float> FarPixelError;
         public static ConfigEntry<float> SeaFloorClamp;
+        public static ConfigEntry<float> StatsSeconds;
+
+        // ---- Splat (P5: by height and slope) ----
+        public static ConfigEntry<float> SnowLine;
+        public static ConfigEntry<float> RockSlope;
+        public static ConfigEntry<float> CliffSlope;
+        public static ConfigEntry<float> BeachHeight;
+        public static ConfigEntry<int> AlphamapNear;
+        public static ConfigEntry<int> AlphamapFar;
+
+        // ---- Vanilla + procedural (P5) ----
+        public static ConfigEntry<float> HybridMarginKm;
+        public static ConfigEntry<float> HybridFalloffKm;
+        public static ConfigEntry<float> HybridSeaDepth;
+        public static ConfigEntry<float> HybridReservedDepth;
+        public static ConfigEntry<float> HybridWindKeepVanillaKm;
 
         public static void Bind(ConfigFile config)
         {
@@ -110,14 +132,47 @@ namespace SP2TerrainDiffusion
             ShutdownServerOnQuit = config.Bind("Server", "ShutdownOnQuit", true,
                 "Stop the server when the game closes. Plugin reloads (F6) never stop it: the next copy reuses it, model already loaded.");
 
-            GroundGridRadius = config.Bind("Generated ground", "GridRadius", 2,
-                "P4: tiles built around the spawn in each direction (2 = 5x5 tiles). Streaming while flying comes in P5.");
-            GroundTileSize = config.Bind("Generated ground", "TileSize", 2000f,
-                "Edge of one terrain tile in metres. Tiles sit on a fixed world grid.");
-            GroundHeightmapResolution = config.Bind("Generated ground", "HeightmapResolution", 513,
-                "Heightmap samples per tile edge (2^n + 1). The generator's data is 30 m apart; more samples only smooth it.");
-            SeaFloorClamp = config.Bind("Generated ground", "SeaFloorClamp", -200f,
+            ViewDistanceKm = config.Bind("Streaming", "ViewDistanceKm", 80f,
+                "How far generated ground is shown around the camera, in km.");
+            SplitDistancesKm = config.Bind("Streaming", "SplitDistancesKm", "6,20,45",
+                "Distances (km) under which a tile is replaced by its 4 finer children: 15 km tiles -> 7.7 km (30 m, with collision), " +
+                "31 km -> 15 km (240 m), 61 km -> 31 km (480 m). Smaller = fewer tiles and less detail.");
+            MainThreadBudgetMs = config.Bind("Streaming", "MainThreadBudgetMs", 4f,
+                "Main-thread time a frame may spend putting tiles in place. One tile always fits; more only while under the budget.");
+            PoolPerLevel = config.Bind("Streaming", "PoolPerLevel", 6,
+                "Unused tiles kept per detail level for reuse (no new objects while flying).");
+            PrefetchSeconds = config.Bind("Streaming", "PrefetchSeconds", 25f,
+                "Detailed blocks are asked for where the aircraft will be in this many seconds.");
+            MaxParallelPrepares = config.Bind("Streaming", "MaxParallelPrepares", 3,
+                "Tiles whose heights and splat are computed at once on worker threads.");
+            MaxRequests = config.Bind("Streaming", "MaxRequests", 3,
+                "Requests to the generator server in flight at once.");
+            KeepBlocksRadius = config.Bind("Streaming", "KeepBlocksRadius", 3,
+                "Detailed blocks (1 MB each) kept in memory within this many blocks of the aircraft.");
+            FarPixelError = config.Bind("Streaming", "FarPixelError", 12f,
+                "Terrain pixel error of the far (no-collision) tiles: higher = fewer triangles in the distance.");
+            SeaFloorClamp = config.Bind("Streaming", "SeaFloorClamp", -200f,
                 "Sea floor deeper than this (metres) is raised to it: the ocean hides it, and the tiles keep their height precision.");
+            StatsSeconds = config.Bind("Streaming", "StatsSeconds", 15f,
+                "Every this many seconds a [STREAM] line sums up tiles, data and main-thread cost. 0 = off.");
+
+            SnowLine = config.Bind("Splat", "SnowLine", 2400f, "Height (m) above which flat ground is snow.");
+            RockSlope = config.Bind("Splat", "RockSlope", 0.45f, "Slope (rise over run) where grass turns to rock.");
+            CliffSlope = config.Bind("Splat", "CliffSlope", 0.8f, "Slope where rock turns to cliff.");
+            BeachHeight = config.Bind("Splat", "BeachHeight", 4f, "Height (m) up to which the coast is sand.");
+            AlphamapNear = config.Bind("Splat", "AlphamapNear", 128, "Splat texels per edge of a 7.7 km tile (128 = 60 m).");
+            AlphamapFar = config.Bind("Splat", "AlphamapFar", 32, "Splat texels per edge of the far tiles.");
+
+            HybridMarginKm = config.Bind("Vanilla + procedural", "MarginKm", 6f,
+                "Open sea kept around the vanilla islands before the generated ground may rise.");
+            HybridFalloffKm = config.Bind("Vanilla + procedural", "FalloffKm", 10f,
+                "Width of the slope from that sea up to the generated ground.");
+            HybridSeaDepth = config.Bind("Vanilla + procedural", "SeaDepth", -150f,
+                "Depth (m) of the generated sea floor in the margin.");
+            HybridReservedDepth = config.Bind("Vanilla + procedural", "ReservedDepth", -800f,
+                "Under the vanilla islands' own area the generated ground is pushed this deep (below their sea floor).");
+            HybridWindKeepVanillaKm = config.Bind("Vanilla + procedural", "WindKeepVanillaKm", 20f,
+                "Within this distance of the vanilla area the game's own slope-wind map (the islands) is kept; farther out ours is used.");
         }
     }
 }

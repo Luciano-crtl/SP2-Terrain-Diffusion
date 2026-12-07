@@ -44,15 +44,19 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   `/shutdown` em `Application.quitting` só se o pai for este jogo; F6 só desengancha).
 - `Maps/` `TdMap` (MapId `TD_<id>`, raiz vazia + `LevelSandboxScript`), `StartLocations` (`td-spawn`, `td-air`; rotação = heading do spawn).
   `TdMap.Spawn` lê `worlds\<id>\spawn.json` (seed e `blocks\key.json` precisam bater).
-- `Ground/` `TdFlight` (ciclo do voo, constrói/libera, adota o voo após F6), `TestTerrain` (ilha de teste, sem spawn),
-  `BlockTerrain` (`IHeightField`; blocos 513² float32, bilinear, disco ou `/block`) + `SpawnInfo`,
-  `TerrainLook` (MicroSplat do `SPNIsland`), `GameTerrainRegistry` (`ProximityLoader.Terrains`), `SpawnGuard`.
+- `Ground/` `TdFlight` (ciclo do voo: Test / Generated / Hybrid, adota o voo após F6), `Streamer` (quadtree alinhada aos
+  blocos: L0 7,68 km 257² = amostras do bloco com colisão; L1 15,36 km, L2 30,72 km, L3 61,44 km com 65² da grade baixa;
+  um nó só sai quando o que o cobre está pronto; preparo em workers, aplicação com orçamento, pool por nível),
+  `GroundData` (`LowGridStore` 65²/bloco, `HybridMask`, `StreamField`), `Splat` (altura/declive -> layers), `BlockTerrain`
+  (blocos 513² float32) + `SpawnInfo`, `TestTerrain`, `TerrainLook` (MicroSplat do `SPNIsland`), `GameTerrainRegistry`
+  (`ProximityLoader.Terrains` + eventos Loaded/Unloaded por reflection), `SpawnGuard`.
 - `Wind/` `WindHeightmapFeeder` (janela móvel do slope wind, troca por reflection, libera 3 frames depois),
   `ThermalSpawner`, `WindProbe`.
 - `server/` (Python): `run_server.py` (entrada; com `--log` manda stdout/stderr para `server.stderr.txt`),
   `sp2td/server.py` (ThreadingHTTPServer + 1 worker de GPU com fila de prioridade; `/health`, `/world/open|close`, `/pregen`,
-  `/spawn`, `/block`, `/shutdown`), `sp2td/blocks.py` (formato, cache em disco, busca do spawn). Bloco (bi,bj): pixel inicial
-  (bi*512-256, bj*512-256), X = j*30, Z = -i*30, linha 0 = norte, bordas compartilhadas.
+  `/spawn`, `/block`, `/lowres`, `/shutdown`; API 2), `sp2td/blocks.py` (formato, cache em disco, busca do spawn). Bloco (bi,bj): pixel inicial
+  (bi*512-256, bj*512-256), X = j*30, Z = -i*30, linha 0 = norte, bordas compartilhadas. Grade baixa = amostras a cada 8 px
+  (do bloco, ou do canal 4 dos latentes: pixel latente p centrado no nativo 8p+3,5; RMS 30–46 m contra o bloco).
 
 ## Estado das fases
 - P0 scaffold e P1 menu de Mundos: **testados no jogo em 07/12/2026** (Player-prev.log): COMPAT 27/27, 8 patches,
@@ -69,20 +73,28 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   ilha 3×3 construída em 682 ms, avião nasceu no chão, janela de vento 512² (53 ms fora da main thread, 0,7 ms para
   instalar; a cena procedural já tem um `WindHeightmapSource`), térmica e sonda com vento calmo = 0 (sustentação na
   crista ainda não vista com vento), footprint gravado (1 ilha, área 16,2 × 48,6 km). O cinza-azulado visto a 5 km é
-  névoa; de perto a textura está normal. "Vanilla + procedural" continua sendo o mapa padrão até a P5. A IA não "vê"
-  nossos tiles para desviar do chão (o heightmap dela vem do evento `TerrainProximityLoaded`, que não disparamos):
-  resolver na P5. Liga/desliga dos mods de ilha não testado (nenhum instalado no SP2_ALT).
+  névoa; de perto a textura está normal. A IA lê `ProximityLoader.Terrains` e monta um resumo 16×16 por terreno sob
+  demanda (então vê nossos tiles); disparamos Loaded/Unloaded para ela esquecer o resumo de um tile reaproveitado. Liga/desliga dos mods de ilha não testado (nenhum instalado no SP2_ALT).
 - Aberto: o usuário viu o FPS cair já no menu depois de carregar a DLL. O `Update` do mod é trivial; o F6 recarrega
   também Armor Fragments, SP2 Optimization e UI Editor. Linha `[PERF] own Update` (a cada `Debug/PerfLogSeconds`)
   adicionada para medir; teste A/B com `General/Enabled=false`.
-- P4 servidor MVP: **só compilado e testado pela linha de comando** (07/12/2026), não no jogo. Servidor: rede carregada
+- P4 servidor MVP: **testada no jogo em 07/12/2026**: servidor iniciado e adotado após F6, pré-geração 25 blocos em ~19 s,
+  spawn em terra (−2,3, 5,3) km, 25 tiles em 998 ms na main thread, voo a 40+ FPS com `[PERF] own Update` ~0,008 ms.
+  Correções depois do teste: HTTP por socket cru (o `HttpWebRequest` do Mono não recebia resposta), sondas de `/health`
+  tolerantes durante o carregamento do modelo, diálogo de apagar mundo fecha (`OkayClicked` com handler não fecha sozinho).
+  Medido na linha de comando: Servidor: rede carregada
   em 3–8 s, bloco frio 4,1 s, vizinhos 0,3–1,9 s, disco 16 ms; troca de mundo descarta a fila do anterior e não grava
   bloco velho na pasta nova; spawn exige 1 km de terra (fallback leniente ao fim da pré-geração, senão água). A fórmula
   de amostragem do C# foi conferida em Python contra o spawn (exata). Bordas entre blocos vizinhos diferem até 27 cm.
   Logs esperados: `[SERVER] started the generator`, `[PY] pipeline ready in Xs on dml`, `[PREGEN] ... ready`,
   `[FLOW] '<mundo>' starts at ...`, `[GROUND] generated ground around the start ...`, `[NET] block (bi,bj) ...`.
-  "Vanilla + procedural" ainda não pré-gera (P5).
-- P5 em diante: pendentes (ver plano).
+- P5 streaming: **só compilado** (07/12/2026); servidor `/lowres` testado na linha de comando (do bloco 16 ms, de latentes
+  1,3–2,3 s, cache em disco). Simulação em Python da seleção: 40–55 tiles (L0 4–16), cobertura exata, até 8 tiles novos/s a
+  300 m/s. "Vanilla + procedural" agora pré-gera e voa com o streamer + `HybridMask` (área vanilla −800 m, margem de mar,
+  rampa), vento das ilhas devolvido perto delas. Logs esperados: `[STREAM] start at ...`, `[STREAM] tiles L0 n / L1 n ...
+  main-thread apply avg/max, hitches>16ms`, `[NET] block ... km away`. Não feito: costura entre níveis (frestas em T),
+  trocar a grade latente por blocos ao longe só no L1.
+- P6 em diante: pendentes (ver plano).
 
 ## Fatos do jogo usados (verificados no decompile)
 - Menu: `MainMenuUIScript.Start` carrega `Xml/MainMenu/MainMenuUI`; campo privado `_context` (WidgetContext);

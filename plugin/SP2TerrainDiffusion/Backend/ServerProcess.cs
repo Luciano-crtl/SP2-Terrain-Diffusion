@@ -22,10 +22,11 @@ namespace SP2TerrainDiffusion.Backend
             Launching,   // started, not answering yet (Python imports)
             Loading,     // answering, loading the networks
             Ready,       // networks loaded
+            Restarting,  // an older server was asked to stop; a new one starts in a moment
             Failed,
         }
 
-        private const int Api = 1;
+        private const int Api = 2;   // 2: /lowres (P5)
         private const float RetryAfterFailure = 15f;
 
         public static Phase State { get; private set; }
@@ -40,6 +41,8 @@ namespace SP2TerrainDiffusion.Backend
         private static bool owned;          // started by this game process (reported by the server as its parent)
         private static bool quitHooked;
         private static string lastProbeError;
+        private static int missedProbes;
+        private static bool replacedOld;
         private static IntPtr job;          // never closed: Windows closes it when the game ends, killing the server with it
 
         // Someone needs the server (a procedural world was picked, or a flight misses blocks).
@@ -64,20 +67,26 @@ namespace SP2TerrainDiffusion.Backend
                 return;
             }
             float now = Time.unscaledTime;
+            if (State == Phase.Restarting)
+            {
+                if (now >= retryAt) State = Phase.Off;
+                return;
+            }
             if (now < nextProbe) return;
             switch (State)
             {
+                // While it loads the model Python answers slowly (the GIL is busy): generous timeouts.
                 case Phase.Launching:
                     nextProbe = now + 0.5f;
-                    probe = ServerApi.Get("/health", 2f);
+                    probe = ServerApi.Get("/health", 5f);
                     break;
                 case Phase.Loading:
                     nextProbe = now + 1f;
-                    probe = ServerApi.Get("/health", 2f);
+                    probe = ServerApi.Get("/health", 8f);
                     break;
                 case Phase.Ready:
                     nextProbe = now + 5f;   // notice a server that died
-                    probe = ServerApi.Get("/health", 3f);
+                    probe = ServerApi.Get("/health", 8f);
                     break;
             }
         }
@@ -111,6 +120,9 @@ namespace SP2TerrainDiffusion.Backend
                         return;
                     case Phase.Loading:
                     case Phase.Ready:
+                        // A busy server can miss one probe; three in a row (or a refused connection) mean it is gone.
+                        if (++missedProbes < 3 && !reply.Error.Contains("refused") && !reply.Error.Contains("recusou")) return;
+                        missedProbes = 0;
                         Log.Warn("[SERVER] the generator stopped answering (" + reply.Describe() + ")");
                         State = Phase.Off;
                         Message = "the generator stopped";
@@ -120,8 +132,21 @@ namespace SP2TerrainDiffusion.Backend
                 return;
             }
 
+            missedProbes = 0;
             object health = reply.Json();
             int api = (int)MiniJson.Num(health, "api", 0);
+            if (api != Api && (int)MiniJson.Num(health, "parentPid", 0) == CurrentPid() && !replacedOld)
+            {
+                // An older server started by this same game (before a plugin update + F6): stop it and start the current one.
+                replacedOld = true;
+                ServerReply bye = ServerApi.Send("POST", "/shutdown", new byte[0], 2f);
+                Log.Info("[SERVER] the running generator is older (API " + api + ", this plugin " + Api + "): stopping it (" +
+                         (bye.Ok ? "ok" : bye.Describe()) + ") and starting the current one");
+                State = Phase.Restarting;
+                Message = "restarting the generator...";
+                retryAt = Time.unscaledTime + 3f;   // then Off: the next Want() probes, finds the port free and launches
+                return;
+            }
             if (api != Api)
             {
                 Fail("the server on port " + TdConfig.ServerPort.Value + " speaks API " + api + ", this plugin " + Api +

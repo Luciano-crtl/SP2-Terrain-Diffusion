@@ -77,6 +77,10 @@ namespace SP2TerrainDiffusion.Flow
                 RestoreDefaultMap(game);
             }
 
+            // "Vanilla + procedural": the default map with its islands, and the generated ground streamed around them.
+            if (world != null && world.Mode == WorldMode.Hybrid && game != null && game.CurrentMap != null && game.CurrentMap.MapId == "DefaultMap")
+                TdFlight.BeginHybrid(world);
+
             string mapName = game != null && game.CurrentMap != null ? game.CurrentMap.Name : "?";
             if (game != null && game.CurrentMap != null && game.CurrentMap.MapId == "DefaultMap") VanillaFootprint.ScheduleBake();
 
@@ -87,8 +91,8 @@ namespace SP2TerrainDiffusion.Flow
             }
 
             WorldStore.MarkPlayed(world.Id);
-            // P4: "Procedural only" flies on the generated ground around its start (the test island until a start is found);
-            // "Vanilla + procedural" is still the plain default map until P5 streams terrain.
+            // "Procedural only" flies on the streamed ground from its start (the test island until a start is found);
+            // "Vanilla + procedural" flies on the default map with streamed ground around the islands.
             Log.Info("[FLOW] Terrain loading: world '" + world.Name + "' (" + world.Mode + ") -> " + mapName);
         }
 

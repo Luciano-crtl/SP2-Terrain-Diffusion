@@ -35,8 +35,8 @@ import numpy as np
 
 from . import backend_onnx, backend_torch, blocks, models, profiles
 
-VERSION = "0.4.0"
-API = 1
+VERSION = "0.5.0"
+API = 2
 log = logging.getLogger("sp2td")
 
 PRIO_WORLD, PRIO_INTERACTIVE, PRIO_PREGEN = 0, 1, 2
@@ -193,6 +193,8 @@ class Server:
             w.pipeline = self._make_pipeline(w.seed)
             w.state = "ready"
             return
+        if job.kind == "lowres":
+            return self._run_lowres(w, job)
         if job.kind != "block":
             raise RuntimeError(f"unknown job {job.kind}")
         if w.store.has(job.bi, job.bj):
@@ -216,6 +218,57 @@ class Server:
         log.info("[GEN] block (%d,%d) of %s in %.2fs: %.0f..%.0f m, %.0f%% land", job.bi, job.bj, w.id, dt, d["min"],
                  d["max"], d["land"] * 100)
         job.source = "generated"
+
+    def _run_lowres(self, w: World, job: Job):
+        if w.store.has(job.bi, job.bj) or w.store.has_lowres(job.bi, job.bj):
+            job.source = "disk"
+            return
+        if w.pipeline is None:
+            if self.nets is None:
+                raise RuntimeError(self.error or "the networks are not loaded")
+            w.pipeline = self._make_pipeline(w.seed)
+            w.state = "ready"
+        t = time.perf_counter()
+        try:
+            low = self._lowres(w, job.bi, job.bj)
+        except Exception as e:
+            if not any(m in str(e).lower() for m in DEVICE_LOST_MARKERS):
+                raise
+            log.warning("[GPU] the GPU device was lost (%s): loading the networks again", e)
+            self._load_networks()
+            w.pipeline = self._make_pipeline(w.seed)
+            low = self._lowres(w, job.bi, job.bj)
+        with self.cond:
+            if self.world is not w:
+                raise WorldClosed("the world was closed while generating")
+            w.store.write_lowres(job.bi, job.bj, low)
+        self.stats["lowres"] = self.stats.get("lowres", 0) + 1
+        log.info("[GEN] lowres (%d,%d) of %s from latents in %.2fs: %.0f..%.0f m", job.bi, job.bj, w.id,
+                 time.perf_counter() - t, float(low.min()), float(low.max()))
+        job.source = "latent"
+
+    def _lowres(self, w: World, bi: int, bj: int) -> np.ndarray:
+        """The block's LOWRES^2 grid (every LOW_STEP native px) from the latents' low-frequency channel, without decoding.
+        Latent pixel p is centred on native pixel 8p + 3.5 (bilinear resize, align_corners=False in laplacian_decode)."""
+        from scipy import ndimage
+        import torch
+
+        lc = int(self.config.get("latent_compression", 8))
+        i0, j0 = blocks.origin(bi, bj)
+        r0 = i0 // lc - 1
+        c0 = j0 // lc - 1
+        span = blocks.BLOCK // lc + 3
+        with torch.no_grad():
+            lat = w.pipeline.latents[:, r0:r0 + span, c0:c0 + span]
+        lat = lat.detach().float().cpu()
+        norm = (lat[:-1] / lat[-1:]).numpy()
+        lowfreq = norm[4] * 38.6 - 31.4  # LOWFREQ_STD / MEAN of WorldPipeline._compute_elev; sqrt-elevation space
+        k = np.arange(blocks.LOWRES, dtype=np.float64)
+        rows = (i0 + k * blocks.LOW_STEP - (lc - 1) / 2.0) / lc - r0
+        cols = (j0 + k * blocks.LOW_STEP - (lc - 1) / 2.0) / lc - c0
+        rr, cc = np.meshgrid(rows, cols, indexing="ij")
+        sq = ndimage.map_coordinates(lowfreq.astype(np.float64), [rr, cc], order=1, mode="nearest")
+        return (np.sign(sq) * sq * sq).astype(np.float32)
 
     def _generate(self, w: World, bi: int, bj: int) -> np.ndarray:
         try:
@@ -243,10 +296,11 @@ class Server:
 
     def _finish(self, job: Job):
         w = self.world
-        if job.kind == "block":
+        if job.kind in ("block", "lowres"):
+            key = (job.world_id, job.kind, job.bi, job.bj)
             with self.cond:
-                if self.pending.get((job.world_id, job.bi, job.bj)) is job:
-                    del self.pending[(job.world_id, job.bi, job.bj)]
+                if self.pending.get(key) is job:
+                    del self.pending[key]
         if job.kind == "block" and w is not None and w.id == job.world_id:
             p = w.pregen
             if p is not None and (job.bi, job.bj) in p["waiting"]:
@@ -349,13 +403,15 @@ class Server:
             if not self.pending[k].taken:
                 del self.pending[k]
 
-    def block_job(self, w: World, bi: int, bj: int, prio: int) -> Job:
+    def block_job(self, w: World, bi: int, bj: int, prio: int, order: float | None = None, kind: str = "block") -> Job:
+        """Queues (or finds) the job making a block (kind "block") or its low-resolution grid ("lowres"). order sorts jobs
+        of one priority: the client passes its distance to the block, nearest first; default: distance from the origin."""
         with self.cond:
-            job = self.pending.get((w.id, bi, bj))
+            job = self.pending.get((w.id, kind, bi, bj))
             if job is None:
-                job = Job("block", w.id, bi, bj)
-                self.pending[(w.id, bi, bj)] = job
-        self._push(job, prio, float(bi * bi + bj * bj))  # a second entry raises the priority of a queued job
+                job = Job(kind, w.id, bi, bj)
+                self.pending[(w.id, kind, bi, bj)] = job
+        self._push(job, prio, float(bi * bi + bj * bj) if order is None else float(order))  # a second entry raises the priority
         return job
 
     def start_pregen(self, w: World, radius: int) -> dict:
@@ -449,6 +505,8 @@ def make_handler(server: Server):
                     return self._json(200, w.spawn) if w.spawn else self._json(404, {"error": "no spawn yet"})
                 if url.path == "/block":
                     return self._block(q)
+                if url.path == "/lowres":
+                    return self._lowres(q)
                 self._json(404, {"error": f"unknown path {url.path}"})
             except Exception as e:
                 log.error("[HTTP] GET %s failed: %s\n%s", self.path, e, traceback.format_exc())
@@ -464,7 +522,8 @@ def make_handler(server: Server):
             if data is None:
                 if q.get("wait", "1") == "0":
                     return self._json(404, {"error": "not generated"})
-                job = server.block_job(w, bi, bj, PRIO_INTERACTIVE)
+                order = float(q["order"]) if "order" in q else None
+                job = server.block_job(w, bi, bj, PRIO_INTERACTIVE, order)
                 if not job.done.wait(server.args.block_timeout):
                     return self._json(504, {"error": "timed out"})
                 if job.error:
@@ -479,6 +538,37 @@ def make_handler(server: Server):
             self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("X-Block-Samples", str(blocks.SAMPLES))
+            self.send_header("X-Source", source)
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _lowres(self, q: dict):
+            """A block's low-resolution grid: from the block itself when it exists (exactly its samples), else from the
+            latents (a few times cheaper than decoding). X-Source: full, latent (cached on disk) or generated."""
+            w = self._world(q.get("world"))
+            if w is None:
+                return
+            bi, bj = int(q["bi"]), int(q["bj"])
+            data, source = w.store.read_lowres_bytes(bi, bj)
+            if data is None:
+                if q.get("wait", "1") == "0":
+                    return self._json(404, {"error": "not generated"})
+                order = float(q["order"]) if "order" in q else None
+                job = server.block_job(w, bi, bj, PRIO_INTERACTIVE + 1 if q.get("background") else PRIO_INTERACTIVE,
+                                       order, kind="lowres")
+                if not job.done.wait(server.args.block_timeout):
+                    return self._json(504, {"error": "timed out"})
+                if job.error:
+                    return self._json(500, {"error": job.error})
+                data, source = w.store.read_lowres_bytes(bi, bj)
+                if data is None:
+                    return self._json(500, {"error": "lowres missing after generation"})
+                if job.source == "latent":
+                    source = "generated"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("X-Block-Samples", str(blocks.LOWRES))
             self.send_header("X-Source", source)
             self.end_headers()
             self.wfile.write(data)

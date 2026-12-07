@@ -9,6 +9,7 @@ World coordinates (Unity, metres): X = j * spacing, Z = -i * spacing (row i grow
 Files, in <world folder>/blocks:
     key.json        what generated them (seed, model, decoder tiling); blocks of another key are deleted on open
     b_<bi>_<bj>.f32 raw little-endian float32, (BLOCK+1)^2 values, row-major (north row first)
+    l_<bi>_<bj>.f32 the low-resolution grid (LOWRES^2, every LOW_STEP px) from the latents, for blocks not decoded yet
 and <world folder>/spawn.json, the start point picked on land.
 """
 from __future__ import annotations
@@ -22,6 +23,8 @@ import numpy as np
 BLOCK = 512
 SAMPLES = BLOCK + 1
 FORMAT = "raw1"  # bump when what a block contains changes
+LOW_STEP = 8  # native px between the samples of a block's low-resolution grid (240 m)
+LOWRES = BLOCK // LOW_STEP + 1  # 65
 
 
 def origin(bi: int, bj: int) -> tuple[int, int]:
@@ -65,7 +68,7 @@ class BlockStore:
             except Exception:
                 stored = None
         if stored != self.key:
-            for f in self.folder.glob("b_*.f32"):
+            for f in list(self.folder.glob("b_*.f32")) + list(self.folder.glob("l_*.f32")):
                 f.unlink()
                 removed += 1
             if self.spawn_path.exists():
@@ -96,6 +99,28 @@ class BlockStore:
         if elev.shape != (SAMPLES, SAMPLES):
             raise ValueError(f"block {bi},{bj}: shape {elev.shape}, expected {(SAMPLES, SAMPLES)}")
         _write_atomic(self.path(bi, bj), np.ascontiguousarray(elev, dtype="<f4").tobytes())
+
+    def lowres_path(self, bi: int, bj: int) -> Path:
+        return self.folder / f"l_{bi}_{bj}.f32"
+
+    def has_lowres(self, bi: int, bj: int) -> bool:
+        return self.lowres_path(bi, bj).exists()
+
+    def write_lowres(self, bi: int, bj: int, low: np.ndarray) -> None:
+        if low.shape != (LOWRES, LOWRES):
+            raise ValueError(f"lowres {bi},{bj}: shape {low.shape}")
+        _write_atomic(self.lowres_path(bi, bj), np.ascontiguousarray(low, dtype="<f4").tobytes())
+
+    def read_lowres_bytes(self, bi: int, bj: int) -> tuple[bytes | None, str]:
+        """(data, source): from the full block when there is one (its samples every LOW_STEP px), else the latent grid."""
+        full = self.read(bi, bj)
+        if full is not None:
+            return np.ascontiguousarray(full[::LOW_STEP, ::LOW_STEP], dtype="<f4").tobytes(), "full"
+        try:
+            data = self.lowres_path(bi, bj).read_bytes()
+            return (data, "latent") if len(data) == LOWRES * LOWRES * 4 else (None, "")
+        except FileNotFoundError:
+            return None, ""
 
     def spawn(self) -> dict | None:
         try:
