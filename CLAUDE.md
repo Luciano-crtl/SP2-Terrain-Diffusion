@@ -56,13 +56,17 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   7,2 GB do torch-DML. Sem impacto mensurável no frame do SP2. ORT-DML = ORT-CPU (≤ 3 cm). torch-DML só serve com
   `patch_for_dml`; fp16 descartado. GPU: undervolt causou timeouts do driver (evento 4101); com tensão padrão +
   limite de potência, nenhum. O servidor precisa recriar a sessão em "device removed".
-- P3 modos de mapa e sondas: **só compila (07/12/2026), não testado no jogo.** "Procedural only" troca o
-  `CurrentMap` por `TdMap` e voa numa ilha de teste 3×3 tiles de 2 km (chão 20 m, crista N-S de 400 m a 2 km E);
-  "Vanilla + procedural" ainda é o mapa padrão até a P5. Linhas esperadas: `[MAP] procedural-only: TD_x registered 2
-  start location(s)`, `[LOOK] SP2 terrain reference captured`, `[GROUND] test island built`, `[WIND] heightmap window
-  512² @128 m`, `[PROBE] slope wind at ridge`, `[THERMAL] 1 spawned`, `[FOOTPRINT] N islands baked` (voo no mapa
-  padrão), `[ADDON] ... Enabled=false for this world`. A IA não "vê" nossos tiles para desviar do chão (o heightmap
-  dela vem do evento `TerrainProximityLoaded`, que não disparamos): resolver na P5.
+- P3 modos de mapa e sondas: **testada no jogo em 07/12/2026** (LogOutput.log): COMPAT 63/63, 9 patches, mapa
+  `TD_<id>` com 2 start locations, MicroSplat `MS_SPN_High` do `SPN_0_0` (12 layers; nenhum mapa por ilha em uso),
+  ilha 3×3 construída em 682 ms, avião nasceu no chão, janela de vento 512² (53 ms fora da main thread, 0,7 ms para
+  instalar; a cena procedural já tem um `WindHeightmapSource`), térmica e sonda com vento calmo = 0 (sustentação na
+  crista ainda não vista com vento), footprint gravado (1 ilha, área 16,2 × 48,6 km). O cinza-azulado visto a 5 km é
+  névoa; de perto a textura está normal. "Vanilla + procedural" continua sendo o mapa padrão até a P5. A IA não "vê"
+  nossos tiles para desviar do chão (o heightmap dela vem do evento `TerrainProximityLoaded`, que não disparamos):
+  resolver na P5. Liga/desliga dos mods de ilha não testado (nenhum instalado no SP2_ALT).
+- Aberto: o usuário viu o FPS cair já no menu depois de carregar a DLL. O `Update` do mod é trivial; o F6 recarrega
+  também Armor Fragments, SP2 Optimization e UI Editor. Linha `[PERF] own Update` (a cada `Debug/PerfLogSeconds`)
+  adicionada para medir; teste A/B com `General/Enabled=false`.
 - P4 em diante: pendentes (ver plano).
 
 ## Fatos do jogo usados (verificados no decompile)

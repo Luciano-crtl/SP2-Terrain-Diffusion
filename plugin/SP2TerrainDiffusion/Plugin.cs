@@ -30,9 +30,15 @@ namespace SP2TerrainDiffusion
         internal static ConfigEntry<bool> ShowWorldLabel;
         internal static ConfigEntry<string> DataFolder;
         internal static ConfigEntry<bool> VerboseLog;
+        internal static ConfigEntry<float> PerfLogSeconds;
 
         private bool updateFailureLogged;
         private bool active;
+
+        // [PERF]: what the plugin's own Update costs, next to the frame time, so a slowdown can be pinned on it or cleared.
+        private long perfTicks, perfWorstTicks;
+        private int perfFrames;
+        private float perfFrameTime, perfWorstFrame, perfNextLog = -1f;
 
         private void Awake()
         {
@@ -47,6 +53,8 @@ namespace SP2TerrainDiffusion
                 "Where worlds and caches are kept. Empty = BepInEx\\TerrainDiffusion.");
             VerboseLog = Config.Bind("Debug", "VerboseLog", false,
                 "Writes extra [DBG] lines to the log (UI building, file access). Leave off unless asked for a report.");
+            PerfLogSeconds = Config.Bind("Debug", "PerfLogSeconds", 30f,
+                "Every this many seconds, a [PERF] line says what the mod's own per-frame work cost, next to the frame time. 0 = off.");
 
             Log.Info("[TD] " + PluginName + " " + Version + " loading (Unity " + UnityEngine.Application.unityVersion +
                      ", game " + UnityEngine.Application.version + ")");
@@ -70,6 +78,7 @@ namespace SP2TerrainDiffusion
         private void Update()
         {
             if (!active) return;
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
             try
             {
                 MainMenuButton.Tick();
@@ -87,6 +96,33 @@ namespace SP2TerrainDiffusion
                     Log.Error("[TD] update failed (said once): " + e);
                 }
             }
+            MeasureUpdate(System.Diagnostics.Stopwatch.GetTimestamp() - start);
+        }
+
+        private void MeasureUpdate(long ticks)
+        {
+            float every = PerfLogSeconds.Value;
+            if (every <= 0f) return;
+            float now = UnityEngine.Time.unscaledTime;
+            float frame = UnityEngine.Time.unscaledDeltaTime;
+            perfTicks += ticks;
+            if (ticks > perfWorstTicks) perfWorstTicks = ticks;
+            perfFrames++;
+            perfFrameTime += frame;
+            if (frame > perfWorstFrame) perfWorstFrame = frame;
+            if (perfNextLog < 0f) perfNextLog = now + every;
+            if (now < perfNextLog || perfFrames == 0) return;
+
+            double toMs = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            float avgFrameMs = perfFrameTime / perfFrames * 1000f;
+            Log.Info("[PERF] own Update: average " + (perfTicks * toMs / perfFrames).ToString("0.000") + " ms a frame, worst " +
+                     (perfWorstTicks * toMs).ToString("0.00") + " ms, over " + perfFrames + " frames in '" +
+                     UnityEngine.SceneManagement.SceneManager.GetActiveScene().name + "'; frame " + avgFrameMs.ToString("0.0") + " ms on average (" +
+                     (avgFrameMs > 0f ? 1000f / avgFrameMs : 0f).ToString("0") + " FPS), worst " + (perfWorstFrame * 1000f).ToString("0") + " ms");
+            perfTicks = perfWorstTicks = 0;
+            perfFrames = 0;
+            perfFrameTime = perfWorstFrame = 0f;
+            perfNextLog = now + every;
         }
 
         private static void Step(string what, Action action)
