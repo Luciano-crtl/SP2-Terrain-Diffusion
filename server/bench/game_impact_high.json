@@ -1,0 +1,33 @@
+{
+ "game_process": "SimplePlanes 2.exe",
+ "backend": "profile-high",
+ "baseline": {
+  "frames": 1559,
+  "avg_fps": 52.0,
+  "mean_ms": 19.23,
+  "p50_ms": 17.11,
+  "p95_ms": 30.11,
+  "p99_ms": 38.12,
+  "max_ms": 296.62,
+  "low1pct_fps": 13.2,
+  "frames_over_33ms": 20,
+  "frames_over_100ms": 2
+ },
+ "generating": {
+  "frames": 3495,
+  "avg_fps": 58.3,
+  "mean_ms": 17.16,
+  "p50_ms": 17.02,
+  "p95_ms": 18.7,
+  "p99_ms": 26.76,
+  "max_ms": 120.78,
+  "low1pct_fps": 31.1,
+  "frames_over_33ms": 3,
+  "frames_over_100ms": 1
+ },
+ "areas_generated": 35,
+ "generation_error": null,
+ "area_seconds_mean": 1.742,
+ "area_seconds_max": 2.695,
+ "km2_per_s": 135.4
+}

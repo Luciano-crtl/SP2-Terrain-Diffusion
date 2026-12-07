@@ -1,0 +1,206 @@
+"""ONNX Runtime backend: terrain-diffusion's WorldPipeline with its three networks swapped for ORT sessions.
+
+Everything around the networks (seeded noise, schedulers, tiling, blending, Laplacian decode, climate) stays the
+upstream Python code running on the CPU, so the output can be compared with the torch backend number for number.
+Only the EDMUnet2D forward passes run in ONNX Runtime, on DirectML (GPU) or the CPU.
+
+The official export (HF xandergos/terrain-diffusion-30m-onnx, made by terrain_diffusion/onnx/export.py) has inputs
+x, noise_labels, cond_0..cond_{n-1} and one output. Coarse and base are fixed at 64x64 with a dynamic batch;
+the decoder also has dynamic height/width. Upstream's export already uses the static resample, and it was traced on
+the CPU, so none of the DirectML fixes in backend_torch are needed here.
+"""
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+import numpy as np
+
+from . import SERVER_ROOT, backend_torch, models
+from .backend_torch import World
+
+_NP_TYPES = {"tensor(float)": np.float32, "tensor(float16)": np.float16, "tensor(int64)": np.int64}
+NETS = ("coarse_model", "base_model", "decoder_model")
+CACHE = SERVER_ROOT / ".cache" / "onnx" / models.ONNX_REVISION[:8]
+# Ops kept in fp32 inside fp16 models: the magnitude-preserving pixel norm sums squares over channels.
+FP16_BLOCK = ["ReduceL2", "ReduceSum", "ReduceMean", "Pow", "Sqrt"]
+
+
+def prepared_model(name: str, variant: str = "folded") -> Path:
+    """Path of a network in one of these variants (built once, cached in server/.cache/onnx):
+
+    official  the export as downloaded. It stores every MPConv weight twice (a flat copy for ReduceL2 and one for
+              Div) and normalises the weights again on every call.
+    folded    constant-folded once by ONNX Runtime (basic, provider-independent optimisations): each weight is
+              stored once, already normalised. Same maths, half the file.
+    fp16      folded, converted to fp16 (inputs/outputs stay fp32; the norm ops in FP16_BLOCK stay fp32).
+    """
+    src = models.onnx_model_dir()
+    if src is None:
+        raise RuntimeError("ONNX export not downloaded; run server/setup.ps1 -Onnx download")
+    if variant == "official":
+        return src / f"{name}.onnx"
+    CACHE.mkdir(parents=True, exist_ok=True)
+    folded = CACHE / f"{name}.folded.onnx"
+    if not folded.exists():
+        import onnxruntime as ort
+
+        t = time.perf_counter()
+        so = ort.SessionOptions()
+        so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
+        so.optimized_model_filepath = str(folded.with_suffix(".tmp"))
+        ort.InferenceSession(str(src / f"{name}.onnx"), so, providers=["CPUExecutionProvider"])
+        folded.with_suffix(".tmp").replace(folded)
+        print(f"[sp2td] folded {name}: {folded.stat().st_size / 1e6:.0f} MB in {time.perf_counter() - t:.1f}s")
+    if variant == "folded":
+        return folded
+    if variant != "fp16":
+        raise ValueError(f"variant must be official, folded or fp16, not {variant!r}")
+    half = CACHE / f"{name}.fp16.onnx"
+    if not half.exists():
+        import onnx
+        from onnxruntime.transformers.float16 import convert_float_to_float16
+
+        t = time.perf_counter()
+        m = convert_float_to_float16(onnx.load(str(folded)), keep_io_types=True, op_block_list=FP16_BLOCK)
+        onnx.save(m, str(half.with_suffix(".tmp")))
+        half.with_suffix(".tmp").replace(half)
+        print(f"[sp2td] fp16 {name}: {half.stat().st_size / 1e6:.0f} MB in {time.perf_counter() - t:.1f}s")
+    return half
+
+
+def make_session(path, provider: str = "dml", fixed_dims: dict | None = None, threads: int | None = None):
+    """An InferenceSession on 'dml' (DirectML, device 0) or 'cpu'.
+
+    fixed_dims pins symbolic dimensions (e.g. {'batch': 4}); DirectML can then plan memory and fuse with static
+    shapes. Inputs must then match those sizes (OrtNet pads the batch).
+    """
+    import onnxruntime as ort
+
+    so = ort.SessionOptions()
+    so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    so.log_severity_level = 3
+    if threads:
+        so.intra_op_num_threads = threads
+    for name, value in (fixed_dims or {}).items():
+        so.add_free_dimension_override_by_name(name, int(value))
+    if provider == "dml":
+        # Required by the DirectML provider.
+        so.enable_mem_pattern = False
+        so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        providers = [("DmlExecutionProvider", {"device_id": 0}), "CPUExecutionProvider"]
+    elif provider == "cpu":
+        providers = ["CPUExecutionProvider"]
+    else:
+        raise ValueError(f"provider must be 'dml' or 'cpu', not {provider!r}")
+    sess = ort.InferenceSession(str(path), so, providers=providers)
+    if provider == "dml" and sess.get_providers()[0] != "DmlExecutionProvider":
+        raise RuntimeError(f"DirectML provider did not load for {path} (got {sess.get_providers()})")
+    return sess
+
+
+def _ort_net_class():
+    import torch
+
+    class OrtNet(torch.nn.Module):
+        """Drop-in for an EDMUnet2D inside WorldPipeline: same call, forward pass in an ORT session.
+
+        The anchor parameter sits on the CPU, so WorldPipeline.device (read from the first parameter) is 'cpu' and
+        all the pipeline's own tensor maths stays there.
+        """
+
+        def __init__(self, name: str, session, batch: int | None = None):
+            super().__init__()
+            self.name = name
+            self.session = session
+            self.batch = batch
+            self.inputs = [(i.name, _NP_TYPES.get(i.type, np.float32)) for i in session.get_inputs()]
+            self.output_names = [session.get_outputs()[0].name]
+            self.anchor = torch.nn.Parameter(torch.zeros(1), requires_grad=False)
+
+        def _run(self, arrays):
+            feeds = {name: np.ascontiguousarray(a, dtype=dt) for (name, dt), a in zip(self.inputs, arrays)}
+            return self.session.run(self.output_names, feeds)[0]
+
+        def forward(self, x, noise_labels, conditional_inputs=()):
+            arrays = [t.detach().to("cpu").numpy() for t in (x, noise_labels, *conditional_inputs)]
+            if len(arrays) != len(self.inputs):
+                raise ValueError(f"{self.name}: {len(arrays)} inputs, model takes {len(self.inputs)}")
+            n = arrays[0].shape[0]
+            if not self.batch or n == self.batch:
+                out = self._run(arrays)
+            else:  # fixed batch: run in chunks of self.batch, padding the last one with copies of its first row
+                parts = []
+                for s in range(0, n, self.batch):
+                    chunk = [a[s:s + self.batch] for a in arrays]
+                    k = chunk[0].shape[0]
+                    if k < self.batch:
+                        chunk = [np.concatenate([c, np.repeat(c[:1], self.batch - k, axis=0)]) for c in chunk]
+                    parts.append(self._run(chunk)[:k])
+                out = np.concatenate(parts)
+            return torch.from_numpy(out)
+
+    return OrtNet
+
+
+def load_world(seed: int, provider: str = "dml", fixed_shapes: bool = False, latents_batch_size: int = 4,
+               log_mode: str = "info", threads: int | None = None, variant: str = "official",
+               coarse_provider: str | None = None, label: str | None = None, **pipeline_kwargs) -> World:
+    """Same pipeline as backend_torch.load_world, with the networks running in ONNX Runtime.
+
+    fixed_shapes pins the batch (coarse/decoder 1, base latents_batch_size) and the decoder tile size.
+    variant: official | folded | fp16 (see prepared_model). coarse_provider: run the small coarse network on
+    another provider (e.g. 'cpu' to keep it off a small GPU). decoder_tile_size/decoder_tile_stride go through
+    pipeline_kwargs; NOTE they change the generated detail (the decoder's noise is tiled by them).
+    """
+    import torch
+    from terrain_diffusion.inference.world_pipeline import WorldPipeline
+
+    t0 = time.perf_counter()
+    steps = {}
+    folder = models.onnx_model_dir(download=False)
+    if folder is None:
+        raise RuntimeError("ONNX export not downloaded; run server/setup.ps1 -Onnx download")
+    config = dict(WorldPipeline.load_config(str(folder / "world_pipeline_config.json")))
+    config.update(pipeline_kwargs)
+    pipeline = WorldPipeline(**config, seed=seed, latents_batch_size=latents_batch_size, log_mode=log_mode)
+    steps["config"] = time.perf_counter() - t0
+
+    OrtNet = _ort_net_class()
+    tile = pipeline.decoder_tile_size
+    fixed = {
+        "coarse_model": {"batch": 1},
+        "base_model": {"batch": latents_batch_size},
+        "decoder_model": {"batch": 1, "height": tile, "width": tile},
+    }
+    for name in NETS:
+        t = time.perf_counter()
+        path = prepared_model(name, variant)
+        steps[f"prepare_{name}"] = time.perf_counter() - t
+        t = time.perf_counter()
+        dims = fixed[name] if fixed_shapes else None
+        prov = coarse_provider if (name == "coarse_model" and coarse_provider) else provider
+        sess = make_session(path, prov, dims, threads)
+        setattr(pipeline, name, OrtNet(name, sess, dims["batch"] if dims else None))
+        steps[f"session_{name}"] = time.perf_counter() - t
+
+    t = time.perf_counter()
+    backend_torch.bind(pipeline)
+    steps["bind"] = time.perf_counter() - t
+    torch.set_grad_enabled(False)
+    seconds = time.perf_counter() - t0
+    label = label or (f"ort-{provider}" + ("-fixed" if fixed_shapes else "") + ("" if variant == "official"
+                                                                                 else f"-{variant}"))
+    print(f"[sp2td] {label} pipeline ready in {seconds:.1f}s "
+          f"(native {pipeline.native_resolution} m/px, seed {pipeline.seed})", flush=True)
+    return World(pipeline, label, float(pipeline.native_resolution), int(pipeline.seed), seconds, steps)
+
+
+def load_profile(seed: int, profile: str = "auto", **overrides) -> World:
+    """load_world with the settings of a VRAM profile (see sp2td.profiles); 'auto' picks one from the GPU."""
+    from . import profiles
+
+    p = profiles.pick() if profile == "auto" else profiles.PROFILES[profile]
+    kwargs = dict(p.settings, **overrides)
+    print(f"[sp2td] VRAM profile '{p.name}': {p.about}", flush=True)
+    return load_world(seed, label=f"profile-{p.name}", **kwargs)

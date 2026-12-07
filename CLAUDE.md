@@ -40,11 +40,15 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
 - `server/` (Python) é da P2 em diante.
 
 ## Estado das fases
-- P0 scaffold e P1 menu de Mundos: escritos, compilam contra as DLLs do jogo. **Não testados no jogo ainda.**
-  Logs esperados: `[TD] SP2 Terrain Diffusion 0.1.0 loaded`, `[COMPAT] N/N members found`, `[TD] patches: 8 applied`,
-  `[UI] main menu: WORLDS card added`, `[WORLDS] created '...' seed N mode Hybrid`, `[ADDON] detected: ...`,
-  `[FLOW] Terrain loading: world '...' (Hybrid) -> Default Map (generation not active yet)`, `[TD] unloaded` no F6.
-- P2 benchmark (torch-DML x ONNX DirectML): proposta como sessão separada, pasta `server/`.
+- P0 scaffold e P1 menu de Mundos: **testados no jogo em 07/12/2026** (Player-prev.log): COMPAT 27/27, 8 patches,
+  card WORLDS, diálogo, criar/apagar/selecionar mundo, "Enter now" e o hook `[FLOW] Terrain loading: world ...
+  (Hybrid) -> Default Map` funcionaram, sem exceções. Ainda não visto: `[TD] unloaded` num F6 dentro da mesma sessão.
+- P2 benchmark: concluído, ver `server/BENCH.md`. Decisão: **ONNX Runtime DirectML** (export oficial
+  `xandergos/terrain-diffusion-30m-onnx@ad2df557`, pesos pré-dobrados, shapes fixos, perfil de VRAM automático
+  `sp2td/profiles.py`; RX 7600 = `high`). 4,0 s área fria / 1,05 s vizinha / 3,7 GB VRAM, contra 13,4 s / 1,37 s /
+  7,2 GB do torch-DML. Sem impacto mensurável no frame do SP2. ORT-DML = ORT-CPU (≤ 3 cm). torch-DML só serve com
+  `patch_for_dml`; fp16 descartado. GPU: undervolt causou timeouts do driver (evento 4101); com tensão padrão +
+  limite de potência, nenhum. O servidor precisa recriar a sessão em "device removed".
 - P3 em diante: pendentes (ver plano).
 
 ## Fatos do jogo usados (verificados no decompile)

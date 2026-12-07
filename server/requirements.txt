@@ -1,0 +1,30 @@
+# Tile server for SP2 Terrain Diffusion (Python 3.11, Windows, AMD GPU through DirectML).
+# Versions copied from RavenfieldMassBattle/.venv-mapgen, which runs the same model with torch-directml.
+#
+# torch is pinned to 2.4.1 because torch-directml (the only PyTorch GPU path for the RX 7600 on Windows) pins it.
+torch==2.4.1
+torchvision==0.19.1
+torch-directml==0.2.5.dev240914
+diffusers==0.32.2          # newer releases call torch APIs missing in 2.4.1
+accelerate==1.4.0
+safetensors==0.8.0
+huggingface_hub==0.29.3    # <0.30: diffusers 0.32 imports cached_download-era APIs
+infinite-tensor==0.4.0
+ema-pytorch==0.8.3
+numpy==2.4.6
+numba==0.68.1
+scipy==1.17.1
+scikit-image==0.26.0
+matplotlib==3.11.2         # imported by terrain_diffusion.inference.postprocessing
+h5py==3.16.0
+rasterio==1.4.4            # synthetic_map reads the global rasters once, to build its stats cache
+pyfastnoiselite==0.0.6
+tifffile==2026.3.3
+pillow==13.0.0
+tqdm==4.70.1
+click==8.5.1
+psutil==7.2.2              # bench: process RAM
+# ONNX Runtime with the DirectML execution provider (it also contains the CPU provider; do not install the plain
+# "onnxruntime" package next to it, both own the same module name).
+onnxruntime-directml==1.24.4
+onnx==1.23.2               # VRAM profiles: fp16 conversion of the ONNX models (built once, cached)
