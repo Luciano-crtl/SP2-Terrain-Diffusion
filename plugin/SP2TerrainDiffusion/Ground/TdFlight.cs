@@ -47,6 +47,7 @@ namespace SP2TerrainDiffusion.Ground
             End("new flight");
             map = tdMap;
             world = tdMap.World;
+            BlockTerrain.UseScale(world.HorizontalScale);
             if (tdMap.Spawn != null)
             {
                 kind = Kind.Generated;
@@ -64,9 +65,11 @@ namespace SP2TerrainDiffusion.Ground
             End("new flight");
             world = hybridWorld;
             kind = Kind.Hybrid;
+            BlockTerrain.UseScale(world.HorizontalScale);
             string source;
             mask = HybridMask.Load(out source);
-            Log.Info("[STREAM] '" + hybridWorld.Name + "' vanilla + procedural: " + mask.Text + " (" + source + ")");
+            Log.Info("[STREAM] '" + hybridWorld.Name + "' vanilla + procedural: " + mask.Text + " (" + source + "); lake " +
+                     hybridWorld.LakeSizeKm.ToString("0.#") + " km made by the generator");
         }
 
         // Called by the spawn guard before the aircraft is placed, and by Tick: builds what is missing near the position.
@@ -85,6 +88,7 @@ namespace SP2TerrainDiffusion.Ground
             }
             if (!built && FloatingOriginScript.Instance != null && ProximityLoader.Instance != null && GameWorld.Instance != null) Build();
             if (!built) return;
+            GameTerrainRegistry.Tick();
 
             Vector2 camera;
             bool haveCamera = CameraPosition(out camera);
@@ -172,6 +176,7 @@ namespace SP2TerrainDiffusion.Ground
                                  lookMs.ToString("0") + " ms); game terrains: " + ProximityLoader.Instance.Terrains.Count);
                         break;
                     case Kind.Hybrid:
+                        GameTerrainRegistry.HoldForVanilla(TdConfig.HybridRegisterWaitSeconds.Value);
                         streamer = new Streamer(world, root, mask);   // starts at the camera on the first Tick
                         break;
                 }

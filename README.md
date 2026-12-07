@@ -13,11 +13,15 @@ Work in progress. Done so far:
   cached on disk. Selecting a procedural world in the menu pre-generates the area around the start (progress bar);
   "Enter now" works at any time. The flight starts on flat land picked by the server.
 - The ground streams around the aircraft up to 80 km: 30 m detail with collision nearby, coarser rings farther out, painted
-  by height and slope. "Vanilla + procedural" puts it around the vanilla islands, with open sea between.
+  by height and slope. "Vanilla + procedural" puts it around the vanilla islands.
 - Island mods (East Island, Classic Islands) are switched on or off per world, in memory only.
-- The vanilla islands' positions are recorded for the "Vanilla + procedural" lake.
+- World layout: plate tectonics (plate size, activity) and climate (temperature, humidity, prevailing wind with orographic
+  rain) drive the model's coarse map; % of water, horizontal scale and vertical exaggeration work. "Vanilla + procedural"
+  keeps the vanilla islands in a lake of the chosen size, shaped by the relief and surrounded by generated land; add-on
+  islands a world keeps get open sea around them. Previews: `server\tools\preview_layout.py` (examples in
+  `server\tools\previews`).
 
-Not yet: tectonics, rivers and lakes, weather, airports.
+Not yet: rivers and elevated lakes, weather, airports.
 
 ## Generator server
 Set up once with `server\setup.ps1` (venv, pinned Terrain Diffusion, ONNX export). The plugin starts
@@ -26,7 +30,10 @@ that already answers there, so a plugin reload (F6) keeps the loaded model. It s
 ```
 server\.venv\Scripts\python.exe -I server\run_server.py --port 47860
 ```
-Its log: `BepInEx\TerrainDiffusion\server.log` when started by the game. Blocks: `BepInEx\TerrainDiffusion\worlds\<id>\blocks`.
+Its log: `BepInEx\TerrainDiffusion\server.log` when started by the game. Blocks: `BepInEx\TerrainDiffusion\worlds\<id>\blocks`
+(dropped and made again when the world's settings change).
+
+Layout tests (no model needed): `server\.venv\Scripts\python.exe -m unittest discover -s server\tests`.
 
 ## Build
 ```

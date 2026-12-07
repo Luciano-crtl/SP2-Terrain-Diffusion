@@ -65,12 +65,13 @@ namespace SP2TerrainDiffusion
         public static ConfigEntry<int> AlphamapNear;
         public static ConfigEntry<int> AlphamapFar;
 
-        // ---- Vanilla + procedural (P5) ----
-        public static ConfigEntry<float> HybridMarginKm;
+        // ---- Vanilla + procedural (P5, P6) ----
         public static ConfigEntry<float> HybridFalloffKm;
-        public static ConfigEntry<float> HybridSeaDepth;
         public static ConfigEntry<float> HybridReservedDepth;
         public static ConfigEntry<float> HybridWindKeepVanillaKm;
+        public static ConfigEntry<float> HybridRegisterWaitSeconds;
+        public static ConfigEntry<float> AddonSeaKm;
+        public static ConfigEntry<float> ClassicIslandHalfKm;
 
         public static void Bind(ConfigFile config)
         {
@@ -163,14 +164,22 @@ namespace SP2TerrainDiffusion
             AlphamapNear = config.Bind("Splat", "AlphamapNear", 128, "Splat texels per edge of a 7.7 km tile (128 = 60 m).");
             AlphamapFar = config.Bind("Splat", "AlphamapFar", 32, "Splat texels per edge of the far tiles.");
 
-            HybridMarginKm = config.Bind("Vanilla + procedural", "MarginKm", 6f,
-                "Open sea kept around the vanilla islands before the generated ground may rise.");
-            HybridFalloffKm = config.Bind("Vanilla + procedural", "FalloffKm", 10f,
-                "Width of the slope from that sea up to the generated ground.");
-            HybridSeaDepth = config.Bind("Vanilla + procedural", "SeaDepth", -150f,
-                "Depth (m) of the generated sea floor in the margin.");
+            // The lake itself (its size is the world's "Lake size") is made by the generator; these only hide the generated lake bed under
+            // the vanilla islands' own terrain.
             HybridReservedDepth = config.Bind("Vanilla + procedural", "ReservedDepth", -800f,
                 "Under the vanilla islands' own area the generated ground is pushed this deep (below their sea floor).");
+            HybridFalloffKm = config.Bind("Vanilla + procedural", "FalloffKm", 3f,
+                new ConfigDescription("Width of the slope from that depth up to the generated lake bed, outside the vanilla area.",
+                    new AcceptableValueRange<float>(0.1f, 20f)));
+            HybridRegisterWaitSeconds = config.Bind("Vanilla + procedural", "RegisterWaitSeconds", 60f,
+                new ConfigDescription("Our tiles join the game's terrain list only after the vanilla islands did (the slope wind measures its " +
+                                      "area on the first terrain it sees); at most this long.", new AcceptableValueRange<float>(0f, 600f)));
+            AddonSeaKm = config.Bind("Vanilla + procedural", "AddonSeaKm", 15f,
+                new ConfigDescription("Open sea the generator keeps around each add-on island a world keeps (East Island, Classic Islands).",
+                    new AcceptableValueRange<float>(2f, 100f)));
+            ClassicIslandHalfKm = config.Bind("Vanilla + procedural", "ClassicIslandHalfKm", 10f,
+                new ConfigDescription("Half-width of the square reserved for a Classic Islands island around its CenterX / CenterZ.",
+                    new AcceptableValueRange<float>(2f, 50f)));
             HybridWindKeepVanillaKm = config.Bind("Vanilla + procedural", "WindKeepVanillaKm", 20f,
                 "Within this distance of the vanilla area the game's own slope-wind map (the islands) is kept; farther out ours is used.");
         }

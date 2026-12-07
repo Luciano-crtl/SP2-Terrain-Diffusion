@@ -129,7 +129,7 @@ namespace SP2TerrainDiffusion.Ground
             this.root = root;
             this.mask = mask;
             string folder = WorldStore.FolderOf(world.Id);
-            full = new BlockTerrain(folder, world.Seed);
+            full = new BlockTerrain(folder, world.Seed, Addons.ReservedZones.GenerationKey(world));
             lows = new LowGridStore(folder);
             Field = new StreamField(full, lows, mask);
             splat = Splat.Create();

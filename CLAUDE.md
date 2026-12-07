@@ -37,7 +37,8 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   `state.json` = mundo atual), `Pregen` (pré-geração: server -> `/world/open` -> `/pregen` -> polling; mantém o mundo aberto no servidor), `MiniJson`/`Json` (do Ravenfield).
 - `Flow/` `SceneFlowPatches` (prefix `SceneManager.OnSceneLoading`, botões solo/multiplayer), `WorldSession`.
 - `Addons/` `AddonRegistry` (East Island `com.user.sp2.eastisland`, Classic Islands `rygar.sp2.island.*`), `AddonSwitch`
-  (liga/desliga por voo, só em memória), `VanillaFootprint` (`<data>anilla_footprint.json`).
+  (liga/desliga por voo, só em memória), `VanillaFootprint` (`<data>\vanilla_footprint.json`; `ReservedArea` = união dos
+  bounds das ilhas), `ReservedZones` (zonas mandadas ao servidor + chave de geração).
 - `TdConfig.cs` config do lado do voo (Test terrain, Spawn, Look, Wind, Footprint, Server, Generated ground).
 - `Backend/` `ServerApi` (HttpWebRequest no thread pool, Proxy=null, KeepAlive=false), `ServerProcess` (adota quem responde
   `/health` na porta; senão inicia `.venv\Scripts\python.exe -I run_server.py --parent-pid`; job object kill-on-close;
@@ -54,9 +55,11 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   `ThermalSpawner`, `WindProbe`.
 - `server/` (Python): `run_server.py` (entrada; com `--log` manda stdout/stderr para `server.stderr.txt`),
   `sp2td/server.py` (ThreadingHTTPServer + 1 worker de GPU com fila de prioridade; `/health`, `/world/open|close`, `/pregen`,
-  `/spawn`, `/block`, `/lowres`, `/shutdown`; API 2), `sp2td/blocks.py` (formato, cache em disco, busca do spawn). Bloco (bi,bj): pixel inicial
-  (bi*512-256, bj*512-256), X = j*30, Z = -i*30, linha 0 = norte, bordas compartilhadas. Grade baixa = amostras a cada 8 px
+  `/spawn`, `/block`, `/lowres`, `/shutdown`; API 3), `sp2td/blocks.py` (formato, cache em disco, busca do spawn). Bloco (bi,bj): pixel inicial
+  (bi*512-256, bj*512-256), X = j*s, Z = -i*s (s = 30 m × escala horizontal), linha 0 = norte, bordas compartilhadas. Grade baixa = amostras a cada 8 px
   (do bloco, ou do canal 4 dos latentes: pixel latente p centrado no nativo 8p+3,5; RMS 30–46 m contra o bloco).
+  Layout (P6): `settings.py`, `noise.py`, `tectonics.py`, `lake.py`, `pipeline.py`; célula grossa = 256 px nativos.
+  `tools/preview_layout.py` (PNGs; `--model` roda a rede), `tests/` (unittest, sem pytest no venv).
 
 ## Estado das fases
 - P0 scaffold e P1 menu de Mundos: **testados no jogo em 07/12/2026** (Player-prev.log): COMPAT 27/27, 8 patches,
@@ -88,13 +91,30 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   de amostragem do C# foi conferida em Python contra o spawn (exata). Bordas entre blocos vizinhos diferem até 27 cm.
   Logs esperados: `[SERVER] started the generator`, `[PY] pipeline ready in Xs on dml`, `[PREGEN] ... ready`,
   `[FLOW] '<mundo>' starts at ...`, `[GROUND] generated ground around the start ...`, `[NET] block (bi,bj) ...`.
-- P5 streaming: **só compilado** (07/12/2026); servidor `/lowres` testado na linha de comando (do bloco 16 ms, de latentes
-  1,3–2,3 s, cache em disco). Simulação em Python da seleção: 40–55 tiles (L0 4–16), cobertura exata, até 8 tiles novos/s a
-  300 m/s. "Vanilla + procedural" agora pré-gera e voa com o streamer + `HybridMask` (área vanilla −800 m, margem de mar,
-  rampa), vento das ilhas devolvido perto delas. Logs esperados: `[STREAM] start at ...`, `[STREAM] tiles L0 n / L1 n ...
-  main-thread apply avg/max, hitches>16ms`, `[NET] block ... km away`. Não feito: costura entre níveis (frestas em T),
-  trocar a grade latente por blocos ao longe só no L1.
-- P6 em diante: pendentes (ver plano).
+- P5 streaming: **testada no jogo em 07/12/2026** pelo usuário ("tudo funcionando", só o tamanho do lago errado). Servidor
+  `/lowres` na linha de comando: do bloco 16 ms, de latentes 1,3–5,7 s. Simulação da seleção: 40–55 tiles (L0 4–16),
+  até 8 tiles novos/s a 300 m/s. Logs: `[STREAM] start at ...`, `[STREAM] tiles L0 n / L1 n ... hitches>16ms`,
+  `[NET] block ... km away`. Não feito: costura entre níveis (frestas em T).
+  Bug achado depois: no Hybrid nosso tile disparava o 1º `TerrainProximityLoaded` e o `WindHeightmapSource` media a área
+  dele (7,68 km) em vez das ilhas; o `vanilla_footprint.json` gravou essa área e o `HybridMask` a usava. Corrigido na P6.
+- P6 layout: **só compilado + testado offline** (07/12/2026). Servidor: `sp2td/settings.py` (`WorldSettings`, `Zone`,
+  digest no `key.json`), `noise.py` (hash/value noise/fBm vetorizados, determinísticos), `tectonics.py` (Voronoi com warp em
+  2 escalas, 9 placas vizinhas com pesos suaves, bordas convergentes/divergentes/transformantes somadas sobre todos os
+  vizinhos, anel continental em volta do lago; 18 µs/ponto), `lake.py` (margem = nível de distância ao retângulo com warp,
+  ruído e relevo; água garantida até 0,5 × tamanho; cap por soft-min: leito até −400 m, faixa costeira), `pipeline.py`
+  (`TdWorldPipeline`: condicionamento tectônico + clima com chuva orográfica; mapa grosso puxado para água no lago;
+  `Layout.finish_block/grid` = exagero vertical + cap do lago). API 3, versão 0.6.0. Testes `server/tests/test_layout.py`
+  (unittest, 9 ok em 41 s): sem terra nas zonas + margem, margem segue o menu (5/25/100 km), bordas e grade baixa batem.
+  Ponta a ponta por HTTP (porta 47862, pasta temporária): sem terra a 2,5 km da área vanilla com lago de 5 km, lowres =
+  bloco, trocar o lago apaga os blocos (4 arquivos). Previews com o modelo em `server/tools/previews` (mundo do usuário,
+  placas 300 km, lago 5 km): continente com o lago no centro. Bloco frio ~8 s com o jogo aberto (GPU dividida).
+  Plugin: `Addons/ReservedZones` (vanilla = união dos `bounds` do footprint; East Island pelo cfg `CenterEastMeters`/
+  `CenterNorthMeters`/`SizeScale` ~120×84 km; Classic Islands pelo cfg `CenterX/CenterZ` ± `ClassicIslandHalfKm`),
+  `/world/open` manda `settings` + `genKey` (SHA1 de `GenerationKey()` + zonas), `BlockTerrain` só lê do disco se
+  `key.json.client` bate, `BlockTerrain.Spacing` = 30 m × escala horizontal, `HybridMask` só afunda a área vanilla,
+  `GameTerrainRegistry` segura nossos tiles até o vento medir as ilhas (`RegisterWaitSeconds`).
+  Logs esperados: `[PREGEN] ... key <hex>`, `[PREGEN] reserved: lake 'vanilla' ...`, no servidor `[WORLD] ... settings:`,
+  `[STREAM] the vanilla islands' slope-wind area is measured: n held tile(s) ...`.
 
 ## Fatos do jogo usados (verificados no decompile)
 - Menu: `MainMenuUIScript.Start` carrega `Xml/MainMenu/MainMenuUI`; campo privado `_context` (WidgetContext);

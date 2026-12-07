@@ -139,7 +139,7 @@ namespace SP2TerrainDiffusion.Ui
                 WorldLimits.VerticalExaggeration, draft.VerticalExaggeration, x => "x" + x.ToString("0.00", Inv), x => draft.VerticalExaggeration = x);
             Slide("Water", "Less or more ocean than the model makes on its own. Natural = like the Earth.",
                 WorldLimits.WaterBias, draft.WaterBias, WaterText, x => draft.WaterBias = x);
-            Slide("Lake size", "Vanilla + procedural only: how much water there is beyond the farthest vanilla island. The lake's shape follows the terrain.",
+            Slide("Lake size", "Vanilla + procedural only: water between the vanilla islands and the shore, on average (from half to about twice this, following the terrain). The land around the lake is generated.",
                 WorldLimits.LakeSizeKm, draft.LakeSizeKm, x => x.ToString("0", Inv) + " km", x => draft.LakeSizeKm = x);
         }
 

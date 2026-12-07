@@ -102,17 +102,81 @@ namespace SP2TerrainDiffusion.Addons
                 }
             }
 
-            // The slope-wind heightmap's area covers all the islands' terrain (measured by the game at the first island load).
+            // The slope-wind heightmap's area covers all the islands' terrain (measured by the game at the first island load). Only kept
+            // when it does cover the islands seen: if a tile of ours was the first terrain the wind source saw, it measured that instead.
             Dictionary<string, object> region = null;
             WindHeightmapSource wind = WindHeightmapSource.Instance;
             if (wind != null && wind.HeightmapTexture != null)
-                region = Rect(wind.WorldOrigin, wind.WorldOrigin + wind.WorldSize);
+            {
+                Vector2 wMin = wind.WorldOrigin, wMax = wind.WorldOrigin + wind.WorldSize;
+                bool covers = islands.Values.Where(i => i.HasBounds)
+                    .All(i => i.Min.x >= wMin.x - 100f && i.Min.y >= wMin.y - 100f && i.Max.x <= wMax.x + 100f && i.Max.y <= wMax.y + 100f);
+                if (covers) region = Rect(wMin, wMax);
+                else Log.Warn("[FOOTPRINT] the slope-wind area " + Fmt(wind.WorldSize.x / 1000f) + " x " + Fmt(wind.WorldSize.y / 1000f) +
+                              " km does not cover the islands: not recorded");
+            }
 
+            if (region == null)
+            {
+                // Keep an earlier one if it is plausible (an earlier bake may have recorded one of our 7.7 km tiles).
+                Dictionary<string, object> old = ReadRegion();
+                if (old != null && MiniJson.Num(old, "maxX") - MiniJson.Num(old, "minX") >= 10000.0 &&
+                    MiniJson.Num(old, "maxZ") - MiniJson.Num(old, "minZ") >= 10000.0)
+                    region = old;
+            }
             Write(islands.Values, region);
             int withBounds = islands.Values.Count(i => i.HasBounds);
             Log.Info("[FOOTPRINT] " + islands.Count + " islands baked (" + withBounds + " with terrain bounds, " + seen + " in this flight)" +
                      (region != null ? "; heightmap area " + Fmt(wind.WorldSize.x / 1000f) + " x " + Fmt(wind.WorldSize.y / 1000f) + " km" : "") +
                      " -> " + FilePath);
+        }
+
+        // The rectangle "Vanilla + procedural" keeps for the vanilla islands (absolute metres): the union of the islands' terrain bounds;
+        // else the slope-wind area if it is plausible; else the built-in area of SimplePlanes 2's islands (game 0.1.100).
+        public static void ReservedArea(out float minX, out float minZ, out float maxX, out float maxZ, out string source)
+        {
+            minX = 0f; minZ = -40500f; maxX = 16200f; maxZ = 8100f;
+            source = "built-in area (no vanilla_footprint.json yet)";
+            try
+            {
+                List<Island> withBounds = Read().Values.Where(i => i.HasBounds).ToList();
+                if (withBounds.Count > 0)
+                {
+                    minX = withBounds.Min(i => i.Min.x);
+                    minZ = withBounds.Min(i => i.Min.y);
+                    maxX = withBounds.Max(i => i.Max.x);
+                    maxZ = withBounds.Max(i => i.Max.y);
+                    source = "vanilla_footprint.json, " + withBounds.Count + " island(s)";
+                    return;
+                }
+                Dictionary<string, object> area = ReadRegion();
+                if (area != null && MiniJson.Num(area, "maxX") - MiniJson.Num(area, "minX") >= 10000.0 &&
+                    MiniJson.Num(area, "maxZ") - MiniJson.Num(area, "minZ") >= 10000.0)
+                {
+                    minX = (float)MiniJson.Num(area, "minX");
+                    minZ = (float)MiniJson.Num(area, "minZ");
+                    maxX = (float)MiniJson.Num(area, "maxX");
+                    maxZ = (float)MiniJson.Num(area, "maxZ");
+                    source = "vanilla_footprint.json heightmap area";
+                }
+            }
+            catch (Exception e)
+            {
+                Log.Warn("[FOOTPRINT] reading " + FilePath + ": " + e.Message);
+            }
+        }
+
+        private static Dictionary<string, object> ReadRegion()
+        {
+            try
+            {
+                if (!File.Exists(FilePath)) return null;
+                return MiniJson.Obj(MiniJson.Parse(File.ReadAllText(FilePath)), "heightmapArea");
+            }
+            catch (Exception)
+            {
+                return null;
+            }
         }
 
         private static Dictionary<string, Island> Read()

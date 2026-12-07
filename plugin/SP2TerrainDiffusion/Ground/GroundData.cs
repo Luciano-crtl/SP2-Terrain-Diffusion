@@ -50,6 +50,7 @@ namespace SP2TerrainDiffusion.Ground
             float[] block = full.GetIfOnDisk(bi, bj);
             if (block != null) return FromFull(bi, bj, block);
             if (g != null) return g;
+            if (!full.DiskOk()) return null;
             try
             {
                 string path = Path.Combine(folder, "l_" + bi + "_" + bj + ".f32");
@@ -131,10 +132,13 @@ namespace SP2TerrainDiffusion.Ground
     // "Vanilla + procedural": the generated ground keeps clear of the vanilla islands. Inside their area (vanilla_footprint.json, or
     // the area measured in game 0.1.100 when there is no file yet) it is pushed deep under their own sea floor; around it a margin of
     // open sea, then a slope back up to the generated ground. P6 replaces this with a lake shaped by the relief.
+    // "Vanilla + procedural": where the vanilla islands are. The generator already keeps a lake around them (P6, its size is the
+    // world's LakeSizeKm); here the generated lake bed is only pushed deep under the islands' own area, so it never shows through or
+    // fights with their terrain, rising back to the generated bed over FalloffKm outside it.
     internal sealed class HybridMask
     {
         public readonly float MinX, MinZ, MaxX, MaxZ;
-        private readonly float margin, falloff, deep, sea;
+        private readonly float falloff, deep;
 
         private HybridMask(float minX, float minZ, float maxX, float maxZ)
         {
@@ -142,35 +146,15 @@ namespace SP2TerrainDiffusion.Ground
             MinZ = minZ;
             MaxX = maxX;
             MaxZ = maxZ;
-            margin = Mathf.Max(0f, TdConfig.HybridMarginKm.Value) * 1000f;
             falloff = Mathf.Max(100f, TdConfig.HybridFalloffKm.Value * 1000f);
             deep = TdConfig.HybridReservedDepth.Value;
-            sea = TdConfig.HybridSeaDepth.Value;
         }
 
         public static HybridMask Load(out string source)
         {
-            string path = Addons.VanillaFootprint.FilePath;
-            try
-            {
-                if (File.Exists(path))
-                {
-                    object json = MiniJson.Parse(File.ReadAllText(path));
-                    Dictionary<string, object> area = MiniJson.Obj(json, "heightmapArea");
-                    if (area != null)
-                    {
-                        source = "vanilla_footprint.json";
-                        return new HybridMask((float)MiniJson.Num(area, "minX"), (float)MiniJson.Num(area, "minZ"),
-                            (float)MiniJson.Num(area, "maxX"), (float)MiniJson.Num(area, "maxZ"));
-                    }
-                }
-            }
-            catch (Exception e)
-            {
-                Log.Warn("[STREAM] reading " + path + ": " + e.Message);
-            }
-            source = "built-in area (no vanilla_footprint.json yet)";
-            return new HybridMask(0f, -40500f, 16200f, 8100f);
+            float minX, minZ, maxX, maxZ;
+            Addons.VanillaFootprint.ReservedArea(out minX, out minZ, out maxX, out maxZ, out source);
+            return new HybridMask(minX, minZ, maxX, maxZ);
         }
 
         // Distance from (x, z) to the vanilla area (0 inside).
@@ -190,16 +174,16 @@ namespace SP2TerrainDiffusion.Ground
         public float Apply(float x, float z, float h)
         {
             float d = Distance(x, z);
-            if (d <= 0f) return deep;
-            if (d <= margin) return Mathf.Min(h, sea);
-            float t = Mathf.Clamp01((d - margin) / falloff);
+            if (d >= falloff) return h;
+            float t = d / falloff;
             t = t * t * (3f - 2f * t);
-            return Mathf.Lerp(Mathf.Min(h, sea), h, t);
+            float low = Mathf.Min(h, deep);
+            return low + (h - low) * t;
         }
 
         public string Text => "vanilla area X " + (MinX / 1000f).ToString("0.#") + ".." + (MaxX / 1000f).ToString("0.#") + " km, Z " +
-                              (MinZ / 1000f).ToString("0.#") + ".." + (MaxZ / 1000f).ToString("0.#") + " km, margin " + (margin / 1000f).ToString("0.#") +
-                              " km + " + (falloff / 1000f).ToString("0.#") + " km slope";
+                              (MinZ / 1000f).ToString("0.#") + ".." + (MaxZ / 1000f).ToString("0.#") + " km, ground pushed to " +
+                              deep.ToString("0") + " m under it (" + (falloff / 1000f).ToString("0.#") + " km slope)";
     }
 
     // The ground as the wind and the probes see it: full blocks where loaded, else the low grids; the hybrid mask on top.

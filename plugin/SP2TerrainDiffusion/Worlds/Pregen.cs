@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Threading.Tasks;
+using SP2TerrainDiffusion.Addons;
 using SP2TerrainDiffusion.Backend;
 using UnityEngine;
 
@@ -29,6 +30,8 @@ namespace SP2TerrainDiffusion.Worlds
         public static string Message { get; private set; } = "";
 
         private static WorldDefinition world;
+        private static List<ReservedZones.Zone> zones;
+        private static string genKey;
         private static Step step;
         private static Task<ServerReply> call;
         private static float nextPoll;
@@ -58,13 +61,17 @@ namespace SP2TerrainDiffusion.Worlds
                 Message = "nothing to pre-generate for '" + target.ModeText + "'";
                 return;
             }
-            // Same world and seed already in hand: keep going.
-            if (world != null && target.Id == WorldId && target.Seed == world.Seed &&
+            // Same world with the same settings already in hand: keep going. (New settings: open it again, the server drops the blocks.)
+            List<ReservedZones.Zone> targetZones = ReservedZones.For(target);
+            string targetKey = ReservedZones.GenerationKey(target, targetZones);
+            if (world != null && target.Id == WorldId && targetKey == genKey &&
                 (State == PregenState.Starting || State == PregenState.Running || State == PregenState.Done))
                 return;
 
             if (world != null && target.Id != WorldId) CloseOnServer();
             world = target.Clone();
+            zones = targetZones;
+            genKey = targetKey;
             WorldId = target.Id;
             Progress = 0f;
             done = total = failed = 0;
@@ -76,8 +83,9 @@ namespace SP2TerrainDiffusion.Worlds
             step = Step.WaitServer;
             Message = "starting the generator...";
             ServerProcess.Want();
-            Log.Info("[PREGEN] '" + target.Name + "' (seed " + target.Seed + "): pre-generating " + Blocks(TdConfig.PregenRadius.Value) +
-                     " blocks around the start");
+            Log.Info("[PREGEN] '" + target.Name + "' (seed " + target.Seed + ", key " + genKey + "): pre-generating " +
+                     Blocks(TdConfig.PregenRadius.Value) + " blocks around the start");
+            foreach (ReservedZones.Zone z in zones) Log.Info("[PREGEN] reserved: " + z);
         }
 
         public static void Cancel()
@@ -175,6 +183,7 @@ namespace SP2TerrainDiffusion.Worlds
                     call = ServerApi.Post("/world/open", new Dictionary<string, object>
                     {
                         { "id", world.Id }, { "seed", world.Seed }, { "folder", WorldStore.FolderOf(world.Id) },
+                        { "settings", ReservedZones.SettingsJson(world, zones) }, { "genKey", genKey },
                     }, 10f);
                     break;
                 case Step.Polling:
@@ -198,7 +207,7 @@ namespace SP2TerrainDiffusion.Worlds
                     }
                     openOnServer = true;
                     int removed = (int)MiniJson.Num(reply.Json(), "removed", 0);
-                    if (removed > 0) Log.Info("[PREGEN] '" + world.Name + "': the server removed " + removed + " file(s) of an older seed");
+                    if (removed > 0) Log.Info("[PREGEN] '" + world.Name + "': the server removed " + removed + " file(s) of older settings");
                     step = Step.Starting;
                     call = ServerApi.Post("/pregen", new Dictionary<string, object>
                     {

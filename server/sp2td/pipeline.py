@@ -1,0 +1,144 @@
+"""The world layout on top of terrain-diffusion: tectonics and climate as conditioning, lakes kept under water, and the
+shape sliders.
+
+- TdWorldPipeline (a WorldPipeline) replaces the Perlin conditioning map with Tectonics + climate, and pulls the coarse
+  map toward water inside the lakes, so the model draws real lake beds and shores.
+- Layout.finish_block / finish_grid apply what is left on the final heights: vertical exaggeration, then the lake cap
+  (which guarantees no land in the reserved zones whatever the model did).
+
+Coordinates: native pixel (i, j) is at game X = j * spacing, Z = -i * spacing (spacing = 30 m * horizontal scale);
+a coarse cell is CELL_PX native pixels.
+"""
+from __future__ import annotations
+
+import functools
+
+import numpy as np
+
+from .lake import LakeField
+from .noise import fbm, smoothstep
+from .settings import WorldSettings
+from .tectonics import Tectonics
+
+CELL_PX = 256  # native pixels per coarse cell (latent compression 8 x 32)
+
+
+class Layout:
+    """Everything a world's settings decide outside the neural networks."""
+
+    def __init__(self, seed: int, settings: WorldSettings):
+        self.seed = int(seed) & 0x7FFFFFFF
+        self.s = settings
+        self.tect = Tectonics(seed, settings)
+        self.lake = LakeField(seed, settings, self.tect)
+        self.spacing = settings.spacing
+
+    # --- conditioning --------------------------------------------------------------------------------------------
+
+    def cell_centres_km(self, ci0: int, ci1: int, cj0: int, cj1: int):
+        cs = CELL_PX * self.spacing / 1000.0
+        xk = (cj0 + np.arange(cj1 - cj0, dtype=np.float64) + 0.5)[None, :] * cs
+        zk = -(ci0 + np.arange(ci1 - ci0, dtype=np.float64) + 0.5)[:, None] * cs
+        return np.broadcast_arrays(xk, zk)
+
+    def conditioning_raw(self, raw: np.ndarray, ci0: int, ci1: int, cj0: int, cj1: int) -> np.ndarray:
+        """Replaces the Perlin elevation of a raw conditioning stack (5, h, w) by the tectonic one and adjusts the
+        climate: temperature offset, humidity, orographic rain from the prevailing wind."""
+        xk, zk = self.cell_centres_km(ci0, ci1, cj0, cj1)
+        elev = self.tect.elevation(xk, zk)
+        frac, inside = self.lake.water_fraction(ci0, ci1, cj0, cj1, CELL_PX)
+        if frac.any():
+            target = -(300.0 + np.minimum(1200.0, 0.05 * inside))
+            elev = elev + (np.minimum(elev, target) - elev) * smoothstep(0.15, 0.6, frac)
+
+        P = self.s.plate_size_km
+        raw = raw.copy()
+        raw[0] = elev
+        raw[1] = raw[1] + self.s.temperature_offset_c + 4.0 * fbm(xk / P, zk / P, self.seed, 60, 3)
+
+        # Orographic rain: wind going up a slope rains, the lee of high ground is dry.
+        th = np.radians(self.s.prevailing_wind_deg)
+        ux, uz = np.sin(th), np.cos(th)  # toward where the wind comes from (km per km)
+        here = np.maximum(elev, 0.0)
+        upwind30 = np.maximum(self.tect.elevation(xk + 30.0 * ux, zk + 30.0 * uz), 0.0)
+        rise = np.clip((here - upwind30) / 1500.0, -1.0, 1.0)
+        shadow = np.zeros_like(here)
+        for dist in (50.0, 100.0, 170.0, 260.0):
+            up = self.tect.elevation(xk + dist * ux, zk + dist * uz)
+            shadow = np.maximum(shadow, up - here - 300.0)
+        wet = np.clip(1.0 + 0.6 * rise, 0.4, 1.8) * np.exp(-np.maximum(shadow, 0.0) / 1800.0)
+        raw[3] = np.clip(raw[3] * self.s.humidity * wet, 0.0, 9000.0)
+        return raw
+
+    def pull_coarse(self, sample: np.ndarray, ci0: int, cj0: int) -> np.ndarray | None:
+        """Coarse output (channels 0 and 1 in sqrt-elevation space) pulled under water inside the lakes. Returns the
+        delta to add to both channels, or None when the tile is far from every lake."""
+        h, w = sample.shape[-2:]
+        frac, inside = self.lake.water_fraction(ci0, ci0 + h, cj0, cj0 + w, CELL_PX)
+        if not frac.any():
+            return None
+        depth = 150.0 + np.minimum(1200.0, 0.03 * inside)
+        target = -np.sqrt(depth)
+        s0 = sample[0]
+        pulled = s0 + (np.minimum(s0, target) - s0) * smoothstep(0.2, 0.7, frac)
+        return pulled - s0
+
+    # --- final heights -------------------------------------------------------------------------------------------
+
+    def finish_block(self, elev: np.ndarray, i0: int, j0: int) -> np.ndarray:
+        """Vertical exaggeration and the lake cap on a block of native samples starting at native pixel (i0, j0)."""
+        out = elev.astype(np.float32, copy=True)
+        if self.s.vertical_exaggeration != 1.0:
+            out *= np.float32(self.s.vertical_exaggeration)
+        if not self.lake.empty:
+            out = self.lake.apply_block(out, i0, j0)
+        return out
+
+    def finish_grid(self, elev: np.ndarray, i0: int, j0: int, step: int) -> np.ndarray:
+        """Same for a grid of samples every `step` native px (the low-resolution grids)."""
+        out = elev.astype(np.float32, copy=True)
+        if self.s.vertical_exaggeration != 1.0:
+            out *= np.float32(self.s.vertical_exaggeration)
+        if not self.lake.empty:
+            out = self.lake.apply_grid(out, i0, j0, step)
+        return out
+
+
+@functools.lru_cache(maxsize=None)
+def make_pipeline_class():
+    """TdWorldPipeline, built on first use (terrain_diffusion is imported lazily, after backend_torch set sys.path)."""
+    import torch
+    from terrain_diffusion.inference.world_pipeline import WorldPipeline
+
+    class TdWorldPipeline(WorldPipeline):
+        layout: Layout | None = None
+
+        def _conditioning_model_input(self, ci0, ci1, cj0, cj1):
+            if self.layout is None or self._has_custom_conditioning_imports():
+                return super()._conditioning_model_input(ci0, ci1, cj0, cj1)
+            raw = self._sample_raw_conditioning(ci0, ci1, cj0, cj1)
+            raw = self.layout.conditioning_raw(raw, ci0, ci1, cj0, cj1)
+            cond = np.asarray(self.synthetic_map_factory.finalize(raw), dtype=np.float32)
+            cond[0] = np.sign(cond[0]) * np.sqrt(np.abs(cond[0]))
+            return torch.from_numpy(cond).float()
+
+        def _coarse_inference(self, ctx, scheduler, weight_window, t_cond, cond_inputs, pool_size=1):
+            out = super()._coarse_inference(ctx, scheduler, weight_window, t_cond, cond_inputs, pool_size)
+            if self.layout is None or self.layout.lake.empty:
+                return out
+            tile_stride = 64 - 16
+            _, i, j = ctx
+            ci0 = i * (tile_stride // pool_size)
+            cj0 = j * (tile_stride // pool_size)
+            weight = out[-1].numpy().astype(np.float64)
+            sample = out[:-1].numpy().astype(np.float64) / np.maximum(weight, 1e-6)[None]
+            delta = self.layout.pull_coarse(sample, ci0, cj0)
+            if delta is None:
+                return out
+            out = out.clone()
+            d = torch.from_numpy((delta * weight).astype(np.float32))
+            out[0] += d
+            out[1] += d
+            return out
+
+    return TdWorldPipeline

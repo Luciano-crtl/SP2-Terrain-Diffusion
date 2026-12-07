@@ -1,0 +1,103 @@
+"""The world settings the game sends with /world/open (the creation screen's sliders and the reserved zones).
+
+Coordinates: game metres, X east, Z north (the plugin's world space). A native model pixel (i, j) sits at
+X = j * spacing, Z = -i * spacing, with spacing = 30 m * horizontal scale.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import asdict, dataclass, field
+
+GENERATOR = "p6.1"  # bump when the layout code changes what a block looks like: the server then drops cached blocks
+
+
+def _clamp(v, lo, hi, default):
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return default
+    if v != v:  # NaN
+        return default
+    return lo if v < lo else hi if v > hi else v
+
+
+@dataclass
+class Zone:
+    """A rectangle the generator keeps under water: the vanilla islands (kind "lake": a lake of size_km around them,
+    surrounded by land) or an add-on island (kind "island": open sea of size_km around it)."""
+    kind: str
+    name: str
+    min_x: float
+    min_z: float
+    max_x: float
+    max_z: float
+    size_km: float
+
+    @staticmethod
+    def from_json(o: dict) -> "Zone":
+        kind = str(o.get("kind", "island"))
+        if kind not in ("lake", "island"):
+            kind = "island"
+        x0, x1 = sorted((float(o.get("minX", 0)), float(o.get("maxX", 0))))
+        z0, z1 = sorted((float(o.get("minZ", 0)), float(o.get("maxZ", 0))))
+        return Zone(kind=kind, name=str(o.get("name", kind))[:60], min_x=x0, min_z=z0, max_x=x1, max_z=z1,
+                    size_km=_clamp(o.get("sizeKm", 25), 1.0, 400.0, 25.0))
+
+    def to_json(self) -> dict:
+        return {"kind": self.kind, "name": self.name, "minX": round(self.min_x, 1), "minZ": round(self.min_z, 1),
+                "maxX": round(self.max_x, 1), "maxZ": round(self.max_z, 1), "sizeKm": round(self.size_km, 3)}
+
+
+@dataclass
+class WorldSettings:
+    mode: str = "Hybrid"
+    horizontal_scale: float = 1.0
+    vertical_exaggeration: float = 1.0
+    water_bias: float = 0.0
+    lake_size_km: float = 25.0
+    plate_size_km: float = 1200.0
+    tectonic_activity: float = 1.0
+    temperature_offset_c: float = 0.0
+    humidity: float = 1.0
+    prevailing_wind_deg: float = 270.0
+    zones: list = field(default_factory=list)
+
+    @property
+    def spacing(self) -> float:
+        """Game metres between native samples."""
+        return 30.0 * self.horizontal_scale
+
+    @staticmethod
+    def from_json(o: dict | None) -> "WorldSettings":
+        o = o or {}
+        s = WorldSettings(
+            mode="ProceduralOnly" if o.get("mode") == "ProceduralOnly" else "Hybrid",
+            horizontal_scale=_clamp(o.get("horizontalScale"), 0.25, 4.0, 1.0),
+            vertical_exaggeration=_clamp(o.get("verticalExaggeration"), 0.25, 3.0, 1.0),
+            water_bias=_clamp(o.get("waterBias"), -1.0, 1.0, 0.0),
+            lake_size_km=_clamp(o.get("lakeSizeKm"), 1.0, 400.0, 25.0),
+            plate_size_km=_clamp(o.get("plateSizeKm"), 100.0, 8000.0, 1200.0),
+            tectonic_activity=_clamp(o.get("tectonicActivity"), 0.0, 3.0, 1.0),
+            temperature_offset_c=_clamp(o.get("temperatureOffsetC"), -30.0, 30.0, 0.0),
+            humidity=_clamp(o.get("humidity"), 0.1, 3.0, 1.0),
+            prevailing_wind_deg=_clamp(o.get("prevailingWindDeg"), 0.0, 360.0, 270.0) % 360.0,
+        )
+        s.zones = [Zone.from_json(z) for z in (o.get("zones") or []) if isinstance(z, dict)][:32]
+        return s
+
+    def to_json(self) -> dict:
+        d = asdict(self)
+        d["zones"] = [z.to_json() for z in self.zones]
+        return d
+
+    def digest(self) -> str:
+        """Short hash of everything that shapes the terrain, for the block cache key."""
+        text = json.dumps({"generator": GENERATOR, **self.to_json()}, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha1(text.encode("utf-8")).hexdigest()[:16]
+
+    def describe(self) -> str:
+        z = ", ".join(f"{q.kind} '{q.name}' {q.size_km:g} km" for q in self.zones) or "none"
+        return (f"{self.mode}, scale {self.horizontal_scale:g}x{self.vertical_exaggeration:g}, water {self.water_bias:+g}, "
+                f"plates {self.plate_size_km:g} km x{self.tectonic_activity:g}, {self.temperature_offset_c:+g} C, "
+                f"humidity {self.humidity:g}, wind from {self.prevailing_wind_deg:g}; zones: {z}")

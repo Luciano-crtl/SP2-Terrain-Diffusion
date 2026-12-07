@@ -1,0 +1,154 @@
+"""Layout checks that need no model (stdlib unittest, run from server/):
+
+    .venv\\Scripts\\python.exe -m unittest discover -s tests -v
+"""
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from sp2td import blocks  # noqa: E402
+from sp2td.lake import LakeField, guaranteed_km  # noqa: E402
+from sp2td.pipeline import Layout  # noqa: E402
+from sp2td.settings import WorldSettings, Zone  # noqa: E402
+from sp2td.tectonics import Tectonics  # noqa: E402
+
+VANILLA = dict(min_x=0.0, min_z=-40500.0, max_x=16200.0, max_z=8100.0)
+SEED = 1627423718
+
+
+def hybrid(lake_km: float, **kw) -> WorldSettings:
+    s = WorldSettings(lake_size_km=lake_km, **kw)
+    s.zones = [Zone("lake", "vanilla", size_km=lake_km, **VANILLA),
+               Zone("island", "East Island", 140000.0, -42000.0, 260000.0, 42000.0, 15.0)]
+    return s
+
+
+def blocks_over(zone: Zone, margin_m: float, spacing: float):
+    """Blocks touching the zone's rectangle grown by margin_m."""
+    span = blocks.BLOCK * spacing
+    bj0 = int(np.floor((zone.min_x - margin_m) / span + 0.5)) - 1
+    bj1 = int(np.floor((zone.max_x + margin_m) / span + 0.5)) + 1
+    bi0 = int(np.floor((-zone.max_z - margin_m) / span + 0.5)) - 1
+    bi1 = int(np.floor((-zone.min_z + margin_m) / span + 0.5)) + 1
+    return [(bi, bj) for bi in range(bi0, bi1 + 1) for bj in range(bj0, bj1 + 1)]
+
+
+def rect_distance(X, Z, z: Zone):
+    dx = np.maximum(0.0, np.maximum(z.min_x - X, X - z.max_x))
+    dz = np.maximum(0.0, np.maximum(z.min_z - Z, Z - z.max_z))
+    return np.sqrt(dx * dx + dz * dz)
+
+
+class NoLandInReservedZones(unittest.TestCase):
+    """Acceptance (P6): whatever the model draws, the final blocks have no land inside a reserved zone or within its
+    guaranteed margin (0.5 x size)."""
+
+    def check(self, settings: WorldSettings, ground: float, kinds=("lake",)):
+        layout = Layout(SEED, settings)
+        sp = settings.spacing
+        for zone in [z for z in settings.zones if z.kind in kinds]:
+            g = 1000.0 * guaranteed_km(zone)
+            checked = 0
+            for bi, bj in blocks_over(zone, g, sp):
+                i0, j0 = blocks.origin(bi, bj)
+                n = blocks.SAMPLES
+                X = (j0 + np.arange(n))[None, :] * sp
+                Z = -(i0 + np.arange(n))[:, None] * sp
+                X, Z = np.broadcast_arrays(X, Z)
+                inside = rect_distance(X, Z, zone) <= g
+                if not inside.any():
+                    continue
+                rng = np.random.default_rng(abs(bi * 1000 + bj))
+                elev = (ground + 400.0 * rng.standard_normal((n, n))).astype(np.float32)
+                out = layout.finish_block(elev, i0, j0)
+                self.assertLessEqual(float(out[inside].max()), 0.0, f"land in block ({bi},{bj}) of {zone.name}")
+                checked += int(inside.sum())
+            self.assertGreater(checked, 0)
+
+    def test_small_lake(self):
+        self.check(hybrid(5.0), ground=1500.0)
+
+    def test_default_lake(self):
+        self.check(hybrid(25.0), ground=800.0, kinds=("lake", "island"))
+
+    def test_scaled_world(self):
+        self.check(hybrid(12.0, horizontal_scale=2.0, vertical_exaggeration=2.5), ground=600.0)
+
+
+class LakeSize(unittest.TestCase):
+    """The shore sits about LakeSizeKm from the vanilla area (the menu value), not at a fixed distance."""
+
+    def shore_distances(self, km: float):
+        s = hybrid(km)
+        s.zones = s.zones[:1]  # the vanilla lake only (East Island's sea would be in the window)
+        lake = LakeField(SEED, s, Tectonics(SEED, s))
+        zone = s.zones[0]
+        r = 2.2 * km * 1000.0
+        step = max(100.0, r / 150.0)
+        X, Z = np.meshgrid(np.arange(zone.min_x - r, zone.max_x + r, step), np.arange(zone.min_z - r, zone.max_z + r, step))
+        sh = lake.shore(X, Z)
+        d = rect_distance(X, Z, zone)
+        coast = (np.abs(sh) < step) & (d > 0)
+        return d[coast] / 1000.0
+
+    def test_follows_menu(self):
+        for km in (5.0, 25.0, 100.0):
+            d = self.shore_distances(km)
+            self.assertGreater(d.size, 10)
+            self.assertGreater(d.min(), 0.45 * km, km)
+            self.assertLess(d.max(), 2.2 * km, km)
+            self.assertTrue(0.6 * km < np.median(d) < 1.4 * km, (km, float(np.median(d))))
+
+
+class Consistency(unittest.TestCase):
+    def test_shared_edges_match(self):
+        layout = Layout(SEED, hybrid(5.0))
+        n = blocks.SAMPLES
+        rng = np.random.default_rng(3)
+        base = (300.0 + 100.0 * rng.standard_normal((2 * n, 2 * n))).astype(np.float32)
+        i0, j0 = blocks.origin(0, 0)
+        a = layout.finish_block(base[:n, :n], i0, j0)
+        b = layout.finish_block(base[:n, n - 1:2 * n - 1], i0, j0 + blocks.BLOCK)
+        np.testing.assert_array_equal(a[:, -1], b[:, 0])
+
+    def test_grid_matches_block(self):
+        layout = Layout(SEED, hybrid(5.0))
+        n = blocks.SAMPLES
+        rng = np.random.default_rng(4)
+        elev = (200.0 + 50.0 * rng.standard_normal((n, n))).astype(np.float32)
+        i0, j0 = blocks.origin(0, 1)
+        full = layout.finish_block(elev, i0, j0)
+        low = layout.finish_grid(elev[::blocks.LOW_STEP, ::blocks.LOW_STEP], i0, j0, blocks.LOW_STEP)
+        np.testing.assert_allclose(full[::blocks.LOW_STEP, ::blocks.LOW_STEP], low, atol=1e-3)
+
+    def test_deterministic_and_keyed(self):
+        a, b = hybrid(25.0), hybrid(25.0)
+        self.assertEqual(a.digest(), b.digest())
+        self.assertNotEqual(a.digest(), hybrid(26.0).digest())
+        t1 = Tectonics(SEED, a).elevation(np.array([123.4, -800.0]), np.array([-55.0, 900.0]))
+        t2 = Tectonics(SEED, b).elevation(np.array([123.4, -800.0]), np.array([-55.0, 900.0]))
+        np.testing.assert_array_equal(t1, t2)
+
+    def test_no_zone_no_change(self):
+        layout = Layout(SEED, WorldSettings(mode="ProceduralOnly"))
+        elev = np.full((blocks.SAMPLES, blocks.SAMPLES), 123.0, dtype=np.float32)
+        np.testing.assert_array_equal(layout.finish_block(elev, 0, 0), elev)
+
+
+class WaterBias(unittest.TestCase):
+    def test_more_bias_more_water(self):
+        x = np.linspace(-8000, 8000, 300)
+        X, Z = np.meshgrid(x, x)
+        land = [float((Tectonics(SEED, WorldSettings(water_bias=b)).elevation(X, Z) > 0).mean()) for b in (-1, 0, 1)]
+        self.assertGreater(land[0], land[1])
+        self.assertGreater(land[1], land[2])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -16,28 +16,59 @@ namespace SP2TerrainDiffusion.Ground
     }
 
     // The generator's raw output, read from the world's block files (written by the server, server/sp2td/blocks.py):
-    // a block is 513² float32 samples 30 m apart, little-endian, row-major with the north row first. Block (bi, bj) starts at native
-    // pixel (bi*512 - 256, bj*512 - 256); pixel (i, j) is at X = j*30, Z = -i*30. Neighbouring blocks share their edge row/column.
+    // a block is 513² float32 samples Spacing apart (30 m x the world's horizontal scale), little-endian, row-major with the north row
+    // first. Block (bi, bj) starts at native pixel (bi*512 - 256, bj*512 - 256); pixel (i, j) is at X = j*Spacing, Z = -i*Spacing.
+    // Neighbouring blocks share their edge row/column. Blocks on disk are only used when blocks\key.json is this world's (seed and
+    // generation key: P6 settings and reserved zones), re-checked every second (the server rewrites it when it opens the world).
     // Blocks come from disk on first use (any thread) or from the server (Put); a missing block reads as MissingHeight.
     internal sealed class BlockTerrain : IHeightField
     {
         public const int Block = 512;
         public const int Samples = Block + 1;
-        public const float Spacing = 30f;
+        public const float NativeSpacing = 30f;
+
+        // Metres between samples in the current world (30 m x its horizontal scale). Set when a flight with generated ground begins.
+        public static float Spacing { get; private set; } = NativeSpacing;
+
+        public static void UseScale(float horizontalScale)
+        {
+            Spacing = NativeSpacing * Mathf.Clamp(horizontalScale, 0.25f, 4f);
+        }
         public const string Format = "raw1";
         public const float MissingHeight = -30f;   // under the sea: the wind sees sea level, and no tile is built over it
 
         private static readonly float[] Absent = new float[0];
 
-        private readonly string folder;
+        private readonly string folder, worldFolder, genKey;
         private readonly ConcurrentDictionary<long, float[]> blocks = new ConcurrentDictionary<long, float[]>();
+        private volatile bool diskOk;
+        private long diskCheckedAt = long.MinValue;
 
         public int Seed { get; }
 
-        public BlockTerrain(string worldFolder, int seed)
+        public BlockTerrain(string worldFolder, int seed, string genKey)
         {
+            this.worldFolder = worldFolder;
             folder = Path.Combine(worldFolder, "blocks");
             Seed = seed;
+            this.genKey = genKey;
+        }
+
+        // The blocks on disk belong to this world as it is now (any thread; reads key.json at most once a second).
+        public bool DiskOk()
+        {
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            long last = System.Threading.Interlocked.Read(ref diskCheckedAt);
+            if (last == long.MinValue || now - last > System.Diagnostics.Stopwatch.Frequency)
+            {
+                string why = KeyProblem(worldFolder, Seed, genKey);
+                bool ok = why == null;
+                if (ok != diskOk || (last == long.MinValue && !ok))
+                    Log.Info(ok ? "[STREAM] the blocks on disk match this world" : "[STREAM] blocks on disk not used: " + why);
+                diskOk = ok;
+                System.Threading.Interlocked.Exchange(ref diskCheckedAt, now);
+            }
+            return diskOk;
         }
 
         public string Describe => "generated blocks (seed " + Seed + ", " + Loaded + " in memory)";
@@ -53,8 +84,9 @@ namespace SP2TerrainDiffusion.Ground
             }
         }
 
-        // Null when the folder's blocks were made for this seed in this format; otherwise why not.
-        public static string KeyProblem(string worldFolder, int seed)
+        // Null when the folder's blocks were made for this seed in this format (and, when genKey is given, these world settings and
+        // reserved zones); otherwise why not.
+        public static string KeyProblem(string worldFolder, int seed, string genKey)
         {
             string path = Path.Combine(worldFolder, "blocks", "key.json");
             if (!File.Exists(path)) return "no blocks yet";
@@ -64,6 +96,7 @@ namespace SP2TerrainDiffusion.Ground
                 if (MiniJson.Str(key, "format", "") != Format) return "blocks of another format (" + MiniJson.Str(key, "format", "?") + ")";
                 if ((int)MiniJson.Num(key, "block", 0) != Block) return "blocks of another size";
                 if ((long)MiniJson.Num(key, "seed", long.MinValue) != seed) return "blocks of another seed";
+                if (!string.IsNullOrEmpty(genKey) && MiniJson.Str(key, "client", "") != genKey) return "blocks of other world settings";
                 return null;
             }
             catch (Exception e)
@@ -125,6 +158,7 @@ namespace SP2TerrainDiffusion.Ground
             float[] values;
             if (!blocks.TryGetValue(key, out values))
             {
+                if (!DiskOk()) return null;   // stale blocks of other settings: not even remembered as missing
                 values = Absent;
                 try
                 {
@@ -266,7 +300,7 @@ namespace SP2TerrainDiffusion.Ground
         {
             string folder = WorldStore.FolderOf(world.Id);
             string path = Path.Combine(folder, "spawn.json");
-            why = BlockTerrain.KeyProblem(folder, world.Seed);
+            why = BlockTerrain.KeyProblem(folder, world.Seed, Addons.ReservedZones.GenerationKey(world));
             if (why != null) return null;
             if (!File.Exists(path))
             {

@@ -34,9 +34,11 @@ from urllib.parse import parse_qs, urlparse
 import numpy as np
 
 from . import backend_onnx, backend_torch, blocks, models, profiles
+from .pipeline import Layout, make_pipeline_class
+from .settings import WorldSettings
 
-VERSION = "0.5.0"
-API = 2
+VERSION = "0.6.0"
+API = 3
 log = logging.getLogger("sp2td")
 
 PRIO_WORLD, PRIO_INTERACTIVE, PRIO_PREGEN = 0, 1, 2
@@ -61,9 +63,13 @@ class Job:
 
 
 class World:
-    def __init__(self, world_id: str, seed: int, folder: str, key: dict):
+    def __init__(self, world_id: str, seed: int, folder: str, key: dict, settings: WorldSettings):
         self.id = world_id
         self.seed = int(seed)
+        self.settings = settings
+        self.digest = settings.digest()
+        self.layout = Layout(self.seed, settings)
+        self.spacing = settings.spacing
         self.store = blocks.BlockStore(folder, key)
         self.removed = self.store.open()
         self.pipeline = None
@@ -170,13 +176,13 @@ class Server:
         log.info("[PY] pipeline ready in %.1fs on %s (profile %s: %s)", self.load_seconds, s.get("provider", "dml"),
                  self.profile.name, self.profile.about)
 
-    def _make_pipeline(self, seed: int):
-        from terrain_diffusion.inference.world_pipeline import WorldPipeline
-
+    def _make_pipeline(self, w: "World"):
         t = time.perf_counter()
-        pipe = WorldPipeline(**self.config, seed=seed, latents_batch_size=int(self.settings.get("latents_batch_size", 4)),
+        seed = w.seed
+        pipe = make_pipeline_class()(**self.config, seed=seed, latents_batch_size=int(self.settings.get("latents_batch_size", 4)),
                              log_mode="info", caching_strategy="direct",
                              cache_limit=int(self.args.memory_cache_mb) * 1024 * 1024)
+        pipe.layout = w.layout
         for name, net in self.nets.items():
             setattr(pipe, name, net)
         backend_torch.bind(pipe)
@@ -190,7 +196,7 @@ class Server:
         if job.kind == "open":
             if self.nets is None:
                 raise RuntimeError(self.error or "the networks are not loaded")
-            w.pipeline = self._make_pipeline(w.seed)
+            w.pipeline = self._make_pipeline(w)
             w.state = "ready"
             return
         if job.kind == "lowres":
@@ -203,7 +209,7 @@ class Server:
         if w.pipeline is None:
             if self.nets is None:
                 raise RuntimeError(self.error or "the networks are not loaded")
-            w.pipeline = self._make_pipeline(w.seed)
+            w.pipeline = self._make_pipeline(w)
             w.state = "ready"
         t = time.perf_counter()
         elev = self._generate(w, job.bi, job.bj)
@@ -226,7 +232,7 @@ class Server:
         if w.pipeline is None:
             if self.nets is None:
                 raise RuntimeError(self.error or "the networks are not loaded")
-            w.pipeline = self._make_pipeline(w.seed)
+            w.pipeline = self._make_pipeline(w)
             w.state = "ready"
         t = time.perf_counter()
         try:
@@ -236,7 +242,7 @@ class Server:
                 raise
             log.warning("[GPU] the GPU device was lost (%s): loading the networks again", e)
             self._load_networks()
-            w.pipeline = self._make_pipeline(w.seed)
+            w.pipeline = self._make_pipeline(w)
             low = self._lowres(w, job.bi, job.bj)
         with self.cond:
             if self.world is not w:
@@ -268,7 +274,7 @@ class Server:
         cols = (j0 + k * blocks.LOW_STEP - (lc - 1) / 2.0) / lc - c0
         rr, cc = np.meshgrid(rows, cols, indexing="ij")
         sq = ndimage.map_coordinates(lowfreq.astype(np.float64), [rr, cc], order=1, mode="nearest")
-        return (np.sign(sq) * sq * sq).astype(np.float32)
+        return w.layout.finish_grid((np.sign(sq) * sq * sq).astype(np.float32), i0, j0, blocks.LOW_STEP)
 
     def _generate(self, w: World, bi: int, bj: int) -> np.ndarray:
         try:
@@ -279,7 +285,7 @@ class Server:
                 raise
             log.warning("[GPU] the GPU device was lost (%s): loading the networks again", e)
             self._load_networks()
-            w.pipeline = self._make_pipeline(w.seed)
+            w.pipeline = self._make_pipeline(w)
             return self._get(w, bi, bj)
 
     def _get(self, w: World, bi: int, bj: int) -> np.ndarray:
@@ -292,7 +298,7 @@ class Server:
         elev = out["elev"].detach().float().cpu().numpy()
         if elev.shape != (n, n):
             raise RuntimeError(f"pipeline returned {elev.shape}, expected {(n, n)}")
-        return elev
+        return w.layout.finish_block(elev, i0, j0)
 
     def _finish(self, job: Job):
         w = self.world
@@ -331,7 +337,7 @@ class Server:
             elev = w.store.read(bi, bj)
             if elev is None:
                 return  # a nearer block is not there yet
-            s = blocks.find_spawn(elev, bi, bj, self.spacing)
+            s = blocks.find_spawn(elev, bi, bj, w.spacing)
             if s is None:
                 w.no_land.add((bi, bj))
                 continue
@@ -341,7 +347,7 @@ class Server:
         best = None
         for bi, bj in blocks.ring_order(radius):
             elev = w.store.read(bi, bj)
-            s = None if elev is None else blocks.find_spawn(elev, bi, bj, self.spacing, land_window_px=5, min_height=3.0)
+            s = None if elev is None else blocks.find_spawn(elev, bi, bj, w.spacing, land_window_px=5, min_height=3.0)
             if s is not None and (best is None or s["score"] < best["score"]):
                 best = s
         if best is not None:
@@ -363,18 +369,23 @@ class Server:
 
     # --- requests --------------------------------------------------------------------------------------------------
 
-    def open_world(self, world_id: str, seed: int, folder: str) -> World:
+    def open_world(self, world_id: str, seed: int, folder: str, settings: WorldSettings | None = None,
+                   client_key: str = "") -> World:
+        settings = settings or WorldSettings()
         key = blocks.key_for(seed, self.decoder_tile, self.decoder_stride)
+        key.update(generator=settings.digest(), client=str(client_key), spacing=settings.spacing)
         with self.cond:
             w = self.world
-            if w is not None and w.id == world_id and w.seed == int(seed) and Path(folder) == w.store.world_folder:
+            if (w is not None and w.id == world_id and w.seed == int(seed) and Path(folder) == w.store.world_folder
+                    and w.store.key == key):
                 return w
             if w is not None:
                 self._drop_jobs(w.id)
             # Inside the lock: a block of the previous world can't be written after this one cleaned the folder.
-            self.world = w = World(world_id, seed, folder, key)
+            self.world = w = World(world_id, seed, folder, key, settings)
         log.info("[WORLD] %s opened (seed %d, folder %s)%s", world_id, w.seed, folder,
                  f"; {w.removed} stale file(s) removed" if w.removed else "")
+        log.info("[WORLD] %s settings: %s", world_id, settings.describe())
         self._push(Job("open", world_id), PRIO_WORLD)
         return w
 
@@ -452,7 +463,8 @@ class Server:
             "profile": self.profile.name, "device": self.settings.get("provider", "dml"),
             "loadSeconds": self.load_seconds, "uptime": round(time.time() - self.started, 1), "queue": queued,
             "block": blocks.BLOCK, "spacing": self.spacing,
-            "world": None if w is None else {"id": w.id, "seed": w.seed, "state": w.state, "spawn": w.spawn is not None},
+            "world": None if w is None else {"id": w.id, "seed": w.seed, "state": w.state, "spawn": w.spawn is not None,
+                                             "spacing": w.spacing, "settings": w.digest},
             "stats": self.stats,
         }
 
@@ -578,7 +590,9 @@ def make_handler(server: Server):
                 url = urlparse(self.path)
                 body = self._body()
                 if url.path == "/world/open":
-                    w = server.open_world(str(body["id"]), int(body["seed"]), str(body["folder"]))
+                    settings = WorldSettings.from_json(body.get("settings"))
+                    w = server.open_world(str(body["id"]), int(body["seed"]), str(body["folder"]), settings,
+                                          str(body.get("genKey", "")))
                     return self._json(200, {"id": w.id, "state": w.state, "spawn": w.spawn is not None,
                                             "removed": w.removed})
                 if url.path == "/world/close":
