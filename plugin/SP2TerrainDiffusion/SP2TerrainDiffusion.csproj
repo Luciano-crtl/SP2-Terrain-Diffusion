@@ -60,6 +60,7 @@
     <Reference Include="Unity.Collections" Condition="Exists('$(ManagedDir)\Unity.Collections.dll')"><HintPath>$(ManagedDir)\Unity.Collections.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="Unity.RenderPipelines.Core.Runtime" Condition="Exists('$(ManagedDir)\Unity.RenderPipelines.Core.Runtime.dll')"><HintPath>$(ManagedDir)\Unity.RenderPipelines.Core.Runtime.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="Unity.RenderPipelines.Universal.Runtime" Condition="Exists('$(ManagedDir)\Unity.RenderPipelines.Universal.Runtime.dll')"><HintPath>$(ManagedDir)\Unity.RenderPipelines.Universal.Runtime.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="JBooth.MicroSplat.Core" Condition="Exists('$(ManagedDir)\JBooth.MicroSplat.Core.dll')"><HintPath>$(ManagedDir)\JBooth.MicroSplat.Core.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="UniTask" Condition="Exists('$(ManagedDir)\UniTask.dll')"><HintPath>$(ManagedDir)\UniTask.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="FishNet.Runtime" Condition="Exists('$(ManagedDir)\FishNet.Runtime.dll')"><HintPath>$(ManagedDir)\FishNet.Runtime.dll</HintPath><Private>False</Private></Reference>
   </ItemGroup>

@@ -1,0 +1,158 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using JBooth.MicroSplat;
+using UnityEngine;
+
+namespace SP2TerrainDiffusion.Ground
+{
+    // SP2's own terrain look (the MicroSplat material and its texture layers), taken from one of the game's island prefabs and put on our
+    // terrain tiles. Same approach as Classic Islands (Sp2Reference / Sp2Restyle): copy the MicroSplatTerrain fields by reflection,
+    // then Sync(). The capture is kept for the whole game session.
+    internal static class TerrainLook
+    {
+        private const string IslandPrefab = "Flight/Locations/SPN/SPNIsland";
+
+        // Maps MicroSplat keeps per island: they are drawn over the whole tile, so on another terrain they are wrong.
+        private static readonly HashSet<string> TerrainSpecific = new HashSet<string>
+        {
+            "heightMap", "normalMap", "heightMapScale", "perPixelNormal", "streamTexture", "cavityMap", "procBiomeMask", "procBiomeMask2",
+            "snowMaskOverride", "tintMapOverride", "globalNormalOverride", "globalSAOMOverride", "globalEmisOverride", "scatterMapOverride",
+            "clipMap", "blendMat", "blendMatInstance",
+        };
+
+        private static ResourceRequest request;
+        private static Dictionary<FieldInfo, object> fields;
+        private static TerrainLayer[] layers;
+        private static float basemapDistance = 1000f;
+        private static float pixelError = 5f;
+        private static bool drawInstanced = true;
+        private static bool failed;
+
+        public static TerrainLayer[] Layers => IsValid ? layers : null;
+
+        private static bool IsValid => fields != null && layers != null && layers.Length > 0 && layers.All(l => l != null);
+
+        // Starts loading the island prefab in the background (no hitch). Get() finishes it if it is still loading.
+        public static void BeginCapture()
+        {
+            if (IsValid || request != null) return;
+            failed = false;
+            try
+            {
+                request = Resources.LoadAsync<GameObject>(IslandPrefab);
+            }
+            catch (Exception e)
+            {
+                Log.Warn("[LOOK] couldn't start loading " + IslandPrefab + ": " + e.Message);
+                failed = true;
+            }
+        }
+
+        // True when the look is ready. Reading request.asset before the load is done makes Unity finish it at once.
+        public static bool Ensure()
+        {
+            if (IsValid) return true;
+            if (failed) return false;
+            if (request == null) BeginCapture();
+            if (request == null) return false;
+
+            try
+            {
+                GameObject prefab = request.asset as GameObject;
+                request = null;
+                MicroSplatTerrain source = prefab == null ? null : prefab.GetComponentsInChildren<MicroSplatTerrain>(true)
+                    .Where(IsSp2Tile)
+                    .OrderByDescending(m => m.terrain.terrainData.heightmapResolution)
+                    .FirstOrDefault();
+                if (source == null)
+                {
+                    failed = true;
+                    Log.Warn("[LOOK] no MicroSplat terrain found in " + IslandPrefab + ": the test terrain uses a plain material");
+                    return false;
+                }
+                Capture(source);
+                return IsValid;
+            }
+            catch (Exception e)
+            {
+                failed = true;
+                Log.Warn("[LOOK] SP2 terrain reference capture failed: " + e);
+                return false;
+            }
+        }
+
+        private static bool IsSp2Tile(MicroSplatTerrain m)
+        {
+            return m != null && m.terrain != null && m.terrain.terrainData != null && m.templateMaterial != null &&
+                   m.terrain.terrainData.terrainLayers != null && m.terrain.terrainData.terrainLayers.Length > 0;
+        }
+
+        private static void Capture(MicroSplatTerrain source)
+        {
+            Dictionary<FieldInfo, object> copied = new Dictionary<FieldInfo, object>();
+            List<string> perTerrain = new List<string>();
+            for (Type type = typeof(MicroSplatTerrain); type != null && type != typeof(MonoBehaviour); type = type.BaseType)
+            {
+                foreach (FieldInfo field in type.GetFields(BindingFlags.DeclaredOnly | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+                {
+                    if (field.Name == "terrain" || field.Name == "matInstance" || field.Name.StartsWith("customControl", StringComparison.Ordinal) ||
+                        field.IsInitOnly || typeof(Delegate).IsAssignableFrom(field.FieldType))
+                        continue;
+                    object value = field.GetValue(source);
+                    if (TerrainSpecific.Contains(field.Name))
+                    {
+                        if (value is UnityEngine.Object o && o != null) perTerrain.Add(field.Name);
+                        if (!TdConfig.CopyTerrainSpecificMaps.Value) continue;
+                    }
+                    copied[field] = value;
+                }
+            }
+
+            fields = copied;
+            layers = source.terrain.terrainData.terrainLayers;
+            basemapDistance = source.terrain.basemapDistance;
+            pixelError = source.terrain.heightmapPixelError;
+            drawInstanced = source.terrain.drawInstanced;
+
+            Log.Info("[LOOK] SP2 terrain reference captured: " + layers.Length + " layers from '" + source.terrain.terrainData.name +
+                     "' (material '" + (source.templateMaterial != null ? source.templateMaterial.name : "?") + "')");
+            Log.Info("[LOOK] layers: " + string.Join(", ", layers.Select((l, i) => i + "=" + (l != null ? l.name : "null"))));
+            if (perTerrain.Count > 0)
+                Log.Info("[LOOK] island-specific maps " + (TdConfig.CopyTerrainSpecificMaps.Value ? "copied" : "left out") + ": " +
+                         string.Join(", ", perTerrain));
+        }
+
+        // The layer to paint the whole test terrain with.
+        public static int PaintLayer()
+        {
+            if (!IsValid) return -1;
+            string keyword = (TdConfig.PaintLayerKeyword.Value ?? "").Trim();
+            if (keyword.Length > 0)
+            {
+                for (int i = 0; i < layers.Length; i++)
+                    if (layers[i].name.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0) return i;
+            }
+            return 0;
+        }
+
+        // Puts SP2's material on a tile. The tile's terrainData must already have the captured layers.
+        public static void Apply(Terrain terrain)
+        {
+            if (!IsValid) return;
+            terrain.basemapDistance = basemapDistance;
+            terrain.heightmapPixelError = pixelError;
+            terrain.drawInstanced = drawInstanced;
+            MicroSplatTerrain microSplat = terrain.GetComponent<MicroSplatTerrain>();
+            if (microSplat == null)
+            {
+                microSplat = terrain.gameObject.AddComponent<MicroSplatTerrain>();
+                foreach (KeyValuePair<FieldInfo, object> pair in fields)
+                    pair.Key.SetValue(microSplat, pair.Value);
+                microSplat.terrain = terrain;
+            }
+            microSplat.Sync();
+        }
+    }
+}

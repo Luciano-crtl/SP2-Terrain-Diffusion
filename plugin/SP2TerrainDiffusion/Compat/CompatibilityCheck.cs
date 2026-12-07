@@ -60,6 +60,43 @@ namespace SP2TerrainDiffusion.Compat
                 MethodNamed(userInterface, "CreateMessageDialog");
                 Find(game, "Assets.Scripts.UI.PanelDialogScript");
                 Find(game, "Jundroo.Juicy.WidgetContext");
+
+                // Procedural map: the level the game falls back to, the map's start locations.
+                Property(main, "LevelDatabase");
+                Property(main, "Settings");
+                Type locations = Find(game, "Assets.Scripts.Settings.LocationSettings");
+                Type startData = Find(game, "Assets.Scripts.Flight.StartLocations.StartLocationData");
+                if (startData != null) Method(locations, "RegisterDefaultLocation", typeof(string), startData);
+                Method(locations, "GetAvailableLocations", typeof(string));
+                Type levelBase = Find(game, "Assets.Scripts.Levels.LevelBase");
+                Field(levelBase, "AllowAutopilot", "System.Boolean");
+                Field(levelBase, "AutoPilotDisablesSomeAchievements", "System.Boolean");
+                Find(game, "Assets.Scripts.Levels.LevelSandboxScript");
+
+                // Terrain: the spawn guard's target, the game's terrain list, the floating origin.
+                Type position = Find(game, "Assets.Scripts.Flight.PositionUtility");
+                MethodNamed(position, "PositionAtLocationInternal");
+                Type proximity = Find(game, "Assets.Scripts.Flight.Proximity.ProximityLoader");
+                Property(proximity, "Terrains");
+                FieldAny(proximity, "_proximityLoadedObjects");
+                Property(Find(game, "Assets.Scripts.Flight.Proximity.ProximityLoadedObject"), "Terrains");
+                Property(Find(game, "Assets.Scripts.Flight.FloatingOriginScript"), "Instance");
+                Property(Find(game, "Assets.Scripts.GameWorld"), "FloatingOriginOffset");
+                MethodNamed(Find(game, "JBooth.MicroSplat.MicroSplatTerrain"), "Sync");
+
+                // Wind: the slope-wind heightmap we replace, thermals, and the query used by the probes.
+                Type heightmap = Find(game, "Assets.Scripts.Environment.Wind.WindHeightmapSource");
+                FieldAny(heightmap, "<HeightmapData>k__BackingField");
+                FieldAny(heightmap, "<MipLevels>k__BackingField");
+                Field(heightmap, "_worldOrigin", "UnityEngine.Vector2");
+                Field(heightmap, "_worldSize", "UnityEngine.Vector2");
+                Field(heightmap, "_hasCalculatedDimensions", "System.Boolean");
+                Field(heightmap, "_maxMipLevels", "System.Int32");
+                Type zone = Find(game, "Assets.Scripts.Environment.Wind.WindZoneVolume");
+                Field(zone, "_type", "Assets.Scripts.Environment.Wind.WindZoneType");
+                Field(zone, "_shape", "Assets.Scripts.Environment.Wind.WindZoneShape");
+                Field(zone, "_thermalCoreStrength", "System.Single");
+                Method(Find(game, "Assets.Scripts.Environment.Wind.WindQueryManager"), "QueryWindVelocity", typeof(UnityEngine.Vector3));
             }
             catch (Exception e)
             {
@@ -116,6 +153,14 @@ namespace SP2TerrainDiffusion.Compat
             FieldInfo field = type.GetField(name, Any);
             if (field == null) Fail("field " + type.Name + "." + name);
             else if (field.FieldType.FullName != fieldTypeName) Fail("field " + type.Name + "." + name + " is a " + field.FieldType.FullName);
+        }
+
+        // A field of any type (generic types have unwieldy full names).
+        private static void FieldAny(Type type, string name)
+        {
+            if (type == null) return;
+            checkedCount++;
+            if (type.GetField(name, Any) == null) Fail("field " + type.Name + "." + name);
         }
 
         private static void Fail(string what)

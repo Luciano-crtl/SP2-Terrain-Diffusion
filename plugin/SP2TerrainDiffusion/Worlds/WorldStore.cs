@@ -284,7 +284,7 @@ namespace SP2TerrainDiffusion.Worlds
         }
 
         // Write to a temporary file first, so a crash mid-write never leaves a half file behind.
-        private static void WriteAtomic(string path, string text)
+        internal static void WriteAtomic(string path, string text)
         {
             string tmp = path + ".tmp";
             File.WriteAllText(tmp, text, new UTF8Encoding(false));

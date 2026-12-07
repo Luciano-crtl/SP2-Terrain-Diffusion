@@ -36,7 +36,14 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
 - `Worlds/` `WorldDefinition` (+ `WorldLimits`), `WorldStore` (`BepInEx\TerrainDiffusion\worlds\<id>\world.json`,
   `state.json` = mundo atual), `Pregen` (estado da pré-geração; real na P4), `MiniJson`/`Json` (do Ravenfield).
 - `Flow/` `SceneFlowPatches` (prefix `SceneManager.OnSceneLoading`, botões solo/multiplayer), `WorldSession`.
-- `Addons/` `AddonRegistry` (East Island `com.user.sp2.eastisland`, Classic Islands `rygar.sp2.island.*`).
+- `Addons/` `AddonRegistry` (East Island `com.user.sp2.eastisland`, Classic Islands `rygar.sp2.island.*`), `AddonSwitch`
+  (liga/desliga por voo, só em memória), `VanillaFootprint` (`<data>anilla_footprint.json`).
+- `TdConfig.cs` config do lado do voo (Test terrain, Spawn, Look, Wind, Footprint).
+- `Maps/` `TdMap` (MapId `TD_<id>`, raiz vazia + `LevelSandboxScript`), `StartLocations` (`td-spawn`, `td-air`).
+- `Ground/` `TdFlight` (ciclo do voo, constrói/libera, adota o voo após F6), `TestTerrain` (ilha de teste da P3),
+  `TerrainLook` (MicroSplat do `SPNIsland`), `GameTerrainRegistry` (`ProximityLoader.Terrains`), `SpawnGuard`.
+- `Wind/` `WindHeightmapFeeder` (janela móvel do slope wind, troca por reflection, libera 3 frames depois),
+  `ThermalSpawner`, `WindProbe`.
 - `server/` (Python) é da P2 em diante.
 
 ## Estado das fases
@@ -49,7 +56,14 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   7,2 GB do torch-DML. Sem impacto mensurável no frame do SP2. ORT-DML = ORT-CPU (≤ 3 cm). torch-DML só serve com
   `patch_for_dml`; fp16 descartado. GPU: undervolt causou timeouts do driver (evento 4101); com tensão padrão +
   limite de potência, nenhum. O servidor precisa recriar a sessão em "device removed".
-- P3 em diante: pendentes (ver plano).
+- P3 modos de mapa e sondas: **só compila (07/12/2026), não testado no jogo.** "Procedural only" troca o
+  `CurrentMap` por `TdMap` e voa numa ilha de teste 3×3 tiles de 2 km (chão 20 m, crista N-S de 400 m a 2 km E);
+  "Vanilla + procedural" ainda é o mapa padrão até a P5. Linhas esperadas: `[MAP] procedural-only: TD_x registered 2
+  start location(s)`, `[LOOK] SP2 terrain reference captured`, `[GROUND] test island built`, `[WIND] heightmap window
+  512² @128 m`, `[PROBE] slope wind at ridge`, `[THERMAL] 1 spawned`, `[FOOTPRINT] N islands baked` (voo no mapa
+  padrão), `[ADDON] ... Enabled=false for this world`. A IA não "vê" nossos tiles para desviar do chão (o heightmap
+  dela vem do evento `TerrainProximityLoaded`, que não disparamos): resolver na P5.
+- P4 em diante: pendentes (ver plano).
 
 ## Fatos do jogo usados (verificados no decompile)
 - Menu: `MainMenuUIScript.Start` carrega `Xml/MainMenu/MainMenuUI`; campo privado `_context` (WidgetContext);
@@ -59,6 +73,22 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
 - `UserInterface.CreateDialog<T>(path)`, `CreateMessageDialog(MessageDialogType.OkayCancel, msg, title, okay)`;
   `MessageDialogScript.OkayButtonText`, `UseDangerButtonStyle`.
 - Juicy: `WidgetContext.CreateWidget(XElement, Widget parent, Stylesheet)`, `AnchorPreset.MiddleCenter` existe.
+- Mapa: `LevelLoaderScript.Awake` chama `CurrentMap.LoadMap(CurrentLevel)`. `OnSceneLoading` põe `DefaultMap` de volta
+  se `CurrentLevel` for null (por isso setamos `LevelDatabase.GetLevel("LevelSandbox")` antes). Com nome de mapa
+  diferente de "Default Map", `ProximityLoadedObject.Awake` se destrói (ilhas vanilla somem).
+- Start locations: `StartLocationManagerScript.Initialize` pega `LocationSettings.GetAvailableLocations(MapId)`;
+  `GetCurrentStartLocation` = selecionada ou `[0]`. `RegisterDefaultLocation` loga erro se o id repetir. Posições
+  absolutas. O construtor de 8 args deixa `MaxDistributionAmount`=0 (setar 50).
+- Spawn: `PositionAtLocationInternal(StartLocation, ...)` -> `RepositionWorld` -> `ProximityLoader.UpdateAll` ->
+  `RepositionOnGround` (raycast máscara 9441296, inclui layer 20).
+- Floating origin: move os filhos diretos de `FloatingOriginScript.Instance.transform` (posição dupla rastreada).
+  `Utility.GetHeightAboveTerrain` e a IA usam `ProximityLoader.Terrains`.
+- Slope wind: `ResolveWindJob` amostra `uv = (xz_abs - WorldOrigin)/WorldSize`, `v = 1 - v` (linha 0 = norte),
+  fora de [0,1] = zero; precisa de vento ambiente. `WindHeightmapSource` só mede no 1º `TerrainProximityLoaded`
+  (pula se `_hasCalculatedDimensions`). Térmica: `WindZoneVolume` `_type=Thermal`, caixa no chão esticada até a base
+  das nuvens (`ScaleToHeight` usa `transform.parent.lossyScale`).
+- Mods de ilha: East Island lê `static EastIsland.Cfg.Enabled` a cada 0,5 s e recusa `ModMap` (não o nosso
+  `TdMap`); Classic Islands lê `[Island] Enabled` no início do voo e exige MapId `DefaultMap`.
 
 ## Não testado / dúvidas abertas
 - Posição do label "World: ..." (anchor BottomRight, position -55 135) pode colidir com o texto FLY.

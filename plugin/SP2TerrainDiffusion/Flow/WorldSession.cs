@@ -1,4 +1,8 @@
 using System;
+using Assets.Scripts.Flight.Maps;
+using SP2TerrainDiffusion.Addons;
+using SP2TerrainDiffusion.Ground;
+using SP2TerrainDiffusion.Maps;
 using SP2TerrainDiffusion.Worlds;
 
 namespace SP2TerrainDiffusion.Flow
@@ -31,18 +35,49 @@ namespace SP2TerrainDiffusion.Flow
         // Called (by a patch) just before the game copies the map's name for the scene that is loading.
         public static void OnSceneLoading(string sceneName)
         {
+            // Whatever loads next, the flight that was running is over.
+            TdFlight.End("scene " + sceneName);
+            VanillaFootprint.Cancel();
+
+            Assets.Scripts.Game game = Assets.Scripts.Game.Instance;
             if (sceneName == "MainMenu")
             {
                 MarkSolo("main menu");
                 ActiveWorld = null;
+                RestoreDefaultMap(game);
                 return;
             }
             if (sceneName != "Terrain") return;
 
             WorldDefinition world = MultiplayerIntent ? null : WorldStore.Current;
             ActiveWorld = world;
+            AddonSwitch.ApplyFor(world);
 
-            string mapName = Assets.Scripts.Game.Instance != null && Assets.Scripts.Game.Instance.CurrentMap != null ? Assets.Scripts.Game.Instance.CurrentMap.Name : "?";
+            if (world != null && world.Mode == WorldMode.ProceduralOnly && game != null)
+            {
+                if (game.CurrentMap == null || game.CurrentMap.MapId == "DefaultMap" || TdMap.IsOurs(game.CurrentMap))
+                {
+                    // The start locations must exist before the flight scene asks for the map's list.
+                    TdMap map = new TdMap(world);
+                    StartLocations.Register(map.MapId, world.Name, new TestTerrain().Height(0f, 0f));
+                    // The game puts the default map back when it finds no level (first flight of a session): give it the same
+                    // level it would pick, so our map stays.
+                    if (game.CurrentLevel == null) game.CurrentLevel = game.LevelDatabase.GetLevel("LevelSandbox");
+                    game.CurrentMap = map;
+                }
+                else
+                {
+                    Log.Info("[FLOW] a mod map is selected ('" + game.CurrentMap.Name + "'): it is kept, the procedural world is not loaded");
+                }
+            }
+            else
+            {
+                RestoreDefaultMap(game);
+            }
+
+            string mapName = game != null && game.CurrentMap != null ? game.CurrentMap.Name : "?";
+            if (game != null && game.CurrentMap != null && game.CurrentMap.MapId == "DefaultMap") VanillaFootprint.ScheduleBake();
+
             if (world == null)
             {
                 Log.Info("[FLOW] Terrain loading: Vanilla" + (MultiplayerIntent ? " (multiplayer)" : "") + " -> " + mapName);
@@ -50,10 +85,16 @@ namespace SP2TerrainDiffusion.Flow
             }
 
             WorldStore.MarkPlayed(world.Id);
-            // P1: decision only. P3 switches Game.Instance.CurrentMap to the procedural map for "Procedural only";
-            // P5 starts the terrain streaming.
-            Log.Info("[FLOW] Terrain loading: world '" + world.Name + "' (" + world.Mode + ") -> " + mapName +
-                     " (generation not active yet)");
+            // P3: "Procedural only" flies on the test island; "Vanilla + procedural" is still the plain default map until P5 streams terrain.
+            Log.Info("[FLOW] Terrain loading: world '" + world.Name + "' (" + world.Mode + ") -> " + mapName);
+        }
+
+        // Our map must not outlive its world (multiplayer, Vanilla, the level menu all expect the default map).
+        private static void RestoreDefaultMap(Assets.Scripts.Game game)
+        {
+            if (game == null || !TdMap.IsOurs(game.CurrentMap)) return;
+            game.CurrentMap = new DefaultMap();
+            Log.Info("[FLOW] procedural map put back to the default map");
         }
 
         // "Enter now" in the Worlds menu: fly solo into the current world. Done a moment later (like the game's own FLY SOLO, which

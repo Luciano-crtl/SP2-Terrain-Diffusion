@@ -2,8 +2,11 @@ using System;
 using BepInEx;
 using BepInEx.Configuration;
 using BepInEx.Logging;
+using SP2TerrainDiffusion.Addons;
 using SP2TerrainDiffusion.Compat;
 using SP2TerrainDiffusion.Flow;
+using SP2TerrainDiffusion.Ground;
+using SP2TerrainDiffusion.Wind;
 using SP2TerrainDiffusion.Ui;
 using SP2TerrainDiffusion.Worlds;
 
@@ -11,8 +14,8 @@ namespace SP2TerrainDiffusion
 {
     // SP2 Terrain Diffusion: infinite procedural terrain for SimplePlanes 2, generated live by the Terrain Diffusion model.
     // P0/P1: the plugin loads, checks the game members it uses, adds a WORLDS card to the main menu's fly dialog, and lets the
-    // player create, edit, pick and delete worlds. The world decision is logged when the flight scene loads; generation comes later.
-    // See CLAUDE.md for the phase plan.
+    // player create, edit, pick and delete worlds. P3: "Procedural only" worlds get their own map and fly on a test island
+    // (Ground/TdFlight); generation comes later. See CLAUDE.md for the phase plan.
     [BepInPlugin(PluginGuid, PluginName, Version)]
     public class Plugin : BaseUnityPlugin
     {
@@ -54,6 +57,7 @@ namespace SP2TerrainDiffusion
                 return;
             }
 
+            TdConfig.Bind(Config);
             CompatibilityCheck.Run();
             WorldStore.Load();
             Patcher.Apply();
@@ -71,6 +75,9 @@ namespace SP2TerrainDiffusion
                 MainMenuButton.Tick();
                 WorldSession.Tick();
                 Pregen.Tick();
+                TdFlight.Tick();
+                WindHeightmapFeeder.FlushRetired(false);
+                VanillaFootprint.Tick();
             }
             catch (Exception e)
             {
@@ -103,6 +110,9 @@ namespace SP2TerrainDiffusion
             Step("dialogs", WorldsUi.Shutdown);
             Step("menu", MainMenuButton.Shutdown);
             Step("pregen", Pregen.Shutdown);
+            Step("flight", () => TdFlight.End("plugin unloaded"));
+            Step("wind", () => WindHeightmapFeeder.FlushRetired(true));
+            Step("addons", AddonSwitch.RestoreAll);
             int removed = 0;
             Step("patches", () => removed = Patcher.Remove());
             Log.Info("[TD] unloaded: " + removed + " patches removed");
