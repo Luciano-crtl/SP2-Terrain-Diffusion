@@ -1,0 +1,127 @@
+using System;
+using System.Linq;
+using System.Reflection;
+
+namespace SP2TerrainDiffusion.Compat
+{
+    // The game changes between updates (a member can vanish or change type, and code compiled against the old one then dies only when it
+    // runs). This looks, by reflection, at everything the mod uses by name (Harmony targets, private fields) and writes [COMPAT] lines to
+    // the log: ask for them in any report after a game update.
+    internal static class CompatibilityCheck
+    {
+        private const BindingFlags Any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
+
+        private static int checkedCount;
+
+        public static int Missing { get; private set; }
+
+        public static void Run()
+        {
+            Missing = 0;
+            checkedCount = 0;
+            try
+            {
+                Assembly game = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => a.GetName().Name == "Game");
+                if (game == null)
+                {
+                    Fail("the game's assembly (Game) is not loaded");
+                    return;
+                }
+
+                // Main menu: our WORLDS card goes into its fly dialog; the fly buttons tell solo from multiplayer.
+                Type menu = Find(game, "Assets.Scripts.Scenes.MainMenu.MainMenuUIScript");
+                MethodNamed(menu, "Start");
+                Field(menu, "_context", "Jundroo.Juicy.WidgetContext");
+                MethodNamed(menu, "OnCloseFlyDialogClicked");
+                MethodNamed(menu, "OnFlySoloClicked");
+                MethodNamed(menu, "OnJoinServerClicked");
+                MethodNamed(menu, "OnCreateServerClicked");
+                MethodNamed(menu, "OnServerBrowserClicked");
+
+                // Scene flow: which map the flight scene loads is decided just before the game copies its name.
+                Type scenes = Find(game, "Assets.Scripts.Scenes.SceneManager");
+                Method(scenes, "OnSceneLoading", typeof(string));
+                MethodNamed(scenes, "LoadFlight");
+                Type main = Find(game, "Assets.Scripts.Game");
+                Property(main, "Instance");
+                Property(main, "CurrentMap");
+                Property(main, "CurrentLevel");
+                Property(main, "SceneManager");
+                Property(main, "UserInterface");
+                Find(game, "Assets.Scripts.Flight.Maps.MapBase");
+                Find(game, "Assets.Scripts.Flight.Maps.DefaultMap");
+
+                // Our dialogs: the game's UI library hands out our XML and our script types.
+                Type loader = Find(game, "Jundroo.Juicy.ResourceLoader");
+                Method(loader, "LoadXml", typeof(string));
+                Method(loader, "GetScriptType", typeof(string));
+                Type userInterface = Find(game, "Assets.Scripts.UI.UserInterface");
+                MethodNamed(userInterface, "CreateDialog");
+                MethodNamed(userInterface, "CreateMessageDialog");
+                Find(game, "Assets.Scripts.UI.PanelDialogScript");
+                Find(game, "Jundroo.Juicy.WidgetContext");
+            }
+            catch (Exception e)
+            {
+                Fail("the check itself failed: " + e.Message);
+            }
+
+            if (Missing == 0) Log.Info("[COMPAT] " + checkedCount + "/" + checkedCount + " members found");
+            else Log.Warn("[COMPAT] " + Missing + " of " + checkedCount + " member(s) missing: the mod may not work with this version of the game");
+        }
+
+        private static Type Find(Assembly game, string name)
+        {
+            checkedCount++;
+            Type type = game.GetType(name);
+            if (type == null)
+            {
+                // Not in the game's own assembly (the UI library and some helpers live in others).
+                foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    type = assembly.GetType(name);
+                    if (type != null) break;
+                }
+            }
+            if (type == null) Fail("type " + name);
+            return type;
+        }
+
+        // Any overload with that name (for methods with several, or generic ones).
+        private static void MethodNamed(Type type, string name)
+        {
+            if (type == null) return;
+            checkedCount++;
+            if (!type.GetMethods(Any).Any(m => m.Name == name)) Fail("method " + type.Name + "." + name);
+        }
+
+        private static void Method(Type type, string name, params Type[] parameters)
+        {
+            if (type == null) return;
+            checkedCount++;
+            if (type.GetMethod(name, Any, null, parameters, null) == null) Fail("method " + type.Name + "." + name);
+        }
+
+        private static void Property(Type type, string name)
+        {
+            if (type == null) return;
+            checkedCount++;
+            if (type.GetProperty(name, Any) == null) Fail("property " + type.Name + "." + name);
+        }
+
+        private static void Field(Type type, string name, string fieldTypeName)
+        {
+            if (type == null) return;
+            checkedCount++;
+            FieldInfo field = type.GetField(name, Any);
+            if (field == null) Fail("field " + type.Name + "." + name);
+            else if (field.FieldType.FullName != fieldTypeName) Fail("field " + type.Name + "." + name + " is a " + field.FieldType.FullName);
+        }
+
+        private static void Fail(string what)
+        {
+            Missing++;
+            Log.Warn("[COMPAT] missing: " + what);
+        }
+    }
+}

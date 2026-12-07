@@ -1,0 +1,76 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>SP2TerrainDiffusion</AssemblyName>
+    <RootNamespace>SP2TerrainDiffusion</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- Symbols inside the DLL: error lines in the log then say which line of the mod failed. -->
+    <DebugType>embedded</DebugType>
+  </PropertyGroup>
+
+  <!--
+    Game folder. Default: the DEV copy (C:\Geral\SP2_ALT), never the Steam install.
+    Another path: copy GameDir.props.example to GameDir.props (ignored by git) or pass -p:GameDir=...
+  -->
+  <Import Project="GameDir.props" Condition="Exists('GameDir.props')" />
+
+  <PropertyGroup>
+    <GameDir Condition="'$(GameDir)' == ''">C:\Geral\SP2_ALT</GameDir>
+    <GameDataDir Condition="'$(GameDataDir)' == '' And Exists('$(GameDir)\SimplePlanes 2_Data\Managed')">$(GameDir)\SimplePlanes 2_Data</GameDataDir>
+    <GameDataDir Condition="'$(GameDataDir)' == '' And Exists('$(GameDir)\SimplePlanes 2 (1.1)_Data\Managed')">$(GameDir)\SimplePlanes 2 (1.1)_Data</GameDataDir>
+    <ManagedDir>$(GameDataDir)\Managed</ManagedDir>
+    <BepInExCoreDir>$(GameDir)\BepInEx\core</BepInExCoreDir>
+    <!-- Hot reload: ScriptEngine loads BepInEx\scripts, F6 in game. Never deploy into a Steam install. -->
+    <DeployDir Condition="'$(DeployDir)' == ''">$(GameDir)\BepInEx\scripts</DeployDir>
+  </PropertyGroup>
+
+  <Target Name="CheckGameDir" BeforeTargets="ResolveAssemblyReferences;CoreCompile">
+    <Error Condition="!Exists('$(ManagedDir)\Game.dll')"
+           Text="Game.dll not found in '$(ManagedDir)'. Copy GameDir.props.example to GameDir.props and set GameDir." />
+    <Error Condition="!Exists('$(BepInExCoreDir)\BepInEx.dll')"
+           Text="BepInEx.dll not found in '$(BepInExCoreDir)'. Install BepInEx 5 (x64, Mono) in the game folder and run the game once." />
+  </Target>
+
+  <!-- Only referenced, never copied to the output (Private=False). -->
+  <ItemGroup>
+    <Reference Include="BepInEx"><HintPath>$(BepInExCoreDir)\BepInEx.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="0Harmony"><HintPath>$(BepInExCoreDir)\0Harmony.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="Game"><HintPath>$(ManagedDir)\Game.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="Jundroo.Common"><HintPath>$(ManagedDir)\Jundroo.Common.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="Jundroo.Packages"><HintPath>$(ManagedDir)\Jundroo.Packages.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="UnityEngine"><HintPath>$(ManagedDir)\UnityEngine.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="UnityEngine.CoreModule"><HintPath>$(ManagedDir)\UnityEngine.CoreModule.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="Unity.InputSystem"><HintPath>$(ManagedDir)\Unity.InputSystem.dll</HintPath><Private>False</Private></Reference>
+  </ItemGroup>
+
+  <!-- Optional: referenced only if the file exists. Several are for later phases (terrain, water, wind, weather). -->
+  <ItemGroup>
+    <Reference Include="UnityEngine.PhysicsModule" Condition="Exists('$(ManagedDir)\UnityEngine.PhysicsModule.dll')"><HintPath>$(ManagedDir)\UnityEngine.PhysicsModule.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="UnityEngine.TerrainModule" Condition="Exists('$(ManagedDir)\UnityEngine.TerrainModule.dll')"><HintPath>$(ManagedDir)\UnityEngine.TerrainModule.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="UnityEngine.TerrainPhysicsModule" Condition="Exists('$(ManagedDir)\UnityEngine.TerrainPhysicsModule.dll')"><HintPath>$(ManagedDir)\UnityEngine.TerrainPhysicsModule.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="UnityEngine.ImageConversionModule" Condition="Exists('$(ManagedDir)\UnityEngine.ImageConversionModule.dll')"><HintPath>$(ManagedDir)\UnityEngine.ImageConversionModule.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="UnityEngine.UI" Condition="Exists('$(ManagedDir)\UnityEngine.UI.dll')"><HintPath>$(ManagedDir)\UnityEngine.UI.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="UnityEngine.UIModule" Condition="Exists('$(ManagedDir)\UnityEngine.UIModule.dll')"><HintPath>$(ManagedDir)\UnityEngine.UIModule.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="Unity.TextMeshPro" Condition="Exists('$(ManagedDir)\Unity.TextMeshPro.dll')"><HintPath>$(ManagedDir)\Unity.TextMeshPro.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="Unity.Mathematics" Condition="Exists('$(ManagedDir)\Unity.Mathematics.dll')"><HintPath>$(ManagedDir)\Unity.Mathematics.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="Unity.Collections" Condition="Exists('$(ManagedDir)\Unity.Collections.dll')"><HintPath>$(ManagedDir)\Unity.Collections.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="Unity.RenderPipelines.Core.Runtime" Condition="Exists('$(ManagedDir)\Unity.RenderPipelines.Core.Runtime.dll')"><HintPath>$(ManagedDir)\Unity.RenderPipelines.Core.Runtime.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="Unity.RenderPipelines.Universal.Runtime" Condition="Exists('$(ManagedDir)\Unity.RenderPipelines.Universal.Runtime.dll')"><HintPath>$(ManagedDir)\Unity.RenderPipelines.Universal.Runtime.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="UniTask" Condition="Exists('$(ManagedDir)\UniTask.dll')"><HintPath>$(ManagedDir)\UniTask.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="FishNet.Runtime" Condition="Exists('$(ManagedDir)\FishNet.Runtime.dll')"><HintPath>$(ManagedDir)\FishNet.Runtime.dll</HintPath><Private>False</Private></Reference>
+  </ItemGroup>
+
+  <!-- After a successful build, copy the plugin to BepInEx\scripts of the dev copy (press F6 in game to reload).
+       Refuses a Steam install. Skipped if the folder does not exist; a locked file only warns. -->
+  <Target Name="DeployToScripts" AfterTargets="Build" Condition="Exists('$(DeployDir)')">
+    <Error Condition="$(DeployDir.ToLowerInvariant().Contains('steamapps'))"
+           Text="Refusing to deploy into a Steam install ($(DeployDir)). Use the dev copy." />
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(DeployDir)" ContinueOnError="true" />
+    <Message Importance="high" Text="SP2TerrainDiffusion.dll copied to $(DeployDir) (press F6 in game)" />
+  </Target>
+
+</Project>

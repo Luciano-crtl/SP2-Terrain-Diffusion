@@ -1,0 +1,6 @@
+<Project>
+  <!-- Copy to GameDir.props (ignored by git) to build against another game folder. Never the Steam install for deploys. -->
+  <PropertyGroup>
+    <GameDir>C:\Geral\SP2_ALT</GameDir>
+  </PropertyGroup>
+</Project>

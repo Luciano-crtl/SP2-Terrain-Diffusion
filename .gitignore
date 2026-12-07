@@ -1,0 +1,17 @@
+bin/
+obj/
+.vs/
+*.user
+GameDir.props
+
+# Python (server/)
+.venv/
+__pycache__/
+*.pyc
+server/third_party/
+server/bench/*.log
+
+# Generated worlds / caches never go in the repo (root only: Windows git ignores case,
+# so a bare "worlds/" would also hide plugin/SP2TerrainDiffusion/Worlds/)
+/worlds/
+*.h5

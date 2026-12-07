@@ -1,0 +1,262 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using Assets.Scripts.UI;
+using Jundroo.Juicy.Widgets;
+using SP2TerrainDiffusion.Addons;
+using SP2TerrainDiffusion.Worlds;
+using UnityEngine;
+
+namespace SP2TerrainDiffusion.Ui
+{
+    // The world creation / edit screen. Works on a copy of the world; nothing is written until Save.
+    public class WorldEditorDialogScript : PanelDialogScript
+    {
+        private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+
+        private Widget content;
+        private PanelBuilder builder;
+        private WorldDefinition draft;
+        private bool isNew;
+        private string originalKey = "";
+        private bool rebuildRequested;
+
+        public override void OnWidgetInitialized(Widget widget)
+        {
+            base.OnWidgetInitialized(widget);
+            widget.FindWidget("sp2td-editor-close-button").Clicked += (Widget w) => Close();
+            content = widget.FindWidget("sp2td-editor-content");
+        }
+
+        // world = null: a new world with defaults.
+        public void Begin(WorldDefinition world)
+        {
+            isNew = world == null;
+            draft = isNew ? WorldStore.CreateDraft() : world.Clone();
+            originalKey = isNew ? "" : world.GenerationKey();
+            Title = isNew ? "NEW WORLD" : "EDIT WORLD";
+            AddonRegistry.Refresh();
+            BuildContent();
+        }
+
+        private void BuildContent()
+        {
+            if (content == null || draft == null) return;
+            foreach (Widget child in content.Widgets.ToList())
+                child.Destroy();
+            builder = new PanelBuilder(content);
+
+            try
+            {
+                BuildBasics();
+                BuildAddons();
+                BuildShape();
+                BuildTectonicsClimate();
+                BuildCivilization();
+                BuildFooter();
+            }
+            catch (Exception e)
+            {
+                Log.Error("[UI] couldn't build the world editor: " + e);
+            }
+        }
+
+        // ---- Sections --------------------------------------------------------------
+
+        private void BuildBasics()
+        {
+            builder.Header("Basics");
+            builder.TextInput("Name", "Shown in the world list.", draft.Name, 40, text => draft.Name = text.Trim());
+            builder.TextInput("Seed", "The same seed and settings always make the same world.", draft.Seed.ToString(Inv), 11, text =>
+            {
+                int seed;
+                if (int.TryParse(text.Trim(), NumberStyles.Integer, Inv, out seed)) draft.Seed = seed;
+                rebuildRequested = true;   // show the value actually kept
+            });
+            builder.Buttons(new List<KeyValuePair<string, Action>>
+            {
+                new KeyValuePair<string, Action>("Random seed", () =>
+                {
+                    draft.Seed = WorldStore.RandomSeed();
+                    rebuildRequested = true;
+                }),
+            });
+
+            builder.Text("Mode", draft.ModeText);
+            builder.Buttons(new List<KeyValuePair<string, Action>>
+            {
+                new KeyValuePair<string, Action>(WorldDefinition.ModeName(WorldMode.Hybrid), () => SetMode(WorldMode.Hybrid)),
+                new KeyValuePair<string, Action>(WorldDefinition.ModeName(WorldMode.ProceduralOnly), () => SetMode(WorldMode.ProceduralOnly)),
+            }, draft.Mode == WorldMode.Hybrid ? 0 : 1);
+            builder.Note("", draft.Mode == WorldMode.Hybrid
+                ? "The vanilla islands stay, inside a giant lake; the procedural world surrounds them, without end."
+                : "Only the procedural world, without the vanilla islands.");
+        }
+
+        private void SetMode(WorldMode mode)
+        {
+            draft.Mode = mode;
+            rebuildRequested = true;
+        }
+
+        private void BuildAddons()
+        {
+            builder.Header("Island mods (add-ons)");
+            IReadOnlyList<AddonInfo> installed = AddonRegistry.Installed;
+            if (installed.Count == 0)
+                builder.Note("", "None detected. East Island and Classic Islands show up here when they are installed.");
+
+            foreach (AddonInfo addon in installed)
+            {
+                string guid = addon.Guid;
+                builder.Toggle(addon.Name + " " + addon.Version,
+                    "Keep this mod's island in this world. The generator leaves ocean around it; unchecked islands are switched off in this world.",
+                    draft.Addons.Contains(guid), on => SetAddon(guid, on));
+            }
+
+            // Add-ons the world keeps but that are not installed now: they can still be removed.
+            foreach (string guid in draft.Addons.Where(g => installed.All(a => a.Guid != g)).ToList())
+                builder.Toggle(guid + " (not installed)", "This world keeps this island mod, but it is not installed now.", true,
+                    on => SetAddon(guid, on));
+
+            if (draft.Mode == WorldMode.ProceduralOnly && installed.Any(a => a.Family == "Classic Islands"))
+                builder.Note("", "Classic Islands only exist on the vanilla map: in a procedural-only world they stay off.");
+        }
+
+        private void SetAddon(string guid, bool on)
+        {
+            draft.Addons.Remove(guid);
+            if (on) draft.Addons.Add(guid);
+        }
+
+        private void BuildShape()
+        {
+            builder.Header("World shape");
+            Slide("Horizontal scale", "1 = real size (one model pixel = 30 m). 2 = mountains and coasts twice as wide.",
+                WorldLimits.HorizontalScale, draft.HorizontalScale, x => "x" + x.ToString("0.00", Inv), x => draft.HorizontalScale = x);
+            Slide("Vertical exaggeration", "1 = real heights (mountains up to ~9 km). Below 1 flattens, above 1 steepens.",
+                WorldLimits.VerticalExaggeration, draft.VerticalExaggeration, x => "x" + x.ToString("0.00", Inv), x => draft.VerticalExaggeration = x);
+            Slide("Water", "Less or more ocean than the model makes on its own. Natural = like the Earth.",
+                WorldLimits.WaterBias, draft.WaterBias, WaterText, x => draft.WaterBias = x);
+            Slide("Lake size", "Vanilla + procedural only: how much water there is beyond the farthest vanilla island. The lake's shape follows the terrain.",
+                WorldLimits.LakeSizeKm, draft.LakeSizeKm, x => x.ToString("0", Inv) + " km", x => draft.LakeSizeKm = x);
+        }
+
+        private void BuildTectonicsClimate()
+        {
+            builder.Header("Tectonics & climate");
+            Slide("Plate size", "Typical size of the tectonic plates. Mountain ranges and trenches form where plates meet.",
+                WorldLimits.PlateSizeKm, draft.PlateSizeKm, x => x.ToString("0", Inv) + " km", x => draft.PlateSizeKm = x);
+            Slide("Tectonic activity", "0 = old, worn-down continents. 2 = young, high, sharp mountain ranges.",
+                WorldLimits.TectonicActivity, draft.TectonicActivity, x => "x" + x.ToString("0.0", Inv), x => draft.TectonicActivity = x);
+            Slide("Temperature", "Shifts the whole world's climate: colder means more snow and ice, warmer more desert and jungle.",
+                WorldLimits.TemperatureOffsetC, draft.TemperatureOffsetC, x => (x >= 0 ? "+" : "") + x.ToString("0", Inv) + " °C", x => draft.TemperatureOffsetC = x);
+            Slide("Humidity", "Rain overall: more rivers, lakes and green land, or drier land.",
+                WorldLimits.Humidity, draft.Humidity, x => "x" + x.ToString("0.00", Inv), x => draft.Humidity = x);
+            Slide("Prevailing wind from", "Where the main wind comes from. It brings rain to the windward side of mountains and leaves a dry rain shadow behind them.",
+                WorldLimits.PrevailingWindDeg, draft.PrevailingWindDeg, WindText, x => draft.PrevailingWindDeg = x);
+        }
+
+        private void BuildCivilization()
+        {
+            builder.Header("Civilization");
+            Slide("Airports", "Regional runways and dirt/mountain strips, on flat ground. They become start locations.",
+                WorldLimits.AirportDensity, draft.AirportDensity, DensityText, x => draft.AirportDensity = x);
+            Slide("Roads", "Roads linking airports and villages.",
+                WorldLimits.RoadDensity, draft.RoadDensity, DensityText, x => draft.RoadDensity = x);
+            Slide("Villages", "Villages built from the game's own buildings.",
+                WorldLimits.VillageDensity, draft.VillageDensity, DensityText, x => draft.VillageDensity = x);
+        }
+
+        private void BuildFooter()
+        {
+            builder.Header("Save");
+            if (!isNew)
+                builder.Note("", "Changing the seed, the mode, the island mods or any slider makes this world's terrain be generated again.");
+            builder.Buttons(new List<KeyValuePair<string, Action>>
+            {
+                new KeyValuePair<string, Action>(isNew ? "Create" : "Save", Save),
+                new KeyValuePair<string, Action>("Defaults", ResetDefaults),
+                new KeyValuePair<string, Action>("Cancel", Close),
+            }, 0);
+        }
+
+        // ---- Actions --------------------------------------------------------------
+
+        private void Save()
+        {
+            draft.ClampAll();
+            if (!WorldStore.Save(draft))
+            {
+                Assets.Scripts.Game.Instance.UserInterface.CreateMessageDialog("The world could not be saved. See BepInEx\\LogOutput.log.", "WORLDS");
+                return;
+            }
+
+            bool generationChanged = !isNew && originalKey != draft.GenerationKey();
+            if (isNew)
+            {
+                WorldStore.SetCurrent(draft.Id);   // a new world is the one FLY loads
+                Pregen.Request(WorldStore.Get(draft.Id));
+            }
+            else if (generationChanged && WorldStore.CurrentId == draft.Id)
+            {
+                Pregen.Request(WorldStore.Get(draft.Id));
+            }
+            Close();
+        }
+
+        // Back to the default sliders (name, seed, mode and add-ons stay).
+        private void ResetDefaults()
+        {
+            WorldDefinition d = new WorldDefinition();
+            draft.HorizontalScale = d.HorizontalScale;
+            draft.VerticalExaggeration = d.VerticalExaggeration;
+            draft.WaterBias = d.WaterBias;
+            draft.LakeSizeKm = d.LakeSizeKm;
+            draft.PlateSizeKm = d.PlateSizeKm;
+            draft.TectonicActivity = d.TectonicActivity;
+            draft.TemperatureOffsetC = d.TemperatureOffsetC;
+            draft.Humidity = d.Humidity;
+            draft.PrevailingWindDeg = d.PrevailingWindDeg;
+            draft.AirportDensity = d.AirportDensity;
+            draft.RoadDensity = d.RoadDensity;
+            draft.VillageDensity = d.VillageDensity;
+            rebuildRequested = true;
+        }
+
+        // ---- Helpers ---------------------------------------------------------------
+
+        private void Slide(string label, string tooltip, WorldLimits.Range range, float value, Func<float, string> format, Action<float> set)
+        {
+            builder.Slider(label, tooltip, range.Min, range.Max, range.Steps, value, "", format, x => set(range.Clamp(x)), null);
+        }
+
+        private static string WaterText(float x)
+        {
+            if (Mathf.Abs(x) < 0.005f) return "natural";
+            return (x > 0 ? "+" : "") + (x * 100f).ToString("0", Inv) + "%";
+        }
+
+        private static string DensityText(float x)
+        {
+            return x < 0.005f ? "none" : "x" + x.ToString("0.0", Inv);
+        }
+
+        private static readonly string[] Compass = { "N", "NE", "E", "SE", "S", "SW", "W", "NW" };
+
+        private static string WindText(float deg)
+        {
+            int i = (int)Mathf.Repeat(Mathf.Round(deg / 45f), 8f);
+            return deg.ToString("0", Inv) + "° (" + Compass[i] + ")";
+        }
+
+        protected void Update()
+        {
+            // Never rebuild inside a click (it would destroy the control being clicked): clicks only ask, and it happens here.
+            if (!rebuildRequested) return;
+            rebuildRequested = false;
+            BuildContent();
+        }
+    }
+}
