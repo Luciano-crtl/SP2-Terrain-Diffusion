@@ -1,0 +1,247 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using SP2TerrainDiffusion.Worlds;
+using UnityEngine;
+
+namespace SP2TerrainDiffusion.Ground
+{
+    // Ground height at an absolute position (metres). Must be safe to call from any thread.
+    internal interface IHeightField
+    {
+        float Height(float x, float z);
+
+        string Describe { get; }
+    }
+
+    // The generator's raw output, read from the world's block files (written by the server, server/sp2td/blocks.py):
+    // a block is 513² float32 samples 30 m apart, little-endian, row-major with the north row first. Block (bi, bj) starts at native
+    // pixel (bi*512 - 256, bj*512 - 256); pixel (i, j) is at X = j*30, Z = -i*30. Neighbouring blocks share their edge row/column.
+    // Blocks come from disk on first use (any thread) or from the server (Put); a missing block reads as MissingHeight.
+    internal sealed class BlockTerrain : IHeightField
+    {
+        public const int Block = 512;
+        public const int Samples = Block + 1;
+        public const float Spacing = 30f;
+        public const string Format = "raw1";
+        public const float MissingHeight = -30f;   // under the sea: the wind sees sea level, and no tile is built over it
+
+        private static readonly float[] Absent = new float[0];
+
+        private readonly string folder;
+        private readonly ConcurrentDictionary<long, float[]> blocks = new ConcurrentDictionary<long, float[]>();
+
+        public int Seed { get; }
+
+        public BlockTerrain(string worldFolder, int seed)
+        {
+            folder = Path.Combine(worldFolder, "blocks");
+            Seed = seed;
+        }
+
+        public string Describe => "generated blocks (seed " + Seed + ", " + Loaded + " in memory)";
+
+        public int Loaded
+        {
+            get
+            {
+                int n = 0;
+                foreach (KeyValuePair<long, float[]> kv in blocks)
+                    if (kv.Value.Length > 0) n++;
+                return n;
+            }
+        }
+
+        // Null when the folder's blocks were made for this seed in this format; otherwise why not.
+        public static string KeyProblem(string worldFolder, int seed)
+        {
+            string path = Path.Combine(worldFolder, "blocks", "key.json");
+            if (!File.Exists(path)) return "no blocks yet";
+            try
+            {
+                object key = MiniJson.Parse(File.ReadAllText(path));
+                if (MiniJson.Str(key, "format", "") != Format) return "blocks of another format (" + MiniJson.Str(key, "format", "?") + ")";
+                if ((int)MiniJson.Num(key, "block", 0) != Block) return "blocks of another size";
+                if ((long)MiniJson.Num(key, "seed", long.MinValue) != seed) return "blocks of another seed";
+                return null;
+            }
+            catch (Exception e)
+            {
+                return "unreadable key.json (" + e.Message + ")";
+            }
+        }
+
+        private static long Key(int bi, int bj)
+        {
+            return ((long)bi << 32) ^ (uint)bj;
+        }
+
+        public string PathOf(int bi, int bj)
+        {
+            return Path.Combine(folder, "b_" + bi + "_" + bj + ".f32");
+        }
+
+        // The block holding the sample cell around (x, z).
+        public static void BlockOf(float x, float z, out int bi, out int bj)
+        {
+            int i = Mathf.FloorToInt(-z / Spacing);
+            int j = Mathf.FloorToInt(x / Spacing);
+            bi = FloorDiv(i + Block / 2, Block);
+            bj = FloorDiv(j + Block / 2, Block);
+        }
+
+        private static int FloorDiv(int a, int b)
+        {
+            int q = a / b;
+            if ((a % b != 0) && ((a < 0) != (b < 0))) q--;
+            return q;
+        }
+
+        // Loaded, or loadable from disk now.
+        public bool Has(int bi, int bj)
+        {
+            return Get(bi, bj) != null;
+        }
+
+        // Forget a block that was missing so the next look reads the disk again (the server just wrote it).
+        public void Forget(int bi, int bj)
+        {
+            float[] old;
+            if (blocks.TryGetValue(Key(bi, bj), out old) && old.Length == 0) blocks.TryRemove(Key(bi, bj), out old);
+        }
+
+        public bool Put(int bi, int bj, byte[] data)
+        {
+            float[] values = Decode(data);
+            if (values == null) return false;
+            blocks[Key(bi, bj)] = values;
+            return true;
+        }
+
+        private float[] Get(int bi, int bj)
+        {
+            long key = Key(bi, bj);
+            float[] values;
+            if (!blocks.TryGetValue(key, out values))
+            {
+                values = Absent;
+                try
+                {
+                    string path = PathOf(bi, bj);
+                    if (File.Exists(path)) values = Decode(File.ReadAllBytes(path)) ?? Absent;
+                }
+                catch (Exception e)
+                {
+                    Log.Warn("[GROUND] reading block (" + bi + "," + bj + "): " + e.Message);
+                }
+                values = blocks.GetOrAdd(key, values);
+            }
+            return values.Length > 0 ? values : null;
+        }
+
+        private static float[] Decode(byte[] data)
+        {
+            if (data == null || data.Length != Samples * Samples * 4) return null;
+            float[] values = new float[Samples * Samples];
+            if (BitConverter.IsLittleEndian)
+            {
+                Buffer.BlockCopy(data, 0, values, 0, data.Length);
+            }
+            else
+            {
+                for (int k = 0; k < values.Length; k++)
+                {
+                    Array.Reverse(data, k * 4, 4);
+                    values[k] = BitConverter.ToSingle(data, k * 4);
+                }
+            }
+            return values;
+        }
+
+        // Bilinear between the four samples around (x, z).
+        public float Height(float x, float z)
+        {
+            double fi = -z / (double)Spacing;
+            double fj = x / (double)Spacing;
+            int i = (int)Math.Floor(fi);
+            int j = (int)Math.Floor(fj);
+            int bi = FloorDiv(i + Block / 2, Block);
+            int bj = FloorDiv(j + Block / 2, Block);
+            float[] b = Get(bi, bj);
+            if (b == null) return MissingHeight;
+            int li = i - (bi * Block - Block / 2);   // 0..511: li + 1 is still inside the block (shared edge)
+            int lj = j - (bj * Block - Block / 2);
+            float ti = (float)(fi - i);
+            float tj = (float)(fj - j);
+            int k = li * Samples + lj;
+            float top = b[k] + (b[k + 1] - b[k]) * tj;
+            float bottom = b[k + Samples] + (b[k + Samples + 1] - b[k + Samples]) * tj;
+            return top + (bottom - top) * ti;
+        }
+
+        // Blocks needed to sample the rectangle [x0, x1] x [z0, z1] that are not there.
+        public void Missing(float x0, float z0, float x1, float z1, List<Vector2Int> into)
+        {
+            int bi0, bj0, bi1, bj1;
+            BlockOf(x0, z1, out bi0, out bj0);   // north-west corner: smallest i, smallest j
+            BlockOf(x1, z0, out bi1, out bj1);   // south-east corner
+            for (int bi = bi0; bi <= bi1; bi++)
+            for (int bj = bj0; bj <= bj1; bj++)
+                if (!Has(bi, bj))
+                {
+                    Vector2Int b = new Vector2Int(bi, bj);
+                    if (!into.Contains(b)) into.Add(b);
+                }
+        }
+    }
+
+    // Where a generated world starts: <world folder>\spawn.json, written by the server once it found flat land near the origin.
+    internal sealed class SpawnInfo
+    {
+        public float X, Z, Height, Heading, Slope;
+        public bool Water;
+        public string Kind = "";
+
+        // Null when there is none for this seed (not found yet, or made for another seed).
+        public static SpawnInfo Read(WorldDefinition world, out string why)
+        {
+            string folder = WorldStore.FolderOf(world.Id);
+            string path = Path.Combine(folder, "spawn.json");
+            why = BlockTerrain.KeyProblem(folder, world.Seed);
+            if (why != null) return null;
+            if (!File.Exists(path))
+            {
+                why = "no start point found yet";
+                return null;
+            }
+            try
+            {
+                object s = MiniJson.Parse(File.ReadAllText(path));
+                if ((long)MiniJson.Num(s, "seed", long.MinValue) != world.Seed)
+                {
+                    why = "the start point is of another seed";
+                    return null;
+                }
+                return new SpawnInfo
+                {
+                    X = (float)MiniJson.Num(s, "x"),
+                    Z = (float)MiniJson.Num(s, "z"),
+                    Height = (float)MiniJson.Num(s, "height"),
+                    Heading = (float)MiniJson.Num(s, "heading"),
+                    Slope = (float)MiniJson.Num(s, "slope"),
+                    Water = MiniJson.Bool(s, "water"),
+                    Kind = MiniJson.Str(s, "kind"),
+                };
+            }
+            catch (Exception e)
+            {
+                why = "unreadable spawn.json (" + e.Message + ")";
+                return null;
+            }
+        }
+
+        public string Text => "(" + (X / 1000f).ToString("0.0") + ", " + (Z / 1000f).ToString("0.0") + ") km, " + Height.ToString("0") + " m, " +
+                              (Water ? "over water" : "slope " + (Slope * 100f).ToString("0.0") + "%") + ", heading " + Heading.ToString("0");
+    }
+}

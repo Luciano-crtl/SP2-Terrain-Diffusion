@@ -59,7 +59,9 @@ namespace SP2TerrainDiffusion.Flow
                 {
                     // The start locations must exist before the flight scene asks for the map's list.
                     TdMap map = new TdMap(world);
-                    StartLocations.Register(map.MapId, world.Name, new TestTerrain().Height(0f, 0f));
+                    StartLocations.Register(map.MapId, world.Name, map.StartPoint, map.StartHeading);
+                    if (map.Spawn != null) Log.Info("[FLOW] '" + world.Name + "' starts at " + map.Spawn.Text + " (" + map.Spawn.Kind + ")");
+                    else Log.Info("[FLOW] '" + world.Name + "': " + map.NoSpawnReason + " - flying on the test island (let the pre-generation find a start first)");
                     // The game puts the default map back when it finds no level (first flight of a session): give it the same
                     // level it would pick, so our map stays.
                     if (game.CurrentLevel == null) game.CurrentLevel = game.LevelDatabase.GetLevel("LevelSandbox");
@@ -85,7 +87,8 @@ namespace SP2TerrainDiffusion.Flow
             }
 
             WorldStore.MarkPlayed(world.Id);
-            // P3: "Procedural only" flies on the test island; "Vanilla + procedural" is still the plain default map until P5 streams terrain.
+            // P4: "Procedural only" flies on the generated ground around its start (the test island until a start is found);
+            // "Vanilla + procedural" is still the plain default map until P5 streams terrain.
             Log.Info("[FLOW] Terrain loading: world '" + world.Name + "' (" + world.Mode + ") -> " + mapName);
         }
 

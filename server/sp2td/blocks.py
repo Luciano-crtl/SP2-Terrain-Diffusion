@@ -1,0 +1,167 @@
+"""Blocks: the unit the server generates, caches on disk and hands to the game.
+
+A block is (BLOCK + 1)^2 elevation samples at the model's native spacing (30 m), centred on block coordinates
+(bi, bj): rows i = bi*BLOCK - BLOCK/2 ... +BLOCK/2, columns j likewise. Neighbouring blocks share their edge row/column,
+so tiles cut from them meet exactly. The spawn sits at the centre of block (0, 0).
+
+World coordinates (Unity, metres): X = j * spacing, Z = -i * spacing (row i grows southwards).
+
+Files, in <world folder>/blocks:
+    key.json        what generated them (seed, model, decoder tiling); blocks of another key are deleted on open
+    b_<bi>_<bj>.f32 raw little-endian float32, (BLOCK+1)^2 values, row-major (north row first)
+and <world folder>/spawn.json, the start point picked on land.
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import numpy as np
+
+BLOCK = 512
+SAMPLES = BLOCK + 1
+FORMAT = "raw1"  # bump when what a block contains changes
+
+
+def origin(bi: int, bj: int) -> tuple[int, int]:
+    """Native pixel (i, j) of a block's first sample."""
+    return bi * BLOCK - BLOCK // 2, bj * BLOCK - BLOCK // 2
+
+
+def name(bi: int, bj: int) -> str:
+    return f"b_{bi}_{bj}.f32"
+
+
+def ring_order(radius: int) -> list[tuple[int, int]]:
+    """Blocks within a square radius around (0, 0), nearest first."""
+    cells = [(bi, bj) for bi in range(-radius, radius + 1) for bj in range(-radius, radius + 1)]
+    return sorted(cells, key=lambda c: (c[0] ** 2 + c[1] ** 2, c))
+
+
+def key_for(seed: int, decoder_tile: int, decoder_stride: int) -> dict:
+    return {"format": FORMAT, "seed": int(seed), "decoderTile": int(decoder_tile), "decoderStride": int(decoder_stride),
+            "block": BLOCK}
+
+
+class BlockStore:
+    """The blocks of one world on disk."""
+
+    def __init__(self, world_folder: str | Path, key: dict):
+        self.world_folder = Path(world_folder)
+        self.folder = self.world_folder / "blocks"
+        self.key = key
+        self.spawn_path = self.world_folder / "spawn.json"
+
+    def open(self) -> int:
+        """Makes the folder match the key. Returns how many stale files were removed."""
+        self.folder.mkdir(parents=True, exist_ok=True)
+        key_path = self.folder / "key.json"
+        removed = 0
+        stored = None
+        if key_path.exists():
+            try:
+                stored = json.loads(key_path.read_text(encoding="utf-8"))
+            except Exception:
+                stored = None
+        if stored != self.key:
+            for f in self.folder.glob("b_*.f32"):
+                f.unlink()
+                removed += 1
+            if self.spawn_path.exists():
+                self.spawn_path.unlink()
+                removed += 1
+            _write_atomic(key_path, json.dumps(self.key, indent=2).encode("utf-8"))
+        return removed
+
+    def path(self, bi: int, bj: int) -> Path:
+        return self.folder / name(bi, bj)
+
+    def has(self, bi: int, bj: int) -> bool:
+        return self.path(bi, bj).exists()
+
+    def read_bytes(self, bi: int, bj: int) -> bytes | None:
+        try:
+            return self.path(bi, bj).read_bytes()
+        except FileNotFoundError:
+            return None
+
+    def read(self, bi: int, bj: int) -> np.ndarray | None:
+        data = self.read_bytes(bi, bj)
+        if data is None or len(data) != SAMPLES * SAMPLES * 4:
+            return None
+        return np.frombuffer(data, dtype="<f4").reshape(SAMPLES, SAMPLES)
+
+    def write(self, bi: int, bj: int, elev: np.ndarray) -> None:
+        if elev.shape != (SAMPLES, SAMPLES):
+            raise ValueError(f"block {bi},{bj}: shape {elev.shape}, expected {(SAMPLES, SAMPLES)}")
+        _write_atomic(self.path(bi, bj), np.ascontiguousarray(elev, dtype="<f4").tobytes())
+
+    def spawn(self) -> dict | None:
+        try:
+            s = json.loads(self.spawn_path.read_text(encoding="utf-8"))
+            return s if s.get("seed") == self.key["seed"] else None
+        except Exception:
+            return None
+
+    def write_spawn(self, spawn: dict) -> None:
+        _write_atomic(self.spawn_path, json.dumps(spawn, indent=2).encode("utf-8"))
+
+
+def _write_atomic(path: Path, data: bytes) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
+
+
+# --- spawn ----------------------------------------------------------------------------------------------------------
+
+def find_spawn(elev: np.ndarray, bi: int, bj: int, spacing: float, land_window_px: int = 33,
+               slope_window_px: int = 7, min_height: float = 10.0, max_height: float = 2500.0) -> dict | None:
+    """The flattest land in a block, preferring points near the world's origin.
+
+    The whole square of land_window_px samples around the point must be land (33 px = 1 km: not a sliver of beach);
+    pass a small window for a lenient search. Returns {x, z, height, slope, heading, block} in world metres, or None.
+    slope is the mean gradient (m/m) over slope_window_px samples; heading (degrees, 0 = north) runs along the
+    direction where the ground is flattest, so a ground start rolls along it.
+    """
+    from scipy import ndimage
+
+    land = (elev > min_height) & (elev < max_height)
+    if not land.any():
+        return None
+    candidates = ndimage.minimum_filter(land.astype(np.uint8), size=land_window_px, mode="nearest").astype(bool)
+    if not candidates.any():
+        return None
+    gy, gx = np.gradient(elev.astype(np.float64), spacing)
+    slope = np.hypot(gx, gy)
+    mean_slope = ndimage.uniform_filter(slope, size=slope_window_px, mode="nearest")
+
+    i0, j0 = origin(bi, bj)
+    rows, cols = np.indices(elev.shape)
+    x = (j0 + cols) * spacing
+    z = -(i0 + rows) * spacing
+    dist = np.hypot(x, z)
+    # A 1 % slope costs as much as 5 km of distance from the origin.
+    score = np.where(candidates, mean_slope + dist / 500_000.0, np.inf)
+    r, c = np.unravel_index(int(np.argmin(score)), score.shape)
+
+    # Heading: along the smaller gradient component (east-west vs north-south), 0 = north (+Z), 90 = east (+X).
+    gxw = float(ndimage.uniform_filter(np.abs(gx), size=slope_window_px, mode="nearest")[r, c])
+    gyw = float(ndimage.uniform_filter(np.abs(gy), size=slope_window_px, mode="nearest")[r, c])
+    heading = 90.0 if gxw < gyw else 0.0
+    return {
+        "x": float(x[r, c]),
+        "z": float(z[r, c]),
+        "height": float(elev[r, c]),
+        "slope": float(mean_slope[r, c]),
+        "heading": heading,
+        "block": [int(bi), int(bj)],
+        "distanceKm": round(float(dist[r, c]) / 1000.0, 2),
+        "score": float(score[r, c]),
+    }
+
+
+def describe(elev: np.ndarray) -> dict:
+    land = float((elev > 0).mean())
+    return {"min": float(elev.min()), "max": float(elev.max()), "land": round(land, 3)}

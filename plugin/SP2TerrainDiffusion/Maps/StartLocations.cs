@@ -15,17 +15,20 @@ namespace SP2TerrainDiffusion.Maps
         public const string GroundId = "td-spawn";
         public const string AirId = "td-air";
 
-        // groundHeight: terrain height at the spawn point (absolute, metres). The aircraft is put on the ground by the game itself.
-        public static void Register(string mapId, string worldName, float groundHeight)
+        // ground: the spawn point on the terrain (absolute, metres); heading in degrees, 0 = north (+Z), 90 = east. The aircraft is put on
+        // the ground by the game itself. The air start is 4 km before it on the same heading, flying towards it.
+        public static void Register(string mapId, string worldName, Vector3 ground, float heading)
         {
             LocationSettings settings = Assets.Scripts.Game.Instance.Settings.Cloud.Locations;
+            Vector3 forward = Quaternion.Euler(0f, heading, 0f) * Vector3.forward;
+            Vector3 rotation = new Vector3(0f, heading, 0f);
             List<StartLocationData> wanted = new List<StartLocationData>
             {
                 new StartLocationData(GroundId, "Spawn (ground)", worldName, StartLocationType.Default,
-                    new Vector3(0f, groundHeight + 2f, 0f), Vector3.zero, Vector3.zero, true),
+                    ground + Vector3.up * 2f, rotation, Vector3.zero, true),
                 new StartLocationData(AirId, "Spawn (air)", worldName, StartLocationType.Default,
-                    new Vector3(0f, groundHeight + TdConfig.AirStartAltitude.Value, -4000f), Vector3.zero,
-                    new Vector3(0f, 0f, TdConfig.AirStartSpeed.Value), false),
+                    ground + Vector3.up * TdConfig.AirStartAltitude.Value - forward * 4000f, rotation,
+                    forward * TdConfig.AirStartSpeed.Value, false),
             };
 
             foreach (StartLocationData data in wanted)
@@ -49,6 +52,7 @@ namespace SP2TerrainDiffusion.Maps
                 {
                     // Already registered earlier in this game session (an earlier flight, or before F6): only the place can change.
                     old.Position = data.Position;
+                    old.Rotation = data.Rotation;
                     old.InitialVelocity = data.InitialVelocity;
                     old.StartOnGround = data.StartOnGround;
                     updated++;
@@ -58,7 +62,8 @@ namespace SP2TerrainDiffusion.Maps
             MapStartingLocations map = settings.GetAvailableLocations(mapId);
             int count = map != null ? map.StartingLocations.Count : 0;
             Log.Info("[MAP] procedural-only: " + mapId + " registered " + count + " start location(s) (" + added + " new, " + updated +
-                     " updated); selected: " + (map != null && map.SelectedLocationId != null ? map.SelectedLocationId : "first"));
+                     " updated) at (" + (ground.x / 1000f).ToString("0.0") + ", " + (ground.z / 1000f).ToString("0.0") + ") km, " +
+                     ground.y.ToString("0") + " m, heading " + heading.ToString("0") + "; selected: " + (map != null && map.SelectedLocationId != null ? map.SelectedLocationId : "first"));
         }
 
         private static StartLocationData Find(MapStartingLocations map, string id)

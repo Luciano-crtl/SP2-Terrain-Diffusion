@@ -1,0 +1,388 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+using SP2TerrainDiffusion.Worlds;
+using UnityEngine;
+
+namespace SP2TerrainDiffusion.Backend
+{
+    // The generator server's life: found already running (an earlier copy of the plugin before F6, or started by hand) or started from
+    // <Server/Folder>\.venv\Scripts\python.exe. It is watched through /health. It outlives plugin reloads on purpose (the model takes
+    // seconds to load); it ends with the game: --parent-pid makes it exit when the game's process is gone, a Windows job object kills it
+    // if the game crashes, and a clean quit asks it to stop.
+    internal static class ServerProcess
+    {
+        public enum Phase
+        {
+            Off,         // nobody asked for it yet
+            Probing,     // asking whether one already runs
+            Launching,   // started, not answering yet (Python imports)
+            Loading,     // answering, loading the networks
+            Ready,       // networks loaded
+            Failed,
+        }
+
+        private const int Api = 1;
+        private const float RetryAfterFailure = 15f;
+
+        public static Phase State { get; private set; }
+        public static string Message { get; private set; } = "";
+        public static int ServerPid { get; private set; }
+
+        public static bool IsUp => State == Phase.Loading || State == Phase.Ready;
+
+        private static Task<ServerReply> probe;
+        private static float nextProbe, deadline, retryAt, launchedAt;
+        private static Process launched;
+        private static bool owned;          // started by this game process (reported by the server as its parent)
+        private static bool quitHooked;
+        private static IntPtr job;          // never closed: Windows closes it when the game ends, killing the server with it
+
+        // Someone needs the server (a procedural world was picked, or a flight misses blocks).
+        public static void Want()
+        {
+            if (State == Phase.Off || (State == Phase.Failed && Time.unscaledTime >= retryAt))
+            {
+                State = Phase.Probing;
+                Message = "looking for the generator...";
+                probe = ServerApi.Get("/health", 2f);
+            }
+        }
+
+        public static void Tick()
+        {
+            if (probe != null)
+            {
+                if (!probe.IsCompleted) return;
+                ServerReply reply = probe.Result;
+                probe = null;
+                OnHealth(reply);
+                return;
+            }
+            float now = Time.unscaledTime;
+            if (now < nextProbe) return;
+            switch (State)
+            {
+                case Phase.Launching:
+                    nextProbe = now + 0.5f;
+                    probe = ServerApi.Get("/health", 2f);
+                    break;
+                case Phase.Loading:
+                    nextProbe = now + 1f;
+                    probe = ServerApi.Get("/health", 2f);
+                    break;
+                case Phase.Ready:
+                    nextProbe = now + 5f;   // notice a server that died
+                    probe = ServerApi.Get("/health", 3f);
+                    break;
+            }
+        }
+
+        private static void OnHealth(ServerReply reply)
+        {
+            if (!reply.Ok)
+            {
+                switch (State)
+                {
+                    case Phase.Probing:
+                        Launch();
+                        return;
+                    case Phase.Launching:
+                        if (launched != null && HasExited(launched))
+                        {
+                            int code = SafeExitCode(launched);
+                            Fail(code == 2
+                                ? "port " + TdConfig.ServerPort.Value + " is taken by another program (Server/Port in the config)"
+                                : "the server exited with code " + code + LastLines());
+                        }
+                        else if (Time.unscaledTime > deadline)
+                        {
+                            Fail("the server did not answer within " + TdConfig.ServerStartTimeout.Value.ToString("0") + " s" + LastLines());
+                        }
+                        return;
+                    case Phase.Loading:
+                    case Phase.Ready:
+                        Log.Warn("[SERVER] the generator stopped answering (" + reply.Describe() + ")");
+                        State = Phase.Off;
+                        Message = "the generator stopped";
+                        ServerPid = 0;
+                        return;
+                }
+                return;
+            }
+
+            object health = reply.Json();
+            int api = (int)MiniJson.Num(health, "api", 0);
+            if (api != Api)
+            {
+                Fail("the server on port " + TdConfig.ServerPort.Value + " speaks API " + api + ", this plugin " + Api +
+                     " (an old server? stop it, or change Server/Port)");
+                return;
+            }
+            int pid = (int)MiniJson.Num(health, "pid", 0);
+            int parent = (int)MiniJson.Num(health, "parentPid", 0);
+            string state = MiniJson.Str(health, "state", "?");
+            if (State == Phase.Probing)
+            {
+                owned = parent == CurrentPid();
+                Log.Info("[SERVER] using the generator already running on port " + TdConfig.ServerPort.Value + " (pid " + pid + ", version " +
+                         MiniJson.Str(health, "version", "?") + ", " + state + (owned ? ", started by this game" : ", started elsewhere") + ")");
+            }
+            else if (State == Phase.Launching)
+            {
+                Log.Info("[SERVER] the generator answers after " + (Time.unscaledTime - launchedAt).ToString("0.0") + " s (pid " + pid + ")");
+                AddToJob(pid);
+            }
+            ServerPid = pid;
+            HookQuit();
+
+            Phase before = State;
+            switch (state)
+            {
+                case "loading":
+                    State = Phase.Loading;
+                    Message = "loading the model...";
+                    break;
+                case "ready":
+                    State = Phase.Ready;
+                    Message = "ready";
+                    if (before != Phase.Ready)
+                    {
+                        Log.Info("[PY] pipeline ready in " + MiniJson.Num(health, "loadSeconds", 0).ToString("0.0") + "s on " +
+                                 MiniJson.Str(health, "device", "?") + " (profile " + MiniJson.Str(health, "profile", "?") + ")");
+                    }
+                    break;
+                default:
+                    Fail("the generator failed: " + MiniJson.Str(health, "error", state));
+                    break;
+            }
+        }
+
+        private static void Launch()
+        {
+            string folder = TdConfig.ServerFolder.Value.Trim();
+            string python = Path.Combine(folder, ".venv", "Scripts", "python.exe");
+            string script = Path.Combine(folder, "run_server.py");
+            if (!File.Exists(python) || !File.Exists(script))
+            {
+                Fail("no generator at '" + folder + "' (needs .venv\\Scripts\\python.exe and run_server.py; set Server/Folder in the config)");
+                return;
+            }
+            string log = Path.Combine(WorldStore.DataRoot, "server.log");
+            int pid = CurrentPid();
+            string args = "-I \"" + script + "\" --port " + TdConfig.ServerPort.Value + " --parent-pid " + pid + " --profile " +
+                          TdConfig.ServerProfile.Value.Trim() + " --block-timeout " + TdConfig.BlockRequestTimeout.Value.ToString("0",
+                              System.Globalization.CultureInfo.InvariantCulture) + " --log \"" + log + "\"";
+            try
+            {
+                ProcessStartInfo info = new ProcessStartInfo(python, args)
+                {
+                    WorkingDirectory = folder,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                };
+                launched = Process.Start(info);
+                if (launched == null) throw new InvalidOperationException("Process.Start returned nothing");
+                AddToJob(launched);
+                owned = true;
+                State = Phase.Launching;
+                Message = "starting the generator...";
+                launchedAt = Time.unscaledTime;
+                deadline = launchedAt + Mathf.Max(10f, TdConfig.ServerStartTimeout.Value);
+                nextProbe = launchedAt + 1f;
+                Log.Info("[SERVER] started the generator: pid " + launched.Id + ", port " + TdConfig.ServerPort.Value + ", profile " +
+                         TdConfig.ServerProfile.Value + "; its log: " + log);
+            }
+            catch (Exception e)
+            {
+                Fail("couldn't start '" + python + "': " + e.Message);
+            }
+        }
+
+        private static void Fail(string why)
+        {
+            State = Phase.Failed;
+            Message = why;
+            retryAt = Time.unscaledTime + RetryAfterFailure;
+            Log.Error("[SERVER] " + why);
+        }
+
+        private static string LastLines()
+        {
+            string tail = Tail(Path.Combine(WorldStore.DataRoot, "server.stderr.txt"));
+            if (tail.Length == 0) tail = Tail(Path.Combine(WorldStore.DataRoot, "server.log"));
+            return tail.Length > 0 ? "; last output: " + tail : "";
+        }
+
+        private static string Tail(string path)
+        {
+            try
+            {
+                if (!File.Exists(path)) return "";
+                using (FileStream f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (StreamReader r = new StreamReader(f))
+                {
+                    List<string> lines = new List<string>();
+                    string line;
+                    while ((line = r.ReadLine()) != null)
+                    {
+                        if (line.Trim().Length == 0) continue;
+                        lines.Add(line.Trim());
+                        if (lines.Count > 3) lines.RemoveAt(0);
+                    }
+                    return string.Join(" | ", lines);
+                }
+            }
+            catch (Exception)
+            {
+                return "";
+            }
+        }
+
+        private static int CurrentPid()
+        {
+            using (Process p = Process.GetCurrentProcess())
+                return p.Id;
+        }
+
+        private static bool HasExited(Process p)
+        {
+            try
+            {
+                return p.HasExited;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        private static int SafeExitCode(Process p)
+        {
+            try
+            {
+                return p.ExitCode;
+            }
+            catch (Exception)
+            {
+                return -1;
+            }
+        }
+
+        // ---- the game is quitting -------------------------------------------------------------------------------------------
+
+        private static void HookQuit()
+        {
+            if (quitHooked) return;
+            quitHooked = true;
+            Application.quitting += OnQuitting;
+        }
+
+        // Plugin reload (F6): the next copy takes over the server; only its quit handler must run.
+        public static void Unhook()
+        {
+            if (!quitHooked) return;
+            quitHooked = false;
+            Application.quitting -= OnQuitting;
+        }
+
+        private static void OnQuitting()
+        {
+            if (!TdConfig.ShutdownServerOnQuit.Value || !owned || !IsUp) return;
+            ServerReply reply = ServerApi.Send("POST", "/shutdown", new byte[0], 1f);
+            Log.Info("[SERVER] game quitting: generator asked to stop (" + (reply.Ok ? "ok" : reply.Describe()) + ")");
+        }
+
+        // ---- job object: Windows kills the server when the game's process ends, even in a crash -----------------------------
+
+        private const int JobObjectExtendedLimitInformation = 9;
+        private const int JobObjectLimitKillOnJobClose = 0x2000;
+        private const int ProcessSetQuota = 0x0100, ProcessTerminate = 0x0001;
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr CreateJobObject(IntPtr attributes, string name);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetInformationJobObject(IntPtr job, int infoClass, IntPtr info, uint length);
+
+        [DllImport("kernel32.dll")]
+        private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr OpenProcess(int access, bool inherit, int pid);
+
+        [DllImport("kernel32.dll")]
+        private static extern bool CloseHandle(IntPtr handle);
+
+        private static bool EnsureJob()
+        {
+            if (job != IntPtr.Zero) return true;
+            if (IntPtr.Size != 8 || Application.platform != RuntimePlatform.WindowsPlayer) return false;
+            IntPtr created = CreateJobObject(IntPtr.Zero, null);
+            if (created == IntPtr.Zero) return false;
+            // JOBOBJECT_EXTENDED_LIMIT_INFORMATION is 144 bytes on x64; LimitFlags sits at offset 16.
+            IntPtr info = Marshal.AllocHGlobal(144);
+            try
+            {
+                for (int i = 0; i < 144; i += 4) Marshal.WriteInt32(info, i, 0);
+                Marshal.WriteInt32(info, 16, JobObjectLimitKillOnJobClose);
+                if (!SetInformationJobObject(created, JobObjectExtendedLimitInformation, info, 144))
+                {
+                    Log.Warn("[SERVER] job object not set up (error " + Marshal.GetLastWin32Error() + "): the server relies on --parent-pid");
+                    CloseHandle(created);
+                    return false;
+                }
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(info);
+            }
+            job = created;
+            return true;
+        }
+
+        private static void AddToJob(Process p)
+        {
+            try
+            {
+                if (EnsureJob() && !AssignProcessToJobObject(job, p.Handle))
+                    Log.Warn("[SERVER] couldn't put the generator in the game's job object: it relies on --parent-pid");
+            }
+            catch (Exception e)
+            {
+                Log.Warn("[SERVER] job object: " + e.Message);
+            }
+        }
+
+        // The venv's python.exe is a small launcher that starts the real interpreter as its child: add that one too.
+        private static void AddToJob(int pid)
+        {
+            if (pid <= 0 || launched == null || pid == SafeId(launched) || job == IntPtr.Zero) return;
+            IntPtr h = OpenProcess(ProcessSetQuota | ProcessTerminate, false, pid);
+            if (h == IntPtr.Zero) return;
+            try
+            {
+                AssignProcessToJobObject(job, h);   // fails harmlessly if it already inherited the job
+            }
+            finally
+            {
+                CloseHandle(h);
+            }
+        }
+
+        private static int SafeId(Process p)
+        {
+            try
+            {
+                return p.Id;
+            }
+            catch (Exception)
+            {
+                return -1;
+            }
+        }
+    }
+}

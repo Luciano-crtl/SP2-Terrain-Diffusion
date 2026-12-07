@@ -16,10 +16,25 @@ namespace SP2TerrainDiffusion.Maps
 
         public WorldDefinition World { get; }
 
+        // Where the generated world starts (null: not found yet; the flight then uses the test island).
+        public SpawnInfo Spawn { get; }
+
+        public string NoSpawnReason { get; }
+
         public TdMap(WorldDefinition world)
         {
             World = world;
+            string why;
+            Spawn = SpawnInfo.Read(world, out why);
+            NoSpawnReason = why ?? "";
         }
+
+        // Ground point and heading of the start, in absolute coordinates.
+        public Vector3 StartPoint => Spawn != null
+            ? new Vector3(Spawn.X, Spawn.Water ? 0f : Spawn.Height, Spawn.Z)
+            : new Vector3(0f, new TestTerrain().Height(0f, 0f), 0f);
+
+        public float StartHeading => Spawn != null ? Spawn.Heading : 0f;
 
         public override string MapId => MapIdFor(World.Id);
 

@@ -4,7 +4,7 @@ namespace SP2TerrainDiffusion.Ground
 {
     // P3's stand-in for the generator: a square island of flat ground around the spawn, sloping into the sea at its edges, with one
     // north-south ridge east of the spawn to test slope wind. Pure function of absolute (x, z): safe to call from any thread.
-    internal sealed class TestTerrain
+    internal sealed class TestTerrain : IHeightField
     {
         public readonly float Ground;
         public readonly float HalfExtent;      // the island covers [-HalfExtent, HalfExtent] on both axes
@@ -26,6 +26,9 @@ namespace SP2TerrainDiffusion.Ground
 
         // Highest point, for the terrain's vertical size.
         public float MaxHeight => Ground + Mathf.Max(0f, RidgeHeight);
+
+        public string Describe => "test island (ground " + Ground.ToString("0") + " m, ridge " + RidgeHeight.ToString("0") + " m at " +
+                                  (RidgeX / 1000f).ToString("0.#") + " km E)";
 
         public float Height(float x, float z)
         {

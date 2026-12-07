@@ -7,12 +7,25 @@ Work in progress. Done so far:
 - WORLDS card in the main menu's fly dialog: create, edit, select and delete worlds (name, seed, mode, island-mod add-ons,
   world shape, tectonics & climate, civilization).
 - FLY loads the last used world (multiplayer always loads Vanilla).
-- "Procedural only" worlds load their own map with start locations, on a fixed test island (flat ground and one
-  ridge) drawn with SP2's own terrain material; the game's slope wind and a probe thermal work over it.
+- "Procedural only" worlds load their own map with start locations, drawn with SP2's own terrain material; the game's
+  slope wind works over it.
+- A local generator server (`server/`, Terrain Diffusion on ONNX Runtime DirectML) makes the world in 15.4 km blocks
+  cached on disk. Selecting a procedural world in the menu pre-generates the area around the start (progress bar);
+  "Enter now" works at any time. The flight starts on flat land picked by the server, on the raw generated terrain
+  (a fixed 10 km area for now). Without a start point yet it uses a test island.
 - Island mods (East Island, Classic Islands) are switched on or off per world, in memory only.
 - The vanilla islands' positions are recorded for the "Vanilla + procedural" lake.
 
-Not yet: terrain generation, streaming, water, weather, airports.
+Not yet: streaming while flying, tectonics, water, weather, airports.
+
+## Generator server
+Set up once with `server\setup.ps1` (venv, pinned Terrain Diffusion, ONNX export). The plugin starts
+`server\.venv\Scripts\python.exe -I server\run_server.py` by itself (config `[Server] Folder`, port 47860) and reuses a server
+that already answers there, so a plugin reload (F6) keeps the loaded model. It stops with the game. To run it by hand:
+```
+server\.venv\Scripts\python.exe -I server\run_server.py --port 47860
+```
+Its log: `BepInEx\TerrainDiffusion\server.log` when started by the game. Blocks: `BepInEx\TerrainDiffusion\worlds\<id>\blocks`.
 
 ## Build
 ```

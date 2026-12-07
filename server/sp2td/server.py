@@ -1,0 +1,556 @@
+"""The tile server the game talks to (localhost HTTP, JSON + raw blocks).
+
+One process, one GPU worker thread: the ONNX networks are loaded once at start (VRAM profile picked from the GPU) and
+reused for every world. Only the worker touches the pipeline; HTTP threads queue work and wait for it. Blocks already
+on disk are served by the HTTP threads directly, also while the networks are still loading.
+
+    GET  /health                                 state, profile, open world, queue
+    POST /world/open    {id, seed, folder}       open a world (its blocks folder is checked against the seed)
+    POST /world/close
+    POST /pregen        {world, radius}          generate the blocks within `radius` of the spawn block, nearest first
+    GET  /pregen?world=ID                        progress
+    GET  /block?world=ID&bi=&bj=[&wait=0]        one block, raw float32 (see blocks.py); generated first if needed
+    GET  /spawn?world=ID                         the start point picked on land (404 until known)
+    POST /shutdown
+
+Started by the game (SP2TerrainDiffusion ServerProcess) with --parent-pid: the server exits when the game does.
+"""
+from __future__ import annotations
+
+import argparse
+import heapq
+import itertools
+import json
+import logging
+import os
+import sys
+import threading
+import time
+import traceback
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+import numpy as np
+
+from . import backend_onnx, backend_torch, blocks, models, profiles
+
+VERSION = "0.4.0"
+API = 1
+log = logging.getLogger("sp2td")
+
+PRIO_WORLD, PRIO_INTERACTIVE, PRIO_PREGEN = 0, 1, 2
+DEVICE_LOST_MARKERS = ("887a0005", "887a0006", "887a0007", "device removed", "device_removed", "dxgi_error",
+                       "device was removed", "device hung", "e_outofmemory")
+
+
+class WorldClosed(RuntimeError):
+    """The world a job belongs to was closed or replaced: expected, not an error."""
+
+
+class Job:
+    def __init__(self, kind: str, world_id: str, bi: int = 0, bj: int = 0):
+        self.kind = kind
+        self.world_id = world_id
+        self.bi, self.bj = bi, bj
+        self.done = threading.Event()
+        self.taken = False
+        self.error: str | None = None
+        self.source = ""  # "disk" or "generated"
+        self.seconds = 0.0
+
+
+class World:
+    def __init__(self, world_id: str, seed: int, folder: str, key: dict):
+        self.id = world_id
+        self.seed = int(seed)
+        self.store = blocks.BlockStore(folder, key)
+        self.removed = self.store.open()
+        self.pipeline = None
+        self.state = "opening"
+        self.error: str | None = None
+        self.pregen: dict | None = None
+        self.no_land: set = set()  # blocks searched for a spawn without land
+        self.spawn = self.store.spawn()
+
+
+class Server:
+    def __init__(self, args):
+        self.args = args
+        self.cond = threading.Condition()
+        self.queue: list = []
+        self.seq = itertools.count()
+        self.pending: dict = {}  # (world, bi, bj) -> Job
+        self.state = "loading"
+        self.error: str | None = None
+        self.world: World | None = None
+        self.nets: dict | None = None
+        self.load_seconds: float | None = None
+        self.started = time.time()
+        self.stats = {"generated": 0, "generateSeconds": 0.0, "servedFromDisk": 0}
+
+        self.profile = profiles.pick() if args.profile == "auto" else profiles.PROFILES[args.profile]
+        self.settings = dict(self.profile.settings)
+        folder = models.onnx_model_dir(download=False)
+        if folder is None:
+            raise SystemExit("ONNX export not downloaded; run server/setup.ps1 -Onnx download")
+        from terrain_diffusion.inference.world_pipeline import WorldPipeline
+
+        self.config = dict(WorldPipeline.load_config(str(folder / "world_pipeline_config.json")))
+        for k in ("decoder_tile_size", "decoder_tile_stride"):
+            if k in self.settings:
+                self.config[k] = self.settings.pop(k)
+        self.decoder_tile = int(self.config.get("decoder_tile_size", 512))
+        self.decoder_stride = int(self.config.get("decoder_tile_stride", 384))
+        self.spacing = float(self.config.get("native_resolution", 30.0))
+
+    # --- worker ----------------------------------------------------------------------------------------------------
+
+    def run_worker(self):
+        import torch
+
+        torch.set_grad_enabled(False)  # thread-local: this is the thread that runs the pipeline
+        try:
+            self._load_networks()
+            self.state = "ready"
+        except Exception as e:
+            self.state = "error"
+            self.error = f"loading the networks failed: {e}"
+            log.error("[PY] %s\n%s", self.error, traceback.format_exc())
+        while True:
+            job = self._next_job()
+            t = time.perf_counter()
+            try:
+                self._run(job)
+            except WorldClosed as e:
+                job.error = str(e)
+                log.info("[GEN] %s %s (%d,%d) dropped: %s", job.kind, job.world_id, job.bi, job.bj, e)
+            except Exception as e:
+                job.error = str(e) or type(e).__name__
+                log.error("[GEN] %s %s (%d,%d) failed: %s\n%s", job.kind, job.world_id, job.bi, job.bj, job.error,
+                          traceback.format_exc())
+            finally:
+                job.seconds = time.perf_counter() - t
+                self._finish(job)
+
+    def _next_job(self) -> Job:
+        with self.cond:
+            while True:
+                while not self.queue:
+                    self.cond.wait()
+                _, _, _, job = heapq.heappop(self.queue)
+                if job.taken or job.done.is_set():
+                    continue
+                job.taken = True
+                return job
+
+    def _push(self, job: Job, prio: int, order: float = 0.0) -> None:
+        with self.cond:
+            heapq.heappush(self.queue, (prio, order, next(self.seq), job))
+            self.cond.notify()
+
+    def _load_networks(self):
+        t0 = time.perf_counter()
+        s = self.settings
+        OrtNet = backend_onnx._ort_net_class()
+        batch = int(s.get("latents_batch_size", 4))
+        fixed = {
+            "coarse_model": {"batch": 1},
+            "base_model": {"batch": batch},
+            "decoder_model": {"batch": 1, "height": self.decoder_tile, "width": self.decoder_tile},
+        }
+        nets = {}
+        for name in backend_onnx.NETS:
+            path = backend_onnx.prepared_model(name, s.get("variant", "folded"))
+            dims = fixed[name] if s.get("fixed_shapes") else None
+            sess = backend_onnx.make_session(path, s.get("provider", "dml"), dims)
+            nets[name] = OrtNet(name, sess, dims["batch"] if dims else None)
+        self.nets = nets
+        self.load_seconds = time.perf_counter() - t0
+        log.info("[PY] pipeline ready in %.1fs on %s (profile %s: %s)", self.load_seconds, s.get("provider", "dml"),
+                 self.profile.name, self.profile.about)
+
+    def _make_pipeline(self, seed: int):
+        from terrain_diffusion.inference.world_pipeline import WorldPipeline
+
+        t = time.perf_counter()
+        pipe = WorldPipeline(**self.config, seed=seed, latents_batch_size=int(self.settings.get("latents_batch_size", 4)),
+                             log_mode="info", caching_strategy="direct",
+                             cache_limit=int(self.args.memory_cache_mb) * 1024 * 1024)
+        for name, net in self.nets.items():
+            setattr(pipe, name, net)
+        backend_torch.bind(pipe)
+        log.info("[PY] world pipeline for seed %d bound in %.1fs", seed, time.perf_counter() - t)
+        return pipe
+
+    def _run(self, job: Job):
+        w = self.world
+        if w is None or w.id != job.world_id:
+            raise WorldClosed("the world was closed")
+        if job.kind == "open":
+            if self.nets is None:
+                raise RuntimeError(self.error or "the networks are not loaded")
+            w.pipeline = self._make_pipeline(w.seed)
+            w.state = "ready"
+            return
+        if job.kind != "block":
+            raise RuntimeError(f"unknown job {job.kind}")
+        if w.store.has(job.bi, job.bj):
+            job.source = "disk"
+            return
+        if w.pipeline is None:
+            if self.nets is None:
+                raise RuntimeError(self.error or "the networks are not loaded")
+            w.pipeline = self._make_pipeline(w.seed)
+            w.state = "ready"
+        t = time.perf_counter()
+        elev = self._generate(w, job.bi, job.bj)
+        with self.cond:
+            if self.world is not w:
+                raise WorldClosed("the world was closed while generating")
+            w.store.write(job.bi, job.bj, elev)
+        dt = time.perf_counter() - t
+        self.stats["generated"] += 1
+        self.stats["generateSeconds"] += dt
+        d = blocks.describe(elev)
+        log.info("[GEN] block (%d,%d) of %s in %.2fs: %.0f..%.0f m, %.0f%% land", job.bi, job.bj, w.id, dt, d["min"],
+                 d["max"], d["land"] * 100)
+        job.source = "generated"
+
+    def _generate(self, w: World, bi: int, bj: int) -> np.ndarray:
+        try:
+            return self._get(w, bi, bj)
+        except Exception as e:
+            text = str(e).lower()
+            if not any(m in text for m in DEVICE_LOST_MARKERS):
+                raise
+            log.warning("[GPU] the GPU device was lost (%s): loading the networks again", e)
+            self._load_networks()
+            w.pipeline = self._make_pipeline(w.seed)
+            return self._get(w, bi, bj)
+
+    def _get(self, w: World, bi: int, bj: int) -> np.ndarray:
+        import torch
+
+        i0, j0 = blocks.origin(bi, bj)
+        n = blocks.SAMPLES
+        with torch.no_grad():
+            out = w.pipeline.get(i0, j0, i0 + n, j0 + n, with_climate=False)
+        elev = out["elev"].detach().float().cpu().numpy()
+        if elev.shape != (n, n):
+            raise RuntimeError(f"pipeline returned {elev.shape}, expected {(n, n)}")
+        return elev
+
+    def _finish(self, job: Job):
+        w = self.world
+        if job.kind == "block":
+            with self.cond:
+                if self.pending.get((job.world_id, job.bi, job.bj)) is job:
+                    del self.pending[(job.world_id, job.bi, job.bj)]
+        if job.kind == "block" and w is not None and w.id == job.world_id:
+            p = w.pregen
+            if p is not None and (job.bi, job.bj) in p["waiting"]:
+                p["waiting"].discard((job.bi, job.bj))
+                if job.error:
+                    p["failed"] += 1
+                else:
+                    p["done"] += 1
+                if not p["waiting"]:
+                    p["state"] = "done"
+                    p["seconds"] = time.time() - p["started"]
+                    log.info("[PREGEN] %s: %d blocks ready, %d failed, in %.1fs", w.id, p["done"], p["failed"],
+                             p["seconds"])
+            if w.spawn is None:
+                try:
+                    self._try_spawn(w)
+                except Exception as e:
+                    log.warning("[SPAWN] search failed: %s", e)
+        job.done.set()
+
+    def _try_spawn(self, w: World):
+        """Nearest block first: the first one with good land (1 km of land around a flat point) gives the spawn. Once
+        the pre-generation is done without one, the best small patch of land anywhere in it is taken, else water."""
+        radius = w.pregen["radius"] if w.pregen else 0
+        for bi, bj in blocks.ring_order(radius):
+            if (bi, bj) in w.no_land:
+                continue
+            elev = w.store.read(bi, bj)
+            if elev is None:
+                return  # a nearer block is not there yet
+            s = blocks.find_spawn(elev, bi, bj, self.spacing)
+            if s is None:
+                w.no_land.add((bi, bj))
+                continue
+            return self._set_spawn(w, s, "land")
+        if not (w.pregen and w.pregen["state"] == "done"):
+            return
+        best = None
+        for bi, bj in blocks.ring_order(radius):
+            elev = w.store.read(bi, bj)
+            s = None if elev is None else blocks.find_spawn(elev, bi, bj, self.spacing, land_window_px=5, min_height=3.0)
+            if s is not None and (best is None or s["score"] < best["score"]):
+                best = s
+        if best is not None:
+            return self._set_spawn(w, best, "small island")
+        s = {"x": 0.0, "z": 0.0, "height": 0.0, "slope": 0.0, "heading": 0.0, "block": [0, 0], "distanceKm": 0.0,
+             "water": True}
+        self._set_spawn(w, s, f"no land within {radius} blocks: over water")
+
+    def _set_spawn(self, w: World, s: dict, what: str):
+        s.setdefault("water", False)
+        s.update(seed=w.seed, key=w.store.key, kind=what)
+        with self.cond:
+            if self.world is not w:
+                return
+            w.spawn = s
+            w.store.write_spawn(s)
+        log.info("[SPAWN] %s: %s at (%.1f, %.1f) km, %.0f m, slope %.1f%%, heading %.0f", w.id, what, s["x"] / 1000,
+                 s["z"] / 1000, s["height"], s["slope"] * 100, s["heading"])
+
+    # --- requests --------------------------------------------------------------------------------------------------
+
+    def open_world(self, world_id: str, seed: int, folder: str) -> World:
+        key = blocks.key_for(seed, self.decoder_tile, self.decoder_stride)
+        with self.cond:
+            w = self.world
+            if w is not None and w.id == world_id and w.seed == int(seed) and Path(folder) == w.store.world_folder:
+                return w
+            if w is not None:
+                self._drop_jobs(w.id)
+            # Inside the lock: a block of the previous world can't be written after this one cleaned the folder.
+            self.world = w = World(world_id, seed, folder, key)
+        log.info("[WORLD] %s opened (seed %d, folder %s)%s", world_id, w.seed, folder,
+                 f"; {w.removed} stale file(s) removed" if w.removed else "")
+        self._push(Job("open", world_id), PRIO_WORLD)
+        return w
+
+    def close_world(self):
+        with self.cond:
+            w, self.world = self.world, None
+            if w is not None:
+                self._drop_jobs(w.id)
+        if w:
+            log.info("[WORLD] %s closed", w.id)
+
+    def _drop_jobs(self, world_id: str) -> None:
+        """Under self.cond: forget the queued work of a world that is closing; anyone waiting on it gets an error."""
+        keep = []
+        for e in self.queue:
+            job = e[3]
+            if job.world_id == world_id and not job.taken:
+                if not job.done.is_set():
+                    job.error = "the world was closed"
+                    job.done.set()
+            else:
+                keep.append(e)
+        self.queue = keep
+        heapq.heapify(self.queue)
+        for k in [k for k in self.pending if k[0] == world_id]:
+            if not self.pending[k].taken:
+                del self.pending[k]
+
+    def block_job(self, w: World, bi: int, bj: int, prio: int) -> Job:
+        with self.cond:
+            job = self.pending.get((w.id, bi, bj))
+            if job is None:
+                job = Job("block", w.id, bi, bj)
+                self.pending[(w.id, bi, bj)] = job
+        self._push(job, prio, float(bi * bi + bj * bj))  # a second entry raises the priority of a queued job
+        return job
+
+    def start_pregen(self, w: World, radius: int) -> dict:
+        radius = max(0, min(int(radius), 16))
+        order = blocks.ring_order(radius)
+        waiting = set()
+        done = 0
+        for bi, bj in order:
+            if w.store.has(bi, bj):
+                done += 1
+            else:
+                waiting.add((bi, bj))
+        w.pregen = {"radius": radius, "total": len(order), "done": done, "failed": 0, "waiting": waiting,
+                    "state": "running" if waiting else "done", "started": time.time(), "seconds": 0.0}
+        for bi, bj in order:
+            if (bi, bj) in waiting:
+                self.block_job(w, bi, bj, PRIO_PREGEN)
+        log.info("[PREGEN] %s: %d blocks within radius %d, %d already on disk", w.id, len(order), radius, done)
+        if not waiting and w.spawn is None:
+            self._try_spawn(w)
+        return self.pregen_status(w)
+
+    def pregen_status(self, w: World) -> dict:
+        p = w.pregen
+        if p is None:
+            return {"state": "idle", "total": 0, "done": 0, "failed": 0, "spawn": w.spawn is not None}
+        return {"state": p["state"], "radius": p["radius"], "total": p["total"], "done": p["done"],
+                "failed": p["failed"], "seconds": round(p["seconds"] or (time.time() - p["started"]), 1),
+                "spawn": w.spawn is not None, "worldState": w.state}
+
+    def health(self) -> dict:
+        w = self.world
+        with self.cond:
+            queued = sum(1 for e in self.queue if not e[3].taken and not e[3].done.is_set())
+        return {
+            "ok": True, "version": VERSION, "api": API, "pid": os.getpid(), "parentPid": self.args.parent_pid,
+            "state": self.state, "error": self.error,
+            "profile": self.profile.name, "device": self.settings.get("provider", "dml"),
+            "loadSeconds": self.load_seconds, "uptime": round(time.time() - self.started, 1), "queue": queued,
+            "block": blocks.BLOCK, "spacing": self.spacing,
+            "world": None if w is None else {"id": w.id, "seed": w.seed, "state": w.state, "spawn": w.spawn is not None},
+            "stats": self.stats,
+        }
+
+
+class LocalServer(ThreadingHTTPServer):
+    # Windows: SO_REUSEADDR would let a second server bind the same port; refuse instead.
+    allow_reuse_address = False
+    daemon_threads = True
+
+
+def make_handler(server: Server):
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, fmt, *args):  # the game polls; keep the log for what matters
+            pass
+
+        def _json(self, code: int, obj) -> None:
+            data = json.dumps(obj).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _body(self) -> dict:
+            n = int(self.headers.get("Content-Length") or 0)
+            return json.loads(self.rfile.read(n) or b"{}") if n else {}
+
+        def _world(self, world_id: str | None):
+            w = server.world
+            if w is None or (world_id and w.id != world_id):
+                self._json(409, {"error": f"world {world_id!r} is not open", "open": w.id if w else None})
+                return None
+            return w
+
+        def do_GET(self):
+            try:
+                url = urlparse(self.path)
+                q = {k: v[0] for k, v in parse_qs(url.query).items()}
+                if url.path == "/health":
+                    return self._json(200, server.health())
+                if url.path == "/pregen":
+                    w = self._world(q.get("world"))
+                    return w and self._json(200, server.pregen_status(w))
+                if url.path == "/spawn":
+                    w = self._world(q.get("world"))
+                    if w is None:
+                        return
+                    return self._json(200, w.spawn) if w.spawn else self._json(404, {"error": "no spawn yet"})
+                if url.path == "/block":
+                    return self._block(q)
+                self._json(404, {"error": f"unknown path {url.path}"})
+            except Exception as e:
+                log.error("[HTTP] GET %s failed: %s\n%s", self.path, e, traceback.format_exc())
+                self._json(500, {"error": str(e)})
+
+        def _block(self, q: dict):
+            w = self._world(q.get("world"))
+            if w is None:
+                return
+            bi, bj = int(q["bi"]), int(q["bj"])
+            data = w.store.read_bytes(bi, bj)
+            source = "disk"
+            if data is None:
+                if q.get("wait", "1") == "0":
+                    return self._json(404, {"error": "not generated"})
+                job = server.block_job(w, bi, bj, PRIO_INTERACTIVE)
+                if not job.done.wait(server.args.block_timeout):
+                    return self._json(504, {"error": "timed out"})
+                if job.error:
+                    return self._json(500, {"error": job.error})
+                data = w.store.read_bytes(bi, bj)
+                source = job.source or "generated"
+                if data is None:
+                    return self._json(500, {"error": "block missing after generation"})
+            else:
+                server.stats["servedFromDisk"] += 1
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("X-Block-Samples", str(blocks.SAMPLES))
+            self.send_header("X-Source", source)
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_POST(self):
+            try:
+                url = urlparse(self.path)
+                body = self._body()
+                if url.path == "/world/open":
+                    w = server.open_world(str(body["id"]), int(body["seed"]), str(body["folder"]))
+                    return self._json(200, {"id": w.id, "state": w.state, "spawn": w.spawn is not None,
+                                            "removed": w.removed})
+                if url.path == "/world/close":
+                    server.close_world()
+                    return self._json(200, {"ok": True})
+                if url.path == "/pregen":
+                    w = self._world(body.get("world"))
+                    return w and self._json(200, server.start_pregen(w, int(body.get("radius", 2))))
+                if url.path == "/shutdown":
+                    self._json(200, {"ok": True})
+                    log.info("[PY] shutdown requested")
+                    threading.Thread(target=lambda: (time.sleep(0.2), os._exit(0)), daemon=True).start()
+                    return
+                self._json(404, {"error": f"unknown path {url.path}"})
+            except KeyError as e:
+                self._json(400, {"error": f"missing field {e}"})
+            except Exception as e:
+                log.error("[HTTP] POST %s failed: %s\n%s", self.path, e, traceback.format_exc())
+                self._json(500, {"error": str(e)})
+
+    return Handler
+
+
+def watch_parent(pid: int):
+    import psutil
+
+    while True:
+        time.sleep(2.0)
+        if not psutil.pid_exists(pid):
+            log.info("[PY] the game (pid %d) is gone: exiting", pid)
+            os._exit(0)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="SP2 Terrain Diffusion tile server")
+    ap.add_argument("--port", type=int, default=47860)
+    ap.add_argument("--parent-pid", type=int, default=0, help="exit when this process exits (the game)")
+    ap.add_argument("--profile", default="auto", choices=["auto", *profiles.PROFILES])
+    ap.add_argument("--memory-cache-mb", type=int, default=1024, help="the pipeline's in-memory tile cache")
+    ap.add_argument("--block-timeout", type=float, default=180.0, help="seconds a /block request waits")
+    ap.add_argument("--log", default="", help="log file (without it the log is printed)")
+    args = ap.parse_args(argv)
+
+    handlers = []
+    if args.log:
+        Path(args.log).parent.mkdir(parents=True, exist_ok=True)
+        handlers.append(logging.FileHandler(args.log, mode="w", encoding="utf-8"))
+    else:
+        handlers.append(logging.StreamHandler(sys.stdout))
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S", handlers=handlers)
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
+
+    try:
+        httpd = LocalServer(("127.0.0.1", args.port), None)
+    except OSError as e:
+        log.error("[PY] port %d is taken (%s): another server is probably running", args.port, e)
+        sys.exit(2)
+    server = Server(args)
+    httpd.RequestHandlerClass = make_handler(server)
+    log.info("[PY] SP2 Terrain Diffusion server %s on 127.0.0.1:%d, pid %d, profile %s, parent %s", VERSION, args.port,
+             os.getpid(), server.profile.name, args.parent_pid or "none")
+    if args.parent_pid:
+        threading.Thread(target=watch_parent, args=(args.parent_pid,), daemon=True, name="parent").start()
+    threading.Thread(target=server.run_worker, daemon=True, name="gpu").start()
+    httpd.serve_forever()

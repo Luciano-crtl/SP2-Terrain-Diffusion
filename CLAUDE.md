@@ -34,17 +34,25 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   "World: ..."), `WorldsUi` (layouts e abertura), `WorldsDialogScript` (lista), `WorldEditorDialogScript` (criação/edição),
   `PanelBuilder` (copiado do SP2-Server-Mod).
 - `Worlds/` `WorldDefinition` (+ `WorldLimits`), `WorldStore` (`BepInEx\TerrainDiffusion\worlds\<id>\world.json`,
-  `state.json` = mundo atual), `Pregen` (estado da pré-geração; real na P4), `MiniJson`/`Json` (do Ravenfield).
+  `state.json` = mundo atual), `Pregen` (pré-geração: server -> `/world/open` -> `/pregen` -> polling; mantém o mundo aberto no servidor), `MiniJson`/`Json` (do Ravenfield).
 - `Flow/` `SceneFlowPatches` (prefix `SceneManager.OnSceneLoading`, botões solo/multiplayer), `WorldSession`.
 - `Addons/` `AddonRegistry` (East Island `com.user.sp2.eastisland`, Classic Islands `rygar.sp2.island.*`), `AddonSwitch`
   (liga/desliga por voo, só em memória), `VanillaFootprint` (`<data>anilla_footprint.json`).
-- `TdConfig.cs` config do lado do voo (Test terrain, Spawn, Look, Wind, Footprint).
-- `Maps/` `TdMap` (MapId `TD_<id>`, raiz vazia + `LevelSandboxScript`), `StartLocations` (`td-spawn`, `td-air`).
-- `Ground/` `TdFlight` (ciclo do voo, constrói/libera, adota o voo após F6), `TestTerrain` (ilha de teste da P3),
+- `TdConfig.cs` config do lado do voo (Test terrain, Spawn, Look, Wind, Footprint, Server, Generated ground).
+- `Backend/` `ServerApi` (HttpWebRequest no thread pool, Proxy=null, KeepAlive=false), `ServerProcess` (adota quem responde
+  `/health` na porta; senão inicia `.venv\Scripts\python.exe -I run_server.py --parent-pid`; job object kill-on-close;
+  `/shutdown` em `Application.quitting` só se o pai for este jogo; F6 só desengancha).
+- `Maps/` `TdMap` (MapId `TD_<id>`, raiz vazia + `LevelSandboxScript`), `StartLocations` (`td-spawn`, `td-air`; rotação = heading do spawn).
+  `TdMap.Spawn` lê `worlds\<id>\spawn.json` (seed e `blocks\key.json` precisam bater).
+- `Ground/` `TdFlight` (ciclo do voo, constrói/libera, adota o voo após F6), `TestTerrain` (ilha de teste, sem spawn),
+  `BlockTerrain` (`IHeightField`; blocos 513² float32, bilinear, disco ou `/block`) + `SpawnInfo`,
   `TerrainLook` (MicroSplat do `SPNIsland`), `GameTerrainRegistry` (`ProximityLoader.Terrains`), `SpawnGuard`.
 - `Wind/` `WindHeightmapFeeder` (janela móvel do slope wind, troca por reflection, libera 3 frames depois),
   `ThermalSpawner`, `WindProbe`.
-- `server/` (Python) é da P2 em diante.
+- `server/` (Python): `run_server.py` (entrada; com `--log` manda stdout/stderr para `server.stderr.txt`),
+  `sp2td/server.py` (ThreadingHTTPServer + 1 worker de GPU com fila de prioridade; `/health`, `/world/open|close`, `/pregen`,
+  `/spawn`, `/block`, `/shutdown`), `sp2td/blocks.py` (formato, cache em disco, busca do spawn). Bloco (bi,bj): pixel inicial
+  (bi*512-256, bj*512-256), X = j*30, Z = -i*30, linha 0 = norte, bordas compartilhadas.
 
 ## Estado das fases
 - P0 scaffold e P1 menu de Mundos: **testados no jogo em 07/12/2026** (Player-prev.log): COMPAT 27/27, 8 patches,
@@ -67,7 +75,14 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
 - Aberto: o usuário viu o FPS cair já no menu depois de carregar a DLL. O `Update` do mod é trivial; o F6 recarrega
   também Armor Fragments, SP2 Optimization e UI Editor. Linha `[PERF] own Update` (a cada `Debug/PerfLogSeconds`)
   adicionada para medir; teste A/B com `General/Enabled=false`.
-- P4 em diante: pendentes (ver plano).
+- P4 servidor MVP: **só compilado e testado pela linha de comando** (07/12/2026), não no jogo. Servidor: rede carregada
+  em 3–8 s, bloco frio 4,1 s, vizinhos 0,3–1,9 s, disco 16 ms; troca de mundo descarta a fila do anterior e não grava
+  bloco velho na pasta nova; spawn exige 1 km de terra (fallback leniente ao fim da pré-geração, senão água). A fórmula
+  de amostragem do C# foi conferida em Python contra o spawn (exata). Bordas entre blocos vizinhos diferem até 27 cm.
+  Logs esperados: `[SERVER] started the generator`, `[PY] pipeline ready in Xs on dml`, `[PREGEN] ... ready`,
+  `[FLOW] '<mundo>' starts at ...`, `[GROUND] generated ground around the start ...`, `[NET] block (bi,bj) ...`.
+  "Vanilla + procedural" ainda não pré-gera (P5).
+- P5 em diante: pendentes (ver plano).
 
 ## Fatos do jogo usados (verificados no decompile)
 - Menu: `MainMenuUIScript.Start` carrega `Xml/MainMenu/MainMenuUI`; campo privado `_context` (WidgetContext);

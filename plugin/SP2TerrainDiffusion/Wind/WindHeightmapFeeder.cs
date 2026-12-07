@@ -60,7 +60,7 @@ namespace SP2TerrainDiffusion.Wind
 
         public static bool Ready => DataField != null && MipsField != null && OriginField != null && SizeField != null && CalculatedField != null;
 
-        public static void Tick(TestTerrain shape)
+        public static void Tick(IHeightField shape)
         {
             if (!TdConfig.FeedWindHeightmap.Value || failed || shape == null) return;
             if (!Ready)
@@ -88,7 +88,7 @@ namespace SP2TerrainDiffusion.Wind
             if (probeAt > 0f && Time.unscaledTime >= probeAt)
             {
                 probeAt = -1f;
-                WindProbe.SlopeWind(shape);
+                if (shape is TestTerrain test) WindProbe.SlopeWind(test);
             }
 
             if (Time.unscaledTime < nextCheck) return;
@@ -111,7 +111,7 @@ namespace SP2TerrainDiffusion.Wind
             return true;
         }
 
-        private static void StartBuild(TestTerrain shape, Vector2 around)
+        private static void StartBuild(IHeightField shape, Vector2 around)
         {
             int res = TdConfig.WindWindowResolution.Value;
             float spacing = TdConfig.WindWindowSpacing.Value;
@@ -127,7 +127,7 @@ namespace SP2TerrainDiffusion.Wind
         }
 
         // Off the main thread. Row 0 is the north edge: the game samples with v = 1 - (z - originZ) / sizeZ.
-        private static Window Build(TestTerrain shape, Vector2 c, int res, float spacing, int maxMips, float sea)
+        private static Window Build(IHeightField shape, Vector2 c, int res, float spacing, int maxMips, float sea)
         {
             Stopwatch clock = Stopwatch.StartNew();
             float span = (res - 1) * spacing;

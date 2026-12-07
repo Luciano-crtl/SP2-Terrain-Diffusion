@@ -3,6 +3,7 @@ using BepInEx;
 using BepInEx.Configuration;
 using BepInEx.Logging;
 using SP2TerrainDiffusion.Addons;
+using SP2TerrainDiffusion.Backend;
 using SP2TerrainDiffusion.Compat;
 using SP2TerrainDiffusion.Flow;
 using SP2TerrainDiffusion.Ground;
@@ -14,14 +15,14 @@ namespace SP2TerrainDiffusion
 {
     // SP2 Terrain Diffusion: infinite procedural terrain for SimplePlanes 2, generated live by the Terrain Diffusion model.
     // P0/P1: the plugin loads, checks the game members it uses, adds a WORLDS card to the main menu's fly dialog, and lets the
-    // player create, edit, pick and delete worlds. P3: "Procedural only" worlds get their own map and fly on a test island
-    // (Ground/TdFlight); generation comes later. See CLAUDE.md for the phase plan.
+    // player create, edit, pick and delete worlds. P3: "Procedural only" worlds get their own map (Ground/TdFlight). P4: a local Python
+    // server (Backend/) generates the world's blocks; the menu pre-generates them and the flight starts on them. See CLAUDE.md.
     [BepInPlugin(PluginGuid, PluginName, Version)]
     public class Plugin : BaseUnityPlugin
     {
         public const string PluginGuid = "com.luciano.sp2terraindiffusion";
         public const string PluginName = "SP2 Terrain Diffusion";
-        public const string Version = "0.1.0";
+        public const string Version = "0.4.0";
 
         internal static ManualLogSource Logger_;
         internal static Plugin Instance;
@@ -83,6 +84,7 @@ namespace SP2TerrainDiffusion
             {
                 MainMenuButton.Tick();
                 WorldSession.Tick();
+                ServerProcess.Tick();
                 Pregen.Tick();
                 TdFlight.Tick();
                 WindHeightmapFeeder.FlushRetired(false);
@@ -146,6 +148,7 @@ namespace SP2TerrainDiffusion
             Step("dialogs", WorldsUi.Shutdown);
             Step("menu", MainMenuButton.Shutdown);
             Step("pregen", Pregen.Shutdown);
+            Step("server", ServerProcess.Unhook);   // the server keeps running for the next copy (F6)
             Step("flight", () => TdFlight.End("plugin unloaded"));
             Step("wind", () => WindHeightmapFeeder.FlushRetired(true));
             Step("addons", AddonSwitch.RestoreAll);

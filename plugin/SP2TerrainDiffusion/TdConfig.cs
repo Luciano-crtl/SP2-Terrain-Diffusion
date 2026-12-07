@@ -35,6 +35,21 @@ namespace SP2TerrainDiffusion
         // ---- Vanilla footprint ----
         public static ConfigEntry<float> FootprintBakeDelay;
 
+        // ---- Generator server (P4) ----
+        public static ConfigEntry<string> ServerFolder;
+        public static ConfigEntry<int> ServerPort;
+        public static ConfigEntry<string> ServerProfile;
+        public static ConfigEntry<int> PregenRadius;
+        public static ConfigEntry<float> ServerStartTimeout;
+        public static ConfigEntry<float> BlockRequestTimeout;
+        public static ConfigEntry<bool> ShutdownServerOnQuit;
+
+        // ---- Generated ground (P4: the area around the spawn) ----
+        public static ConfigEntry<int> GroundGridRadius;
+        public static ConfigEntry<float> GroundTileSize;
+        public static ConfigEntry<int> GroundHeightmapResolution;
+        public static ConfigEntry<float> SeaFloorClamp;
+
         public static void Bind(ConfigFile config)
         {
             TestGroundHeight = config.Bind("Test terrain", "GroundHeight", 20f,
@@ -79,6 +94,30 @@ namespace SP2TerrainDiffusion
 
             FootprintBakeDelay = config.Bind("Footprint", "BakeDelaySeconds", 8f,
                 "In a flight on the default map, wait this long (islands finish loading) before recording where the vanilla islands are.");
+
+            ServerFolder = config.Bind("Server", "Folder", @"C:\Users\lucia\source\repos\SP2-ProceduralMap-Mod\server",
+                "Folder of the generator server (run_server.py and its .venv). Started with .venv\\Scripts\\python.exe when a procedural world is picked or flown.");
+            ServerPort = config.Bind("Server", "Port", 47860,
+                "Local port of the generator server (127.0.0.1 only). A server already answering there is used as it is.");
+            ServerProfile = config.Bind("Server", "Profile", "auto",
+                "VRAM profile of the generator: auto, or a name from server/sp2td/profiles.py. Read when the server starts.");
+            PregenRadius = config.Bind("Server", "PregenRadius", 2,
+                "Blocks (15.4 km each) generated around the start when a world is picked in the menu: 1 = 3x3, 2 = 5x5 (77 km square). 0..16.");
+            ServerStartTimeout = config.Bind("Server", "StartTimeoutSeconds", 120f,
+                "How long to wait for a started server to answer before giving up (it loads Python and the model first).");
+            BlockRequestTimeout = config.Bind("Server", "BlockTimeoutSeconds", 180f,
+                "How long a flight waits for one missing block from the server.");
+            ShutdownServerOnQuit = config.Bind("Server", "ShutdownOnQuit", true,
+                "Stop the server when the game closes. Plugin reloads (F6) never stop it: the next copy reuses it, model already loaded.");
+
+            GroundGridRadius = config.Bind("Generated ground", "GridRadius", 2,
+                "P4: tiles built around the spawn in each direction (2 = 5x5 tiles). Streaming while flying comes in P5.");
+            GroundTileSize = config.Bind("Generated ground", "TileSize", 2000f,
+                "Edge of one terrain tile in metres. Tiles sit on a fixed world grid.");
+            GroundHeightmapResolution = config.Bind("Generated ground", "HeightmapResolution", 513,
+                "Heightmap samples per tile edge (2^n + 1). The generator's data is 30 m apart; more samples only smooth it.");
+            SeaFloorClamp = config.Bind("Generated ground", "SeaFloorClamp", -200f,
+                "Sea floor deeper than this (metres) is raised to it: the ocean hides it, and the tiles keep their height precision.");
         }
     }
 }
