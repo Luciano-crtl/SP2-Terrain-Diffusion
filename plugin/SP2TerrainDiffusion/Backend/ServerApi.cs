@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Threading.Tasks;
 using SP2TerrainDiffusion.Worlds;
@@ -45,8 +46,6 @@ namespace SP2TerrainDiffusion.Backend
     // their Tick on the main thread, so nothing here touches Unity.
     internal static class ServerApi
     {
-        private static string BaseUrl => "http://127.0.0.1:" + TdConfig.ServerPort.Value;
-
         public static Task<ServerReply> Get(string pathAndQuery, float timeoutSeconds)
         {
             return Task.Run(() => Send("GET", pathAndQuery, null, timeoutSeconds));
@@ -63,36 +62,37 @@ namespace SP2TerrainDiffusion.Backend
         {
             ServerReply reply = new ServerReply();
             Stopwatch clock = Stopwatch.StartNew();
+            // Plain HTTP/1.0 over a socket: one request per connection, the server closes it after the answer. The game's Mono
+            // HttpWebRequest never got an answer from the local server in game (P4 test), so nothing of System.Net's HTTP stack is used.
             try
             {
-                HttpWebRequest request = (HttpWebRequest)WebRequest.Create(BaseUrl + pathAndQuery);
-                request.Method = method;
-                request.Proxy = null;              // never send localhost traffic to a system proxy
-                request.KeepAlive = false;         // a long /block must not hold up the polls behind it on a shared connection
                 int ms = (int)Math.Max(100f, timeoutSeconds * 1000f);
-                request.Timeout = ms;
-                request.ReadWriteTimeout = ms;
-                if (body != null)
+                using (TcpClient client = new TcpClient())
                 {
-                    request.ContentType = "application/json";
-                    request.ContentLength = body.Length;
-                    using (Stream s = request.GetRequestStream())
-                        s.Write(body, 0, body.Length);
-                }
-                using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
-                    Read(response, reply);
-            }
-            catch (WebException e)
-            {
-                if (e.Response is HttpWebResponse response)
-                {
-                    using (response)
-                        Read(response, reply);
-                }
-                else
-                {
-                    reply.Status = 0;
-                    reply.Error = e.Status + ": " + e.Message;
+                    client.NoDelay = true;
+                    IAsyncResult connect = client.BeginConnect(IPAddress.Loopback, TdConfig.ServerPort.Value, null, null);
+                    if (!connect.AsyncWaitHandle.WaitOne(Math.Min(ms, 3000)))
+                        throw new TimeoutException("connect timed out");
+                    client.EndConnect(connect);
+                    client.SendTimeout = ms;
+                    client.ReceiveTimeout = ms;
+                    using (NetworkStream stream = client.GetStream())
+                    {
+                        byte[] payload = body ?? new byte[0];
+                        string head = method + " " + pathAndQuery + " HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n" +
+                                      (body != null ? "Content-Type: application/json\r\n" : "") +
+                                      "Content-Length: " + payload.Length + "\r\n\r\n";
+                        byte[] headBytes = Encoding.ASCII.GetBytes(head);
+                        stream.Write(headBytes, 0, headBytes.Length);
+                        if (payload.Length > 0) stream.Write(payload, 0, payload.Length);
+                        stream.Flush();
+
+                        using (MemoryStream all = new MemoryStream())
+                        {
+                            stream.CopyTo(all);   // until the server closes the connection
+                            Parse(all.ToArray(), reply);
+                        }
+                    }
                 }
             }
             catch (Exception e)
@@ -104,16 +104,34 @@ namespace SP2TerrainDiffusion.Backend
             return reply;
         }
 
-        private static void Read(HttpWebResponse response, ServerReply reply)
+        private static void Parse(byte[] data, ServerReply reply)
         {
-            reply.Status = (int)response.StatusCode;
-            reply.Source = response.Headers["X-Source"] ?? "";
-            using (Stream s = response.GetResponseStream())
-            using (MemoryStream m = new MemoryStream())
+            int end = -1;
+            for (int i = 0; i + 3 < data.Length; i++)
+                if (data[i] == '\r' && data[i + 1] == '\n' && data[i + 2] == '\r' && data[i + 3] == '\n')
+                {
+                    end = i;
+                    break;
+                }
+            if (end < 0) throw new IOException("incomplete answer (" + data.Length + " bytes)");
+            string[] lines = Encoding.ASCII.GetString(data, 0, end).Split(new[] { "\r\n" }, StringSplitOptions.None);
+            string[] status = lines[0].Split(' ');
+            if (status.Length < 2 || !int.TryParse(status[1], out reply.Status)) throw new IOException("bad status line '" + lines[0] + "'");
+            int length = -1;
+            for (int i = 1; i < lines.Length; i++)
             {
-                if (s != null) s.CopyTo(m);
-                reply.Body = m.ToArray();
+                int colon = lines[i].IndexOf(':');
+                if (colon <= 0) continue;
+                string name = lines[i].Substring(0, colon).Trim();
+                string value = lines[i].Substring(colon + 1).Trim();
+                if (name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase)) int.TryParse(value, out length);
+                else if (name.Equals("X-Source", StringComparison.OrdinalIgnoreCase)) reply.Source = value;
             }
+            int start = end + 4;
+            int available = data.Length - start;
+            if (length >= 0 && available < length) throw new IOException("answer cut short (" + available + " of " + length + " bytes)");
+            reply.Body = new byte[length >= 0 ? length : available];
+            Buffer.BlockCopy(data, start, reply.Body, 0, reply.Body.Length);
         }
 
         public static string Query(params object[] pairs)

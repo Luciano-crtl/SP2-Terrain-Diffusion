@@ -39,6 +39,7 @@ namespace SP2TerrainDiffusion.Backend
         private static Process launched;
         private static bool owned;          // started by this game process (reported by the server as its parent)
         private static bool quitHooked;
+        private static string lastProbeError;
         private static IntPtr job;          // never closed: Windows closes it when the game ends, killing the server with it
 
         // Someone needs the server (a procedural world was picked, or a flight misses blocks).
@@ -91,6 +92,11 @@ namespace SP2TerrainDiffusion.Backend
                         Launch();
                         return;
                     case Phase.Launching:
+                        if (reply.Error != lastProbeError)
+                        {
+                            lastProbeError = reply.Error;
+                            Log.Info("[SERVER] not answering yet after " + (Time.unscaledTime - launchedAt).ToString("0.0") + " s: " + reply.Describe());
+                        }
                         if (launched != null && HasExited(launched))
                         {
                             int code = SafeExitCode(launched);
@@ -189,6 +195,7 @@ namespace SP2TerrainDiffusion.Backend
                 AddToJob(launched);
                 owned = true;
                 State = Phase.Launching;
+                lastProbeError = null;
                 Message = "starting the generator...";
                 launchedAt = Time.unscaledTime;
                 deadline = launchedAt + Mathf.Max(10f, TdConfig.ServerStartTimeout.Value);
