@@ -199,7 +199,11 @@ class Server:
     def _make_pipeline(self, w: "World"):
         t = time.perf_counter()
         seed = w.seed
-        pipe = make_pipeline_class()(**self.config, seed=seed, latents_batch_size=int(self.settings.get("latents_batch_size", 4)),
+        config = dict(self.config)
+        snr = list(config.get("cond_snr") or [0.5] * 5)
+        snr[0] = float(w.layout.s.elevation_cond_noise)  # the elevation channel's noise is the world's
+        config["cond_snr"] = snr
+        pipe = make_pipeline_class()(**config, seed=seed, latents_batch_size=int(self.settings.get("latents_batch_size", 4)),
                              log_mode="info", caching_strategy="direct",
                              cache_limit=int(self.args.memory_cache_mb) * 1024 * 1024)
         pipe.layout = w.layout

@@ -29,6 +29,11 @@ Work in progress. Done so far:
   inside them, so most coasts are quiet margins. Land and sea alternate at the sub-plate scale, so small sub-plates
   (e.g. 200 km plates of 50 km sub-plates) give a miniature Earth: belts and ocean basins shrink with them (down to
   half the Earth's width), mountains included.
+- How rugged the land is follows the tectonic setting too. The coarse model only sees an elevation, so a 500 m shield
+  and 500 m foothills would look alike; its relief channel is scaled by what the Earth shows near the same kind of
+  plate border (`[Generator] ReliefFromTectonics`, 0 = off). `[Generator] ElevationConditioningNoise` sets how much
+  noise the coarse model sees on the tectonic elevation (lower = it follows the plates more closely). Both regenerate
+  the terrain when changed.
 
 - World map in flight (key M, `[Map] Key`): satellite-style view of the generated world, sharper as you zoom in (30 m per
   pixel at the closest level), a tectonic plates view (borders by kind, plate motion arrows), and a model input view (the elevation channel the

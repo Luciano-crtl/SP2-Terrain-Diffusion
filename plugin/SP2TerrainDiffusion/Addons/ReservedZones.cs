@@ -65,6 +65,9 @@ namespace SP2TerrainDiffusion.Addons
         public static string GenerationKey(WorldDefinition world, List<Zone> zones)
         {
             StringBuilder sb = new StringBuilder(world.GenerationKey());
+            // The generator options of the config shape every world's terrain too.
+            sb.Append("|g:").Append(TdConfig.ReliefFromTectonics.Value.ToString("R", CultureInfo.InvariantCulture))
+              .Append('|').Append(TdConfig.ElevationConditioningNoise.Value.ToString("R", CultureInfo.InvariantCulture));
             foreach (Zone z in zones) sb.Append("|z:").Append(Json.Write(z.ToJson()));
             using (SHA1 sha = SHA1.Create())
             {
@@ -92,6 +95,8 @@ namespace SP2TerrainDiffusion.Addons
                 { "lakeSizeKm", w.LakeSizeKm },
                 { "plateSizeKm", w.PlateSizeKm },
                 { "subPlateKm", w.SubPlateKm },
+                { "reliefStrength", TdConfig.ReliefFromTectonics.Value },
+                { "elevationCondNoise", TdConfig.ElevationConditioningNoise.Value },
                 { "tectonicActivity", w.TectonicActivity },
                 { "temperatureOffsetC", w.TemperatureOffsetC },
                 { "humidity", w.Humidity },

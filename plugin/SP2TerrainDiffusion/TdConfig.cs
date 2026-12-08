@@ -76,6 +76,10 @@ namespace SP2TerrainDiffusion
         public static ConfigEntry<float> AddonSeaKm;
         public static ConfigEntry<float> ClassicIslandHalfKm;
 
+        // ---- Generator (part of every world's generation key: changing one regenerates the terrain) ----
+        public static ConfigEntry<float> ReliefFromTectonics;
+        public static ConfigEntry<float> ElevationConditioningNoise;
+
         // ---- World map (key M) ----
         public static ConfigEntry<bool> MapEnabled;
         public static ConfigEntry<string> MapKey;
@@ -206,6 +210,16 @@ namespace SP2TerrainDiffusion
             HybridWindKeepVanillaKm = config.Bind("Vanilla + procedural", "WindKeepVanillaKm", 20f,
                 "Within this distance of the vanilla area the game's own slope-wind map (the islands) is kept; farther out ours is used.");
 
+            ReliefFromTectonics = config.Bind("Generator", "ReliefFromTectonics", 1f,
+                new ConfigDescription("How much the tectonic setting decides how rugged the land is (the coarse model's relief channel): " +
+                    "0 = the model's own guess from the elevation alone; 1 = the Earth's factors (foothills over a subduction zone up to 4x " +
+                    "as rugged, old interiors far from any plate border ~0.8x); 2 = twice as strong. Changing it regenerates the terrain.",
+                    new AcceptableValueRange<float>(0f, 2f)));
+            ElevationConditioningNoise = config.Bind("Generator", "ElevationConditioningNoise", 0.5f,
+                new ConfigDescription("Noise the coarse model sees on the tectonic elevation map (its conditioning SNR setting for that " +
+                    "channel; 0.5 = the model's own default). Lower = the terrain follows the tectonic map (Model input on the map) more " +
+                    "closely; higher = the model makes up more of its own. Changing it regenerates the terrain.",
+                    new AcceptableValueRange<float>(0.02f, 2f)));
             MapEnabled = config.Bind("Map", "Enabled", true, "The world map in flight (satellite view and tectonic plates of the generated world).");
             MapKey = config.Bind("Map", "Key", "M", "Key that opens and closes the map (a name of the Input System's Key enum: M, Tab, F7...).");
             MapStartMetresPerPixel = config.Bind("Map", "StartMetresPerPixel", 60f,

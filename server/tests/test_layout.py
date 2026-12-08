@@ -166,6 +166,32 @@ class Continuity(unittest.TestCase):
                 self.assertLess(float(np.abs(np.diff(e)).max()), 25.0, f"plates {plate_km:g}/{sub_km:g} km")
 
 
+class ReliefFromSetting(unittest.TestCase):
+    """The coarse map's relief channel scaled by the tectonic setting (relief.py)."""
+
+    def setUp(self):
+        self.layout = Layout(SEED, WorldSettings(mode="ProceduralOnly", plate_size_km=200.0, sub_plate_km=50.0))
+        xk, zk = self.layout.cell_centres_km(0, 48, 0, 48)
+        e = self.layout.tect.elevation(xk, zk)
+        s0 = np.sign(e) * np.sqrt(np.abs(e))
+        self.sample = np.stack([s0, s0 - 1.14, np.zeros_like(s0)])
+
+    def test_bounded_and_keeps_mean(self):
+        p5 = self.layout.relief_coarse(self.sample, 0, 0)
+        f = (self.sample[0] - p5) / 1.14
+        self.assertTrue(np.all(f >= 0.24) and np.all(f <= 4.1), (f.min(), f.max()))
+        self.assertGreater(float(f.std()), 0.05)  # the setting changes it from place to place
+
+    def test_off(self):
+        s = WorldSettings(mode="ProceduralOnly", plate_size_km=200.0, sub_plate_km=50.0, relief_strength=0.0)
+        self.assertIsNone(Layout(SEED, s).relief_coarse(self.sample, 0, 0))
+
+    def test_keyed(self):
+        a = WorldSettings(relief_strength=1.0).digest()
+        self.assertNotEqual(a, WorldSettings(relief_strength=0.5).digest())
+        self.assertNotEqual(a, WorldSettings(elevation_cond_noise=0.2).digest())
+
+
 class ModelInputView(unittest.TestCase):
     """The map's "input" layer shows exactly the elevation channel the coarse model gets."""
 

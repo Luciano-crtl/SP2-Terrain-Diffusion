@@ -188,6 +188,26 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   Gradiente entre células grossas (m por km da Terra, p99/p99,9): Terra 107/202, P5000 53/129, P1500/F300 141/312,
   P200/F200 213/331, P200/F50 276/397 (mais costas por área: mais íngreme que a Terra mesmo sem encolher as bordas,
   252/370). `GENERATOR` = "p7.1". Testes 11/11 (o `Continuity` inclui 200/50).
+- Rugosidade pela tectônica + ruído da elevação (08/12/2026, **só offline**, ver abaixo o que rodou com o modelo):
+  o canal 1 do mapa grosso é p5 (sqrt): treino = média − quantil 5 % da elevação sqrt da célula (ETOPO 30", 9 px; o
+  modelo base recebe média e p5 de 4×4 células grossas por tile latente). Nós não o condicionamos: o modelo grosso o
+  inventa só pela elevação. `sp2td/relief.py`: no `_coarse_inference`, rugosidade do modelo (canal 0 − canal 1) ×
+  exp(força × log_ratio), com log_ratio de `sp2td/relief_table.json` (gerado por `earth_calibration.py relief`: ETOPO
+  60" em células 4×~4 px, |lat| ≤ 60, PB2002; razão entre a mediana por tipo de borda × distância × elevação e a
+  mediana só por elevação; amortecido por n/(n+400), limitado a ×0,25..×4). Na Terra: terra de 150–800 m a até 200 km
+  de subducção ~4× (teto), junto a colisões 2–4×, interiores a mais de 800 km ~0,8×. Classificação nossa pelo
+  `plates_view` (mesmas categorias do `run_ours`, distância em km da Terra ÷ g). Custo ~0,08 s por tile grosso 64².
+  A rugosidade média a 60" é 0,95 (sqrt m), contra 1,14 do treino do modelo de 30 m (`world_pipeline_config.json`):
+  por isso usamos razão, não valor absoluto. `cond_snr` do export de 30 m = 0,5 nos 5 canais (não 0,3 do código);
+  o 1º agora vem do mundo. Opções `[Generator] ReliefFromTectonics` (0–2, padrão 1) e `ElevationConditioningNoise`
+  (0,02–2, padrão 0,5) vão no `/world/open` (`reliefStrength`, `elevationCondNoise`) e na chave de geração do
+  cliente (`ReservedZones.GenerationKey`). `GENERATOR` = "p7.2". Testes 14/14 (`ReliefFromSetting`).
+  `tools/preview_layout.py` ganhou `--relief`, `--elev-noise`, `--at-km X Z`, e imprime declive da grade baixa.
+  Com o modelo (ORT-DML, sem o jogo): P200/F50, seed 1627423718, 9×9 blocos em (56, −312) km (terra perto de
+  colisão/subducção, escolhida por contraste): declive da terra a 240 m p50/p90/p99 60/176/294 m/km (força 0) ->
+  140/401/667 (força 1); por fator: 2,5–4× (62 % dos px) 64/180 -> 161/423, 1,5–2,5× 48/163 -> 84/336, < 1× quase igual.
+  Visual: vales e cristas no lugar de colinas lisas, costa ativa recortada (ilhas, rias); planície interior lisa.
+  `ElevationConditioningNoise` não foi comparado com o modelo.
 
 ## Fatos do jogo usados (verificados no decompile)
 - Menu: `MainMenuUIScript.Start` carrega `Xml/MainMenu/MainMenuUI`; campo privado `_context` (WidgetContext);

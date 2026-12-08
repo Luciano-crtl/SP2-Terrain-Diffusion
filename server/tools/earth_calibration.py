@@ -30,6 +30,7 @@ import json
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -225,21 +226,15 @@ def step_categories(steps, cont):
     return np.array(cats), np.array(sign)
 
 
-def run_earth(args):
+def classify(flat_lat, flat_lon, flat_e, cont_grid):
+    """Each cell's nearest PB2002 border: its category, the distance (Earth km), signed for convergent borders (> 0
+    on the overriding side), and the crust under the cell."""
     from scipy.spatial import cKDTree
 
-    OUT.mkdir(parents=True, exist_ok=True)
-    t0 = time.perf_counter()
-    elev, lat, lon = earth_grid()
-    print(f"ETOPO cells {elev.shape} ({EARTH_CELL_KM:.2f} km model cell, 4' grid) in {time.perf_counter() - t0:.0f}s")
-    cont_grid = crust_grid()
     steps = read_steps()
     cats, polarity = step_categories(steps, cont_grid)
     pts, tang, owner = densify(steps)
     tree = cKDTree(pts)
-
-    LAT, LON = np.meshgrid(lat, lon, indexing="ij")
-    flat_lat, flat_lon, flat_e = LAT.ravel(), LON.ravel(), elev.ravel()
     xyz = to_xyz(flat_lat, flat_lon)
     t0 = time.perf_counter()
     chord, near = tree.query(xyz, workers=-1)
@@ -258,7 +253,23 @@ def run_earth(args):
     guess = np.where(up >= down, 1.0, -1.0)
     pol = np.where((pol == 0) & np.isin(cat, ["collision", "ocb"]), guess[k], pol)
     signed = np.where(pol != 0, side * pol, side) * dist
-    cell_cont = crust_at(cont_grid, flat_lat, flat_lon)
+    return SimpleNamespace(steps=steps, cats=cats, pts=pts, owner=owner, xyz=xyz, dist=dist, cat=cat, signed=signed,
+                           cont=crust_at(cont_grid, flat_lat, flat_lon))
+
+
+def run_earth(args):
+    from scipy.spatial import cKDTree
+
+    OUT.mkdir(parents=True, exist_ok=True)
+    t0 = time.perf_counter()
+    elev, lat, lon = earth_grid()
+    print(f"ETOPO cells {elev.shape} ({EARTH_CELL_KM:.2f} km model cell, 4' grid) in {time.perf_counter() - t0:.0f}s")
+    cont_grid = crust_grid()
+    LAT, LON = np.meshgrid(lat, lon, indexing="ij")
+    flat_lat, flat_lon, flat_e = LAT.ravel(), LON.ravel(), elev.ravel()
+    c = classify(flat_lat, flat_lon, flat_e, cont_grid)
+    steps, cats, pts, owner, xyz = c.steps, c.cats, c.pts, c.owner, c.xyz
+    dist, cat, signed, cell_cont = c.dist, c.cat, c.signed, c.cont
 
     res = {"earth_cell_km": EARTH_CELL_KM, "edges": EDGES, "ridge_edges": RIDGE_EDGES}
     for c in CATEGORIES:
@@ -292,6 +303,122 @@ def run_earth(args):
     np.savez(OUT / "earth.npz", **res)
     print("wrote", OUT / "earth.npz")
     summary(res, "Earth")
+
+
+# --- relief (the coarse model's second channel) ----------------------------------------------------------------------
+
+# The coarse model's channel 1 is mean - p5 of a cell (signed-sqrt elevation, 5% quantile over the cell's ETOPO pixels):
+# how far its low ground sits below its mean, i.e. how rugged it is. These tables give, on the Earth, its median by
+# elevation (base) and by the kind of the nearest plate border and the distance to it (Earth km, signed > 0 on the
+# overriding side for convergent borders); farther than the last edge counts as "far".
+RELIEF_ELEV = np.array([-7000, -5000, -4000, -3000, -2000, -1000, -200, 0, 150, 400, 800, 1500, 2500, 4000, 9000.0])
+RELIEF_SIGNED = np.array([-800, -400, -200, -100, -40, 0, 40, 100, 200, 400, 800.0])
+RELIEF_ABS = np.array([0, 40, 100, 200, 400, 800.0])
+RELIEF_FAR = np.array([800, 30000.0])
+RELIEF_GROUPS = {"collision": RELIEF_SIGNED, "sub_cont": RELIEF_SIGNED, "sub_ocean": RELIEF_SIGNED, "ridge": RELIEF_ABS,
+                 "rift": RELIEF_ABS, "otf": RELIEF_ABS, "ctf": RELIEF_ABS, "far": RELIEF_FAR}
+RELIEF_MIN = 30  # cells a table entry needs (fewer: no entry, the base is used)
+RELIEF_SHRINK = 400  # an entry's log ratio counts n / (n + this): a few hundred cells are one mountain range
+RELIEF_CLIP = 1.4  # log ratios are kept within +-this (x0.25 .. x4)
+RELIEF_TABLE = SERVER / "sp2td" / "relief_table.json"
+
+
+def earth_relief_cells(rows: int = 4, lat_max: float = 60.0):
+    """ETOPO 60" cells of rows x ~rows pixels (wider toward the poles, ~7.4 km square like the training's 9 x 30"):
+    latitude, longitude, mean and mean - p5 of the signed sqrt, as the coarse model's training data."""
+    import rasterio
+
+    path = DATA / "ETOPO_2022_v1_60s_N90W180_bed.tif"
+    out = {"lat": [], "lon": [], "mean": [], "r": []}
+    with rasterio.open(path) as src:
+        res = src.res[1]
+        r0 = int(round((src.bounds.top - lat_max) / res))
+        r1 = int(round((src.bounds.top + lat_max) / res))
+        step = rows * 150
+        for a in range(r0, r1, step):
+            b = min(a + step, r1)
+            e = src.read(1, window=rasterio.windows.Window(0, a, src.width, b - a)).astype(np.float32)
+            s = np.sign(e) * np.sqrt(np.abs(e))
+            for i in range(0, s.shape[0] - rows + 1, rows):
+                lat = src.bounds.top - (a + i + rows / 2) * res
+                w = max(1, int(round(rows / np.cos(np.radians(lat)))))
+                n = s.shape[1] // w
+                x = s[i:i + rows, :n * w].reshape(rows, n, w).transpose(1, 0, 2).reshape(n, rows * w)
+                m = x.mean(axis=1)
+                out["lat"].append(np.full(n, lat))
+                out["lon"].append(-180.0 + (np.arange(n) + 0.5) * w * res)
+                out["mean"].append(m)
+                out["r"].append(m - np.quantile(x, 0.05, axis=1))
+    return {k: np.concatenate(v) for k, v in out.items()}
+
+
+def relief_group(cat, signed, dist):
+    """Table group and distance of each cell (the categories of the plate profiles, "far" past the last edge)."""
+    g = np.where(cat == "ocb", "sub_ocean", cat).astype(object)
+    g[~np.isin(g, list(RELIEF_GROUPS))] = "far"
+    d = np.where(np.isin(g, ["collision", "sub_cont", "sub_ocean"]), signed, np.abs(signed))
+    g[dist > RELIEF_SIGNED[-1]] = "far"
+    d = np.where(g == "far", np.maximum(dist, RELIEF_FAR[0]), d)
+    return g, d
+
+
+def run_relief(args):
+    t0 = time.perf_counter()
+    c = earth_relief_cells()
+    elev = np.sign(c["mean"]) * c["mean"] ** 2
+    r = c["r"]
+    print(f"{r.size} ETOPO cells in {time.perf_counter() - t0:.0f}s; mean - p5 (sqrt m): mean {r.mean():.3f} "
+          f"std {r.std():.3f} (the model's training: 2.226 / 3.098)")
+    cl = classify(c["lat"], c["lon"], elev, crust_grid())
+    g, d = relief_group(cl.cat, cl.signed, cl.dist)
+    ne = RELIEF_ELEV.size - 1
+    ei = np.clip(np.digitize(elev, RELIEF_ELEV) - 1, 0, ne - 1)
+    base = np.array([np.median(r[ei == j]) if (ei == j).sum() >= RELIEF_MIN else np.nan for j in range(ne)])
+    tables = {}
+    pred = base[ei].copy()
+    for name, edges in RELIEF_GROUPS.items():
+        nd = edges.size - 1
+        sel = g == name
+        di = np.digitize(d, edges) - 1
+        tab = np.full((nd, ne), np.nan)
+        cnt = np.zeros((nd, ne), dtype=np.int64)
+        for a in range(nd):
+            for j in range(ne):
+                m = sel & (di == a) & (ei == j)
+                cnt[a, j] = m.sum()
+                if cnt[a, j] >= RELIEF_MIN:
+                    tab[a, j] = np.median(r[m])
+                    pred[m] = tab[a, j]
+        tables[name] = (tab, cnt)
+    lr = np.log(r + 0.05)
+    mad_base = np.median(np.abs(lr - np.log(base[ei] + 0.05)))
+    mad_tab = np.median(np.abs(lr - np.log(pred + 0.05)))
+    print(f"median |log error| of mean - p5: by elevation only {mad_base:.3f}, by elevation and border {mad_tab:.3f}")
+    centres = ["%g..%g" % (RELIEF_ELEV[j], RELIEF_ELEV[j + 1]) for j in range(ne)]
+    print("elevation bins:", " | ".join(centres))
+    print("base         :", " ".join(f"{x:5.2f}" for x in base))
+    ratios = {}
+    for name, edges in RELIEF_GROUPS.items():
+        tab, cnt = tables[name]
+        lrat = np.log(tab / base[None]) * cnt / (cnt + RELIEF_SHRINK)
+        ratios[name] = np.clip(np.nan_to_num(lrat, nan=0.0), -RELIEF_CLIP, RELIEF_CLIP)
+        for a in range(edges.size - 1):
+            row = np.where(np.isfinite(tab[a]), np.exp(ratios[name][a]), np.nan)
+            if np.isfinite(row).any():
+                print(f"{name:9s}{edges[a]:5.0f}..{edges[a + 1]:<5.0f}" + " ".join(
+                    "  -  " if not np.isfinite(x) else f"{x:5.2f}" for x in row))
+    out = {
+        "about": "Earth (ETOPO 2022 60-arc-second bed, |lat| <= 60, PB2002 borders): log of (median mean - p5 of a "
+                 "cell's signed-sqrt elevation, by the nearest border's kind and distance in Earth km, and elevation) "
+                 "over (the same by elevation only); shrunk toward 0 by the cell count, clipped. Rows = distance "
+                 "bins, columns = elevation bins. Made by tools/earth_calibration.py relief.",
+        "elev_edges": RELIEF_ELEV.tolist(),
+        "groups": {name: {"edges": edges.tolist(), "signed": bool(edges[0] < 0),
+                          "log_ratio": np.round(ratios[name], 4).tolist()}
+                   for name, edges in RELIEF_GROUPS.items()},
+    }
+    RELIEF_TABLE.write_text(json.dumps(out, indent=1), encoding="utf-8")
+    print("wrote", RELIEF_TABLE)
 
 
 # --- ours ----------------------------------------------------------------------------------------------------------
@@ -458,7 +585,7 @@ def run_compare(args):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("what", choices=["earth", "ours", "compare"])
+    p.add_argument("what", choices=["earth", "ours", "compare", "relief"])
     p.add_argument("--seed", type=int, default=12345)
     p.add_argument("--plate-km", type=float, default=5000.0)
     p.add_argument("--sub-km", type=float, default=1250.0, help="sub-plate size (capped by --plate-km)")
@@ -469,7 +596,7 @@ def main(argv=None):
     p.add_argument("--tag", default="current")
     p.add_argument("--out", default=str(OUT))
     a = p.parse_args(argv)
-    {"earth": run_earth, "ours": run_ours, "compare": run_compare}[a.what](a)
+    {"earth": run_earth, "ours": run_ours, "compare": run_compare, "relief": run_relief}[a.what](a)
 
 
 if __name__ == "__main__":

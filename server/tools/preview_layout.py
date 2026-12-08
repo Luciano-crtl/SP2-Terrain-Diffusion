@@ -81,6 +81,10 @@ def settings_from_args(a) -> tuple[int, WorldSettings]:
                           water_bias=a.water_bias, plate_size_km=a.plate_km, sub_plate_km=a.sub_km, tectonic_activity=a.activity,
                           horizontal_scale=a.hscale, vertical_exaggeration=a.vscale)
         area = dict(VANILLA)
+    if getattr(a, "relief", None) is not None:
+        s.relief_strength = a.relief
+    if getattr(a, "elev_noise", None) is not None:
+        s.elevation_cond_noise = a.elev_noise
     if s.mode == "Hybrid" and not s.zones:
         s.zones = [Zone.from_json({"kind": "lake", "name": "vanilla", "sizeKm": s.lake_size_km, **area})]
     return seed, s
@@ -102,6 +106,9 @@ def main(argv=None):
     p.add_argument("--model", action="store_true", help="also run the networks (coarse map, latents around the lake)")
     p.add_argument("--coarse-cells", type=int, default=96, help="coarse preview size in cells (7.68 km x scale each)")
     p.add_argument("--blocks", type=int, default=0, help="low-res preview radius in blocks (0 = fit the lake)")
+    p.add_argument("--at-km", type=float, nargs=2, metavar=("X", "Z"), help="centre of the low-res preview (game km)")
+    p.add_argument("--relief", type=float, help="ReliefFromTectonics (default: the world's / 1)")
+    p.add_argument("--elev-noise", type=float, help="ElevationConditioningNoise (default: the world's / 0.5)")
     p.add_argument("--out", default=".")
     a = p.parse_args(argv)
     out = Path(a.out)
@@ -165,11 +172,14 @@ def main(argv=None):
 
     # 4. low-res heights (latents) around the lake
     if s.zones or a.blocks:
-        z = s.zones[0] if s.zones else None
+        z = s.zones[0] if s.zones and not a.at_km else None
         span_m = blocks.BLOCK * s.spacing
         rad = a.blocks or int(np.ceil((2.4 * z.size_km * 1000 + 30000) / span_m))
         cbi = 0 if z is None else int(round(-(z.min_z + z.max_z) / 2 / span_m))
         cbj = 0 if z is None else int(round((z.min_x + z.max_x) / 2 / span_m))
+        if a.at_km:
+            cbi = int(round(-a.at_km[1] * 1000.0 / span_m))
+            cbj = int(round(a.at_km[0] * 1000.0 / span_m))
         L = blocks.LOWRES - 1
         size = (2 * rad + 1) * L + 1
         mosaic = np.zeros((size, size), dtype=np.float32)
@@ -182,6 +192,13 @@ def main(argv=None):
                 mosaic[r0:r0 + L + 1, c0:c0 + L + 1] = low
         print(f"low-res {2 * rad + 1}^2 blocks in {time.perf_counter() - t:.1f}s: land {np.mean(mosaic > 0) * 100:.0f}%")
         step = blocks.LOW_STEP * s.spacing
+        gy, gx = np.gradient(mosaic, step / 1000.0)
+        slope = np.hypot(gx, gy)[mosaic > 0]
+        if slope.size:
+            print(f"land slope (m/km at {step:.0f} m) p50/p90/p99 {np.percentile(slope, 50):.0f}/"
+                  f"{np.percentile(slope, 90):.0f}/{np.percentile(slope, 99):.0f}; land heights p50/p95 "
+                  f"{np.percentile(mosaic[mosaic > 0], 50):.0f}/{np.percentile(mosaic[mosaic > 0], 95):.0f} m")
+            np.save(out / "lowres.npy", mosaic)
         i_top, j_left = blocks.origin(cbi - rad, cbj - rad)
         to_px = lambda x, zz: (x / step - j_left / blocks.LOW_STEP, -zz / step - i_top / blocks.LOW_STEP)
         save(colour(mosaic), out / "lowres_lake.png", rects, to_px,

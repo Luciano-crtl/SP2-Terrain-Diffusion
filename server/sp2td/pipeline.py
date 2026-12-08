@@ -1,8 +1,9 @@
 """The world layout on top of terrain-diffusion: tectonics and climate as conditioning, lakes kept under water, and the
 shape sliders.
 
-- TdWorldPipeline (a WorldPipeline) replaces the Perlin conditioning map with Tectonics + climate, and pulls the coarse
-  map toward water inside the lakes, so the model draws real lake beds and shores.
+- TdWorldPipeline (a WorldPipeline) replaces the Perlin conditioning map with Tectonics + climate, scales the coarse
+  map's relief channel by the tectonic setting (relief.py), and pulls the coarse map toward water inside the lakes, so
+  the model draws real lake beds and shores.
 - Layout.finish_block / finish_grid apply what is left on the final heights: vertical exaggeration, then the lake cap
   (which guarantees no land in the reserved zones whatever the model did).
 
@@ -16,6 +17,7 @@ import functools
 import numpy as np
 
 from .lake import LakeField
+from . import relief
 from .noise import fbm, smoothstep
 from .settings import WorldSettings
 from .tectonics import Tectonics
@@ -82,6 +84,20 @@ class Layout:
             elev = elev + (np.minimum(elev, target) - elev) * smoothstep(0.15, 0.6, frac)
         return elev
 
+    def relief_coarse(self, sample: np.ndarray, ci0: int, cj0: int) -> np.ndarray | None:
+        """The coarse output's p5 channel (channel 1, signed sqrt) with the relief (channel 0 - channel 1) scaled by the
+        tectonic setting of each cell, or None when the world turns that off."""
+        s = float(self.s.relief_strength)
+        if s <= 0.0:
+            return None
+        h, w = sample.shape[-2:]
+        xk, zk = self.cell_centres_km(ci0, ci0 + h, cj0, cj0 + w)
+        tab = relief.table()
+        group, dist = tab.classify(self.tect.plates_view(xk, zk), self.tect.k * self.tect.g)
+        lr = tab.log_ratio(group, dist, sample[0])
+        r = np.maximum(sample[0] - sample[1], 0.0)
+        return sample[0] - r * np.exp(s * lr)
+
     def pull_coarse(self, sample: np.ndarray, ci0: int, cj0: int) -> np.ndarray | None:
         """Coarse output (channels 0 and 1 in sqrt-elevation space) pulled under water inside the lakes. Returns the
         delta to add to both channels, or None when the tile is far from every lake."""
@@ -136,7 +152,7 @@ def make_pipeline_class():
 
         def _coarse_inference(self, ctx, scheduler, weight_window, t_cond, cond_inputs, pool_size=1):
             out = super()._coarse_inference(ctx, scheduler, weight_window, t_cond, cond_inputs, pool_size)
-            if self.layout is None or self.layout.lake.empty:
+            if self.layout is None:
                 return out
             tile_stride = 64 - 16
             _, i, j = ctx
@@ -144,13 +160,17 @@ def make_pipeline_class():
             cj0 = j * (tile_stride // pool_size)
             weight = out[-1].numpy().astype(np.float64)
             sample = out[:-1].numpy().astype(np.float64) / np.maximum(weight, 1e-6)[None]
-            delta = self.layout.pull_coarse(sample, ci0, cj0)
-            if delta is None:
+            p5 = self.layout.relief_coarse(sample, ci0, cj0)
+            delta = None if self.layout.lake.empty else self.layout.pull_coarse(sample, ci0, cj0)
+            if p5 is None and delta is None:
                 return out
+            if p5 is not None:
+                sample[1] = p5
+            if delta is not None:  # the lakes move both channels: their relief stays the model's
+                sample[0] += delta
+                sample[1] += delta
             out = out.clone()
-            d = torch.from_numpy((delta * weight).astype(np.float32))
-            out[0] += d
-            out[1] += d
+            out[:2] = torch.from_numpy((sample[:2] * weight[None]).astype(np.float32))
             return out
 
     return TdWorldPipeline
