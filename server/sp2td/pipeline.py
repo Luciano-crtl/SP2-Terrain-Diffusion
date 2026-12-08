@@ -45,11 +45,9 @@ class Layout:
         """Replaces the Perlin elevation of a raw conditioning stack (5, h, w) by the tectonic one and adjusts the
         climate: temperature offset, humidity, orographic rain from the prevailing wind."""
         xk, zk = self.cell_centres_km(ci0, ci1, cj0, cj1)
-        elev = self.tect.elevation(xk, zk)
-        frac, inside = self.lake.water_fraction(ci0, ci1, cj0, cj1, CELL_PX)
-        if frac.any():
-            target = -(300.0 + np.minimum(1200.0, 0.05 * inside))
-            elev = elev + (np.minimum(elev, target) - elev) * smoothstep(0.15, 0.6, frac)
+        ci = (ci0 + np.arange(ci1 - ci0))[:, None] * np.ones((1, cj1 - cj0), dtype=np.int64)
+        cj = (cj0 + np.arange(cj1 - cj0))[None, :] * np.ones((ci1 - ci0, 1), dtype=np.int64)
+        elev = self.conditioning_elevation(ci, cj)
 
         P = self.s.plate_size_km
         raw = raw.copy()
@@ -69,6 +67,20 @@ class Layout:
         wet = np.clip(1.0 + 0.6 * rise, 0.4, 1.8) * np.exp(-np.maximum(shadow, 0.0) / 1800.0)
         raw[3] = np.clip(raw[3] * self.s.humidity * wet, 0.0, 9000.0)
         return raw
+
+    def conditioning_elevation(self, ci: np.ndarray, cj: np.ndarray) -> np.ndarray:
+        """Elevation channel the coarse model is conditioned on (m, before the signed square root and before the
+        vertical exaggeration), at coarse cells (ci, cj): the tectonic map, pulled under water inside the lakes.
+        The in-game map shows exactly this ("Model input" layer)."""
+        ci = np.asarray(ci, dtype=np.int64)
+        cj = np.asarray(cj, dtype=np.int64)
+        cs = CELL_PX * self.spacing / 1000.0
+        elev = self.tect.elevation((cj + 0.5) * cs, -(ci + 0.5) * cs)
+        frac, inside = self.lake.water_fraction_cells(ci, cj, CELL_PX)
+        if frac.any():
+            target = -(300.0 + np.minimum(1200.0, 0.05 * inside))
+            elev = elev + (np.minimum(elev, target) - elev) * smoothstep(0.15, 0.6, frac)
+        return elev
 
     def pull_coarse(self, sample: np.ndarray, ci0: int, cj0: int) -> np.ndarray | None:
         """Coarse output (channels 0 and 1 in sqrt-elevation space) pulled under water inside the lakes. Returns the

@@ -15,7 +15,8 @@ using UnityEngine.UI;
 
 namespace SP2TerrainDiffusion.WorldMap
 {
-    // The world map (key M in flight): satellite-style tiles of the generated world, or its tectonic plates, from the generator server
+    // The world map (key M in flight): satellite-style tiles of the generated world, its tectonic plates, or the model input (the
+    // elevation channel the coarse diffusion model is conditioned on, one colour per coarse cell), from the generator server
     // (/map/tile). The zoom picks the level of detail: at level L one map pixel is 2^L native pixels (30 m x horizontal scale at L 0).
     // The server only makes what the view needs, at its lowest priority, and puts it in the world's normal cache, so the flight is not
     // affected. While a tile is not final the coarser tile under it stays drawn and the tile is asked for again when the world's map
@@ -24,8 +25,20 @@ namespace SP2TerrainDiffusion.WorldMap
     {
         private const int Tile = 256;
         private const int MaxLevel = 12;
-        private static readonly string[] Layers = { "terrain", "plates" };
-        private static readonly string[] LayerNames = { "Satellite", "Plates" };
+        private static readonly string[] Layers = { "terrain", "plates", "input" };
+        private static readonly string[] LayerNames = { "Satellite", "Plates", "Model input" };
+        private const int InputLayer = 2;
+
+        // Bands of the "input" layer (lower bound in metres, colour): the same as maptiles.INPUT_BANDS on the server.
+        private static readonly int[] InputBounds = { -99999, -7000, -6000, -5000, -4000, -3000, -2000, -1000, -200, 0, 100, 250, 500, 1000, 1500, 2000, 3000, 4000, 5000 };
+        private static readonly Color32[] InputColours =
+        {
+            new Color32(12, 18, 58, 255), new Color32(20, 32, 92, 255), new Color32(28, 52, 128, 255), new Color32(34, 78, 160, 255),
+            new Color32(44, 108, 186, 255), new Color32(62, 140, 206, 255), new Color32(92, 170, 222, 255), new Color32(130, 198, 234, 255),
+            new Color32(178, 224, 242, 255), new Color32(52, 120, 66, 255), new Color32(86, 150, 74, 255), new Color32(138, 176, 88, 255),
+            new Color32(196, 196, 104, 255), new Color32(220, 170, 86, 255), new Color32(198, 128, 70, 255), new Color32(166, 92, 62, 255),
+            new Color32(132, 74, 70, 255), new Color32(168, 150, 150, 255), new Color32(240, 240, 244, 255),
+        };
 
         private struct TileKey : IEquatable<TileKey>
         {
@@ -88,7 +101,10 @@ namespace SP2TerrainDiffusion.WorldMap
         private static RectTransform marker;
         private static RectTransform scaleBar;
         private static Text statusText, coordText, scaleText, noticeText;
-        private static GameObject legend;
+        private static GameObject legend, inputLegend;
+        private static Task<ServerReply> probeRequest;
+        private static long probeAsked = long.MinValue, probeShown = long.MinValue;
+        private static string probeText = "";
         private static readonly List<Image> layerButtonImages = new List<Image>();
         private static Font font;
         private static Texture2D arrowTexture;
@@ -393,7 +409,8 @@ namespace SP2TerrainDiffusion.WorldMap
         {
             switch (q)
             {
-                case "full": return 3;
+                case "full":
+                case "input": return 3;
                 case "lowres": return 2;
                 case "coarse": return 1;
                 default: return 0;
@@ -471,7 +488,7 @@ namespace SP2TerrainDiffusion.WorldMap
                 Vector2 m = mouse.position.ReadValue();
                 double x = centerX + (m.x - Screen.width * 0.5) * metresPerPixel;
                 double z = centerZ + (m.y - Screen.height * 0.5) * metresPerPixel;
-                coordText.text = "x " + Km(x) + "   z " + Km(z);
+                coordText.text = "x " + Km(x) + "   z " + Km(z) + (layer == InputLayer ? Probe(x, z, serverOk) : "");
             }
             double pixel = Math.Pow(2.0, level) * spacing;
             string detail = pixel >= 1000.0 ? (pixel / 1000.0).ToString("0.##", CultureInfo.InvariantCulture) + " km"
@@ -487,6 +504,34 @@ namespace SP2TerrainDiffusion.WorldMap
             else notice = "";
             if (noticeText.text != notice) noticeText.text = notice;
             legend.SetActive(layer == 1);
+            inputLegend.SetActive(layer == InputLayer);
+        }
+
+        // Value of the model input under the cursor: one /map/probe at a time, asked again when the cursor enters another cell.
+        private static string Probe(double x, double z, bool serverOk)
+        {
+            double cell = 256.0 * spacing;
+            long ci = (long)Math.Floor(-z / cell), cj = (long)Math.Floor(x / cell);
+            long id = ci * 1000003L + cj;
+            if (probeRequest != null && probeRequest.IsCompleted)
+            {
+                ServerReply r = probeRequest.IsFaulted || probeRequest.IsCanceled ? null : probeRequest.Result;
+                probeRequest = null;
+                Dictionary<string, object> j = r != null && r.Ok ? r.Json() as Dictionary<string, object> : null;
+                if (j != null)
+                {
+                    probeShown = probeAsked;
+                    probeText = "   model input " + MiniJson.Num(j, "inputM").ToString("0", CultureInfo.InvariantCulture) + " m" +
+                                " (sqrt " + MiniJson.Num(j, "modelValue").ToString("0.0", CultureInfo.InvariantCulture) + ")";
+                }
+            }
+            if (probeRequest == null && id != probeAsked && serverOk && worldId != null)
+            {
+                probeAsked = id;
+                probeRequest = ServerApi.Get("/map/probe" + ServerApi.Query("world", worldId, "x", x.ToString("0.#", CultureInfo.InvariantCulture),
+                                                                           "z", z.ToString("0.#", CultureInfo.InvariantCulture)), 5f);
+            }
+            return probeShown == id ? probeText : "   model input ...";
         }
 
         private static string Km(double m)
@@ -536,7 +581,7 @@ namespace SP2TerrainDiffusion.WorldMap
                     {
                         e.Texture = new Texture2D(Tile, Tile, TextureFormat.RGB24, false);
                         e.Texture.wrapMode = TextureWrapMode.Clamp;
-                        e.Texture.filterMode = FilterMode.Bilinear;
+                        e.Texture.filterMode = k.Layer == InputLayer ? FilterMode.Point : FilterMode.Bilinear;   // input: sharp cells
                         e.Texture.name = "TD map tile";
                     }
                     e.Texture.LoadRawTextureData(r.Body);
@@ -588,6 +633,8 @@ namespace SP2TerrainDiffusion.WorldMap
             foreach (RawImage image in pool)
                 if (image != null) image.texture = null;
             lastError = "";
+            probeRequest = null;
+            probeAsked = probeShown = long.MinValue;
         }
 
         internal static void SetLayer(int value)
@@ -635,8 +682,8 @@ namespace SP2TerrainDiffusion.WorldMap
             for (int i = 0; i < Layers.Length; i++)
             {
                 int which = i;
-                layerButtonImages.Add(MakeButton(LayerNames[i], new Vector2(x, -12f * ui), new Vector2(120f, 36f) * ui, ui, () => SetLayer(which)));
-                x += 128f * ui;
+                layerButtonImages.Add(MakeButton(LayerNames[i], new Vector2(x, -12f * ui), new Vector2(140f, 36f) * ui, ui, () => SetLayer(which)));
+                x += 148f * ui;
             }
             x += 16f * ui;
             MakeButton("Center", new Vector2(x, -12f * ui), new Vector2(110f, 36f) * ui, ui, CenterOnPlayer);
@@ -663,6 +710,55 @@ namespace SP2TerrainDiffusion.WorldMap
             n.anchoredPosition = Vector2.zero;
 
             BuildLegend(ui);
+            BuildInputLegend(ui);
+        }
+
+        private static void BuildInputLegend(float ui)
+        {
+            int n = InputBounds.Length;
+            float row = 19f * ui;
+            RectTransform panel = NewRect("input legend", root.transform);
+            panel.anchorMin = panel.anchorMax = new Vector2(1f, 1f);
+            panel.pivot = new Vector2(1f, 1f);
+            panel.anchoredPosition = new Vector2(-12f, -12f) * ui;
+            panel.sizeDelta = new Vector2(300f * ui, 104f * ui + n * row);
+            Image bg = panel.gameObject.AddComponent<Image>();
+            bg.color = new Color(0.05f, 0.06f, 0.08f, 0.82f);
+            bg.raycastTarget = false;
+            inputLegend = panel.gameObject;
+
+            Text title = NewText("title", panel, Mathf.RoundToInt(15 * ui), TextAnchor.UpperLeft);
+            RectTransform tt = title.rectTransform;
+            tt.anchorMin = tt.anchorMax = new Vector2(0f, 1f);
+            tt.pivot = new Vector2(0f, 1f);
+            tt.anchoredPosition = new Vector2(12f, -10f) * ui;
+            tt.sizeDelta = new Vector2(280f, 86f) * ui;
+            title.text = "Model input: the elevation channel the coarse model is conditioned on, one value per " +
+                         (256.0 * spacing / 1000.0).ToString("0.##", CultureInfo.InvariantCulture) +
+                         " km cell (from the plates, before the model and the vertical exaggeration).";
+
+            for (int i = n - 1; i >= 0; i--)
+            {
+                float y = -100f * ui - (n - 1 - i) * row;
+                RectTransform sw = NewRect("swatch", panel);
+                sw.anchorMin = sw.anchorMax = new Vector2(0f, 1f);
+                sw.pivot = new Vector2(0f, 1f);
+                sw.anchoredPosition = new Vector2(12f * ui, y);
+                sw.sizeDelta = new Vector2(30f * ui, row);
+                Image s = sw.gameObject.AddComponent<Image>();
+                s.color = InputColours[i];
+                s.raycastTarget = false;
+                Text t = NewText("label", panel, Mathf.RoundToInt(14 * ui), TextAnchor.MiddleLeft);
+                RectTransform tr = t.rectTransform;
+                tr.anchorMin = tr.anchorMax = new Vector2(0f, 1f);
+                tr.pivot = new Vector2(0f, 1f);
+                tr.anchoredPosition = new Vector2(52f * ui, y);
+                tr.sizeDelta = new Vector2(230f * ui, row);
+                t.text = i == 0 ? "below " + InputBounds[1].ToString(CultureInfo.InvariantCulture) + " m"
+                       : i == n - 1 ? "above " + InputBounds[i].ToString(CultureInfo.InvariantCulture) + " m"
+                       : InputBounds[i].ToString(CultureInfo.InvariantCulture) + " to " + InputBounds[i + 1].ToString(CultureInfo.InvariantCulture) + " m";
+            }
+            inputLegend.SetActive(false);
         }
 
         private static void BuildLegend(float ui)

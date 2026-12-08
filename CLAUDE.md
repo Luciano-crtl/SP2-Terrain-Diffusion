@@ -59,7 +59,7 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   avião = `LocalPlayer.GlobalPosition` + `Aircraft.OrientedCenterOfMassRigidBodies.forward`; config `[Map]`).
 - `server/` (Python): `run_server.py` (entrada; com `--log` manda stdout/stderr para `server.stderr.txt`),
   `sp2td/server.py` (ThreadingHTTPServer + 1 worker de GPU com fila de prioridade; `/health`, `/world/open|close`, `/pregen`,
-  `/spawn`, `/block`, `/lowres`, `/map/tile`, `/map/info`, `/shutdown`; API 4), `sp2td/blocks.py` (formato, cache em disco, busca do spawn). Bloco (bi,bj): pixel inicial
+  `/spawn`, `/block`, `/lowres`, `/map/tile`, `/map/info`, `/map/probe`, `/shutdown`; API 5), `sp2td/blocks.py` (formato, cache em disco, busca do spawn). Bloco (bi,bj): pixel inicial
   (bi*512-256, bj*512-256), X = j*s, Z = -i*s (s = 30 m × escala horizontal), linha 0 = norte, bordas compartilhadas. Grade baixa = amostras a cada 8 px
   (do bloco, ou do canal 4 dos latentes: pixel latente p centrado no nativo 8p+3,5; RMS 30–46 m contra o bloco).
   Layout (P6): `settings.py`, `noise.py`, `tectonics.py`, `lake.py`, `pipeline.py`; célula grossa = 256 px nativos.
@@ -69,7 +69,10 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   em unidades de 48² células (job `mapcoarse`, `worlds/<id>/map/<digest>/c_u_v.npy`: elevação, temperatura, chuva), L9+
   contorno tectônico na CPU. Jobs do mapa: `PRIO_MAP` (a mais baixa), o mais novo primeiro, no máximo `MAP_QUEUE_CAP`
   distintos; vão para o cache normal do mundo. `map.version` sobe a cada job pronto; `since=<versão>` responde 304.
-  Placas: `tectonics.plates_view` / `plate_centres`. Ilhas vanilla no mapa: `vanilla_heightmap.f32` (mip 0 do slope wind,
+  Placas: `tectonics.plates_view` / `plate_centres`. Camada `input` ("Model input"): `Layout.conditioning_elevation(ci, cj)`
+  = canal 0 do condicionamento (tectônica + lago, antes do sqrt e do exagero), uma cor por célula grossa em faixas
+  (`maptiles.INPUT_BANDS` = `InputBounds`/`InputColours` no `MapOverlay`); até L6 todas as células, acima 64² amostras por
+  tile; `/map/probe?world&x&z` dá o valor sob o cursor. Ilhas vanilla no mapa: `vanilla_heightmap.f32` (mip 0 do slope wind,
   gravado pelo `VanillaFootprint` quando o vento ainda é o do jogo). `tools/preview_map.py` renderiza tiles sem o jogo.
 
 ## Estado das fases
@@ -133,6 +136,9 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   compila sem avisos. Não visto no jogo: o canvas por cima da UI, se ele bloqueia a câmera, a fonte `LegacyRuntime.ttf`,
   a tecla M (pode colidir com algum atalho do jogo; `[Map] Key`), a seta do avião e o `[FOOTPRINT] vanilla heightmap`.
   Logs esperados: `[MAP] opened on world '<id>'`, no servidor `[MAP] coarse unit (u,v) ...`.
+  Modo "Model input" (08/12/2026, **só compilado + testado offline**): tiles e `/map/probe` por HTTP numa porta de teste,
+  canal idêntico ao do pipeline (teste `ModelInputView`), 10/10 testes; tile 25–180 ms na CPU, sem GPU. Não visto no jogo:
+  a legenda, o filtro Point dos tiles e a leitura sob o cursor.
 
 - Calibração das placas com a Terra: **só offline** (08/12/2026). `server/tools/earth_calibration.py` (`earth` uma vez,
   `ours --tag X`, `compare --tag X` -> `server/data/earth/calib/calibration_X.png`). Dados em `server/data/earth/` (fora

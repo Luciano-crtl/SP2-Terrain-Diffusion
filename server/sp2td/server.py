@@ -37,8 +37,8 @@ from . import backend_onnx, backend_torch, blocks, maptiles, models, profiles
 from .pipeline import Layout, make_pipeline_class
 from .settings import WorldSettings
 
-VERSION = "0.7.0"
-API = 4
+VERSION = "0.8.0"
+API = 5
 log = logging.getLogger("sp2td")
 
 PRIO_WORLD, PRIO_INTERACTIVE, PRIO_PREGEN, PRIO_MAP = 0, 1, 2, 3
@@ -591,6 +591,9 @@ def make_handler(server: Server):
                     return self._lowres(q)
                 if url.path == "/map/tile":
                     return self._map_tile(q)
+                if url.path == "/map/probe":
+                    w = self._world(q.get("world"))
+                    return w and self._json(200, maptiles.probe(w, float(q["x"]), float(q["z"])))
                 if url.path == "/map/info":
                     w = self._world(q.get("world"))
                     return w and self._json(200, {

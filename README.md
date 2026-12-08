@@ -26,7 +26,8 @@ Work in progress. Done so far:
   ~27% land, like the Earth).
 
 - World map in flight (key M, `[Map] Key`): satellite-style view of the generated world, sharper as you zoom in (30 m per
-  pixel at the closest level), and a tectonic plates view (borders by kind, plate motion arrows). Drag to pan, wheel or
+  pixel at the closest level), a tectonic plates view (borders by kind, plate motion arrows), and a model input view (the elevation channel the
+  diffusion model is conditioned on, one colour per 7.68 km cell, with the value under the cursor). Drag to pan, wheel or
   double click to zoom. The server only generates what the view needs, at its lowest priority, into the world's normal
   cache, so the flight is not slowed down. Offline preview: `server\tools\preview_map.py`.
 

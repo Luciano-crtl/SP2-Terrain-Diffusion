@@ -158,25 +158,35 @@ class LakeField:
         cs = cell_px * self.spacing
         if not self.touches(cj0 * cs, cj1 * cs, -ci1 * cs, -ci0 * cs):
             return np.zeros((h, w)), np.zeros((h, w))
+        ci = (ci0 + np.arange(h))[:, None] * np.ones((1, w), dtype=np.int64)
+        cj = (cj0 + np.arange(w))[None, :] * np.ones((h, 1), dtype=np.int64)
+        return self.water_fraction_cells(ci, cj, cell_px)
+
+    def water_fraction_cells(self, ci: np.ndarray, cj: np.ndarray, cell_px: int):
+        """water_fraction for any set of coarse cells (integer index arrays of one shape)."""
+        ci = np.asarray(ci, dtype=np.int64)
+        cj = np.asarray(cj, dtype=np.int64)
+        frac = np.zeros(ci.shape)
+        inside = np.zeros(ci.shape)
+        if not self.zones:
+            return frac, inside
+        cs = cell_px * self.spacing
         # Only the cells some lake can reach (the shore costs ~20 us a point).
-        cx = (cj0 + np.arange(w) + 0.5)[None, :] * cs
-        cz = -(ci0 + np.arange(h) + 0.5)[:, None] * cs
-        near = np.zeros((h, w), dtype=bool)
+        cx = (cj + 0.5) * cs
+        cz = -(ci + 0.5) * cs
+        near = np.zeros(ci.shape, dtype=bool)
         for z in self.zones:
             d = 1000.0 * _rect_distance(cx / 1000.0, cz / 1000.0, z)
             near |= d < self.reach_m(z) + 0.75 * cs
-        frac = np.zeros((h, w))
-        inside = np.zeros((h, w))
-        ii, jj = np.nonzero(near)
-        if ii.size == 0:
+        if not near.any():
             return frac, inside
         sub = (np.arange(4) + 0.5) / 4.0
-        Z = -(ci0 + ii[:, None, None] + sub[None, :, None]) * cs
-        X = (cj0 + jj[:, None, None] + sub[None, None, :]) * cs
+        Z = -(ci[near][:, None, None] + sub[None, :, None]) * cs
+        X = (cj[near][:, None, None] + sub[None, None, :]) * cs
         X, Z = np.broadcast_arrays(X, Z)
         s = self.shore(X, Z)
-        frac[ii, jj] = (s < 0).mean(axis=(1, 2))
-        inside[ii, jj] = np.maximum(-s, 0.0).mean(axis=(1, 2))
+        frac[near] = (s < 0).mean(axis=(1, 2))
+        inside[near] = np.maximum(-s, 0.0).mean(axis=(1, 2))
         return frac, inside
 
 

@@ -150,5 +150,26 @@ class WaterBias(unittest.TestCase):
         self.assertGreater(land[1], land[2])
 
 
+class ModelInputView(unittest.TestCase):
+    """The map's "input" layer shows exactly the elevation channel the coarse model gets."""
+
+    def test_same_as_conditioning(self):
+        import types
+        from sp2td import maptiles
+        layout = Layout(SEED, hybrid(25.0))
+        raw = np.zeros((5, 32, 32))
+        raw[3] = 800.0
+        cond = layout.conditioning_raw(raw, -16, 16, -16, 16)[0]
+        w = types.SimpleNamespace(layout=layout, spacing=layout.spacing)
+        # level 5: a tile spans 32 x 32 cells; tile (-1, -1) starts at cell (-32, -32)
+        cells, px = maptiles.input_cells(w, 5, -1, -1)
+        self.assertEqual(px, maptiles.TILE // 32)
+        np.testing.assert_array_equal(cells[16:, 16:], cond[:16, :16])
+        self.assertLess(cond.min(), -299.0)  # the lake is in there
+        p = maptiles.probe(w, (-3 + 0.5) * maptiles.CELL_PX * layout.spacing, -(-5 + 0.5) * maptiles.CELL_PX * layout.spacing)
+        self.assertEqual(p["cell"], [-5, -3])
+        self.assertAlmostEqual(p["inputM"], float(cond[-5 + 16, -3 + 16]), places=0)
+
+
 if __name__ == "__main__":
     unittest.main()

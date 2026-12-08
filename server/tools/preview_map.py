@@ -44,7 +44,8 @@ def mosaic(srv, w, layer, level, cx_km, cz_km, n):
             ms.append((time.perf_counter() - t) * 1000)
             tile = np.frombuffer(out["rgb"], np.uint8).reshape(maptiles.TILE, maptiles.TILE, 3)[::-1]
             img[a * maptiles.TILE:(a + 1) * maptiles.TILE, b * maptiles.TILE:(b + 1) * maptiles.TILE] = tile
-            worst = min(worst, maptiles.QUALITY.index(out["quality"]))
+            if out["quality"] in maptiles.QUALITY:  # the "input" layer is exact at every level
+                worst = min(worst, maptiles.QUALITY.index(out["quality"]))
             final &= out["final"]
     return img, maptiles.QUALITY[worst], final, ms
 

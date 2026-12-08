@@ -1,4 +1,5 @@
-"""Tiles of the in-game map (key M): a satellite-style picture of the world at any zoom, and a tectonic plates view.
+"""Tiles of the in-game map (key M): a satellite-style picture of the world at any zoom, a tectonic plates view, and
+the model input view (the elevation channel the coarse model is conditioned on, one colour per coarse cell).
 
 Levels: at level L one map pixel is 2**L native pixels (30 m x horizontal scale at L 0); a tile is TILE x TILE map
 pixels, tile (tx, ty) starting at native pixel (ty * TILE * 2**L, tx * TILE * 2**L), rows going south.
@@ -39,7 +40,18 @@ LOWRES_LEVELS = 3
 COARSE_LEVELS = 8
 UNIT = 48  # coarse cells per side of a "mapcoarse" job
 QUALITY = ("outline", "coarse", "lowres", "full")
-LAYERS = ("terrain", "plates")
+LAYERS = ("terrain", "plates", "input")
+
+# "input" layer: colour bands of the conditioning elevation (m). The plugin's legend lists the same bands.
+INPUT_BANDS = (
+    (-99999.0, (12, 18, 58)), (-7000.0, (20, 32, 92)), (-6000.0, (28, 52, 128)), (-5000.0, (34, 78, 160)),
+    (-4000.0, (44, 108, 186)), (-3000.0, (62, 140, 206)), (-2000.0, (92, 170, 222)), (-1000.0, (130, 198, 234)),
+    (-200.0, (178, 224, 242)),
+    (0.0, (52, 120, 66)), (100.0, (86, 150, 74)), (250.0, (138, 176, 88)), (500.0, (196, 196, 104)),
+    (1000.0, (220, 170, 86)), (1500.0, (198, 128, 70)), (2000.0, (166, 92, 62)), (3000.0, (132, 74, 70)),
+    (4000.0, (168, 150, 150)), (5000.0, (240, 240, 244)),
+)
+INPUT_SAMPLES = 64  # cells per tile side computed when a tile holds more cells than that
 
 
 def target_quality(level: int) -> int:
@@ -177,6 +189,11 @@ def render(server, w, layer: str, level: int, tx: int, ty: int) -> dict:
     cached = w.map._lru_get(w.map.tiles, key)
     if cached is not None:
         return cached
+    if layer == "input":
+        img = input_image(w, level, tx, ty)
+        out = {"rgb": np.ascontiguousarray(img[::-1]).tobytes(), "quality": "input", "final": True, "queued": 0}
+        w.map._lru_put(w.map.tiles, key, out, 160)
+        return out
 
     p = 2 ** level
     s = w.spacing
@@ -378,6 +395,58 @@ def _vanilla(w, ii, jj, elev, quality):
     idx = np.nonzero(inside)
     elev[idx[0][land], idx[1][land]] = hv[land]
     quality[idx[0][land], idx[1][land]] = 3
+
+
+def input_cells(w, level: int, tx: int, ty: int):
+    """Conditioning elevation (m) of the coarse cells of a tile, and how many map pixels one value covers.
+    A tile at level L spans 2**L cells per side (tiles start on cell borders): up to INPUT_SAMPLES of them every cell
+    is computed; beyond, one cell in every 2**L / INPUT_SAMPLES (the cell under the middle of each block of pixels)."""
+    cells = 2 ** level  # cells per tile side
+    n = min(cells, INPUT_SAMPLES)
+    stride = cells // n
+    r = np.arange(n, dtype=np.int64) * stride + stride // 2
+    ci = ty * cells + r[:, None] * np.ones((1, n), dtype=np.int64)
+    cj = tx * cells + r[None, :] * np.ones((n, 1), dtype=np.int64)
+    return w.layout.conditioning_elevation(ci, cj), TILE // n
+
+
+def input_colours(elev: np.ndarray) -> np.ndarray:
+    bounds = np.array([b for b, _ in INPUT_BANDS[1:]])
+    cols = np.array([c for _, c in INPUT_BANDS], dtype=np.uint8)
+    return cols[np.searchsorted(bounds, elev, side="right")]
+
+
+def input_image(w, level: int, tx: int, ty: int) -> np.ndarray:
+    """One flat colour per coarse cell (the resolution the model sees), with the 0 m line and, when cells are big
+    enough, a faint grid of the cells."""
+    key = ("input", level, tx, ty)
+    cached = w.map._lru_get(w.map.fields, key)
+    if cached is None:
+        cached = input_cells(w, level, tx, ty)
+        w.map._lru_put(w.map.fields, key, cached, 256)
+    elev, px = cached
+    img = np.repeat(np.repeat(input_colours(elev), px, axis=0), px, axis=1).astype(np.float64)
+    if px >= 16:
+        edge = np.zeros(TILE, dtype=bool)
+        edge[::px] = True
+        grid = edge[:, None] | edge[None, :]
+        img[grid] = img[grid] * 0.78
+    if 2 ** level <= INPUT_SAMPLES:  # every cell computed: the 0 m line between cells
+        land = np.repeat(np.repeat(elev > 0.0, px, axis=0), px, axis=1)
+        coast = np.zeros_like(land)
+        coast[:-1] |= land[:-1] != land[1:]
+        coast[:, :-1] |= land[:, :-1] != land[:, 1:]
+        img[coast] = (20, 20, 20)
+    return np.clip(img, 0, 255).astype(np.uint8)
+
+
+def probe(w, x: float, z: float) -> dict:
+    """What the model input view shows at game position (x, z) metres: the cell and its conditioning elevation."""
+    cs = CELL_PX * w.spacing
+    ci, cj = int(np.floor(-z / cs)), int(np.floor(x / cs))
+    e = float(w.layout.conditioning_elevation(np.array([ci]), np.array([cj]))[0])
+    return {"cell": [ci, cj], "cellKm": cs / 1000.0, "inputM": round(e, 1),
+            "modelValue": round(float(np.sign(e) * np.sqrt(abs(e))), 3)}
 
 
 # --- colours -----------------------------------------------------------------------------------------------------------
