@@ -20,6 +20,14 @@ if "--log" in sys.argv:
     except (IndexError, OSError):
         pass
 
+# Cap the native thread pools before numpy / torch / onnxruntime load (sp2td/cpu.py).
+from sp2td import cpu  # noqa: E402
+
+try:
+    cpu.set_thread_pools(int(sys.argv[sys.argv.index("--cpu-threads") + 1]) if "--cpu-threads" in sys.argv else 2)
+except (IndexError, ValueError):
+    cpu.set_thread_pools(2)
+
 from sp2td.server import main  # noqa: E402
 
 if __name__ == "__main__":

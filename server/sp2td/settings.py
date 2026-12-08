@@ -9,7 +9,7 @@ import hashlib
 import json
 from dataclasses import asdict, dataclass, field
 
-GENERATOR = "p6.2"  # bump when the layout code changes what a block looks like: the server then drops cached blocks
+GENERATOR = "p7.0"  # bump when the layout code changes what a block looks like: the server then drops cached blocks
 
 
 def _clamp(v, lo, hi, default):
@@ -56,7 +56,7 @@ class WorldSettings:
     vertical_exaggeration: float = 1.0
     water_bias: float = 0.0
     lake_size_km: float = 25.0
-    plate_size_km: float = 1200.0
+    plate_size_km: float = 5000.0
     tectonic_activity: float = 1.0
     temperature_offset_c: float = 0.0
     humidity: float = 1.0
@@ -77,7 +77,7 @@ class WorldSettings:
             vertical_exaggeration=_clamp(o.get("verticalExaggeration"), 0.25, 3.0, 1.0),
             water_bias=_clamp(o.get("waterBias"), -1.0, 1.0, 0.0),
             lake_size_km=_clamp(o.get("lakeSizeKm"), 1.0, 400.0, 25.0),
-            plate_size_km=_clamp(o.get("plateSizeKm"), 100.0, 8000.0, 1200.0),
+            plate_size_km=_clamp(o.get("plateSizeKm"), 100.0, 8000.0, 5000.0),
             tectonic_activity=_clamp(o.get("tectonicActivity"), 0.0, 3.0, 1.0),
             temperature_offset_c=_clamp(o.get("temperatureOffsetC"), -30.0, 30.0, 0.0),
             humidity=_clamp(o.get("humidity"), 0.1, 3.0, 1.0),

@@ -74,6 +74,10 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   (`maptiles.INPUT_BANDS` = `InputBounds`/`InputColours` no `MapOverlay`); até L6 todas as células, acima 64² amostras por
   tile; `/map/probe?world&x&z` dá o valor sob o cursor. Ilhas vanilla no mapa: `vanilla_heightmap.f32` (mip 0 do slope wind,
   gravado pelo `VanillaFootprint` quando o vento ainda é o do jogo). `tools/preview_map.py` renderiza tiles sem o jogo.
+  CPU (`sp2td/cpu.py`): `run_server.py` limita os pools de threads (OMP/OPENBLAS/MKL/NUMEXPR, `--cpu-threads`, padrão 2)
+  antes de importar NumPy; `server.py` aplica `--cpu-priority` (padrão `below_normal`, `SetPriorityClass`) e
+  `--map-jobs` (semáforo dos renders do mapa, padrão 1; threads do mapa em `THREAD_PRIORITY_LOWEST`); sessões ORT sem
+  spinning (DML: 1 thread intra-op). Plugin: `[Server] CpuPriority`, `CpuThreads` (1..16), `MapCpuJobs` (1..8).
 
 ## Estado das fases
 - P0 scaffold e P1 menu de Mundos: **testados no jogo em 07/12/2026** (Player-prev.log): COMPAT 27/27, 8 patches,
@@ -153,6 +157,28 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   continental p50 271 m (259), p95 1556 (1718), p99 2500 (4456: falta um "Tibete"), oceano interior p50 −4404 (−4592).
   Água "Natural" agora = ~27 % de terra (antes ~46 %); bias −1/−0,5/+0,5/+1 = 78/47/12/3 %. Custo 38 µs/ponto
   (antes 18). `settings.GENERATOR` = "p6.2" (blocos antigos são descartados). Não visto no jogo.
+
+- P7 placas em dois níveis + CPU do servidor: **só offline** (08/12/2026). `tectonics.py`: células finas F =
+  min(P, max(P/4, 800 km)) (Voronoi em grade com jitter) agregadas em placas grandes P por diagrama de potência
+  (peso 1,4·P·u², janela 5×5); microplaca = célula fina perto da borda (`MICRO` 0,15); crosta por célula fina (campo
+  suave + acaso, corte pelo quantil de `p_cont`), então costas dentro de uma placa são margens passivas. Campo perto:
+  as 3 células finas mais próximas (janela 5×5 exata), pesos que zeram antes da troca (subtrai o 4º), arestas Voronoi
+  exatas por célula (`_neighbours`, 10 slots, `adj` em cone na ponta da aresta); misturas para alvo (fossa, antearco) sem
+  ordem (1 − Π(1 − a) para a média ponderada). Campo longe (`_far`): arestas exatas do diagrama de potência por placa
+  grande (`_plate_edges`, 20 slots, 48 candidatos), idade = mistura das 3 placas de menor potência (mesmo truque do 4º).
+  Talude/sopé continental pela mistura de crosta 3× mais larga (`MARGIN`). Sem descontinuidades (teste `Continuity`:
+  passos de 10 m < 25 m). Gradiente entre células de 8,34 km (média sqrt), m/km p99/p99,9: Terra 107/202, P5000 82/150,
+  P1200 109/178, P300 150/257. Calibração v12 (P = 5000, `ours --tag v12 --plate-km 5000 --span-km 40000 --stride 3`,
+  ~4 min): tamanho de placa (√área) p5/10/25/50/75/90 1571/3166/5530/8419/9303/12451 (Terra 2215/3526/6467/7445/7647/
+  10227); terra 29 % (27), crosta continental 35 % (35); interior continental p50/75/90/95/99 225/516/928/1725/3948
+  (259/561/1165/1718/4456); colisão pico 900 m (1196); cordilheira de subducção a 300 km 530 (381); transformante
+  oceânica a 5 km −3572 (−3333); dorsal, arco de ilhas e idade-profundidade batem. Desvios: oceano interior p90 −4145
+  (−3233: faltam platôs/fundo jovem), todas as células p99 3608 (2746: platôs altos demais). Água −1/−0,5/0/+0,5/+1 =
+  80/54/29/16/6 % de terra; bias 0 dá 24–29 % de P300 a P5000. Custo ~45 µs/ponto. Slider "Plate size" 300–8000 km,
+  padrão 5000 (como a Terra; mundos salvos mantêm o valor). `GENERATOR` = "p7.0", servidor 0.9.0 (API 5).
+  CPU: medido com 96 tiles do mapa sobre a árvore de processos (o python.exe do venv é um lançador; o servidor roda
+  num processo filho): antes 62–73 threads, prioridade normal, 0,10 núcleo médio, p95 0,29; agora 14–19
+  threads, abaixo do normal, 0,10 / 0,24; ocioso 0 nos dois. Desconexão do cliente não loga mais traceback.
 
 ## Fatos do jogo usados (verificados no decompile)
 - Menu: `MainMenuUIScript.Start` carrega `Xml/MainMenu/MainMenuUI`; campo privado `_context` (WidgetContext);

@@ -146,7 +146,7 @@ namespace SP2TerrainDiffusion.Ui
         private void BuildTectonicsClimate()
         {
             builder.Header("Tectonics & climate");
-            Slide("Plate size", "Typical size of the tectonic plates. Mountain ranges and trenches form where plates meet.",
+            Slide("Plate size", "Size of the large tectonic plates (the Earth's are about 5000 km); small plates and microplates form between them. Mountain ranges and trenches form where plates meet.",
                 WorldLimits.PlateSizeKm, draft.PlateSizeKm, x => x.ToString("0", Inv) + " km", x => draft.PlateSizeKm = x);
             Slide("Tectonic activity", "0 = old, worn-down continents. 2 = young, high, sharp mountain ranges.",
                 WorldLimits.TectonicActivity, draft.TectonicActivity, x => "x" + x.ToString("0.0", Inv), x => draft.TectonicActivity = x);

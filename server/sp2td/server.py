@@ -33,11 +33,11 @@ from urllib.parse import parse_qs, urlparse
 
 import numpy as np
 
-from . import backend_onnx, backend_torch, blocks, maptiles, models, profiles
+from . import backend_onnx, backend_torch, blocks, cpu, maptiles, models, profiles
 from .pipeline import Layout, make_pipeline_class
 from .settings import WorldSettings
 
-VERSION = "0.8.0"
+VERSION = "0.9.0"
 API = 5
 log = logging.getLogger("sp2td")
 
@@ -593,7 +593,11 @@ def make_handler(server: Server):
                     return self._map_tile(q)
                 if url.path == "/map/probe":
                     w = self._world(q.get("world"))
-                    return w and self._json(200, maptiles.probe(w, float(q["x"]), float(q["z"])))
+                    if w is None:
+                        return
+                    with cpu.map_job():
+                        value = maptiles.probe(w, float(q["x"]), float(q["z"]))
+                    return self._json(200, value)
                 if url.path == "/map/info":
                     w = self._world(q.get("world"))
                     return w and self._json(200, {
@@ -602,6 +606,8 @@ def make_handler(server: Server):
                         "lowresLevels": maptiles.LOWRES_LEVELS, "coarseLevels": maptiles.COARSE_LEVELS,
                         "plateSizeKm": w.settings.plate_size_km})
                 self._json(404, {"error": f"unknown path {url.path}"})
+            except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+                pass  # the client stopped waiting (the plugin's short /health probes while the model loads)
             except Exception as e:
                 log.error("[HTTP] GET %s failed: %s\n%s", self.path, e, traceback.format_exc())
                 self._json(500, {"error": str(e)})
@@ -685,7 +691,8 @@ def make_handler(server: Server):
                 self.end_headers()
                 return
             t = time.perf_counter()
-            out = maptiles.render(server, w, layer, level, tx, ty)
+            with cpu.map_job():  # lowest-priority thread, a few at a time: the game keeps its cores
+                out = maptiles.render(server, w, layer, level, tx, ty)
             data = out["rgb"]
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
@@ -723,6 +730,8 @@ def make_handler(server: Server):
                 self._json(404, {"error": f"unknown path {url.path}"})
             except KeyError as e:
                 self._json(400, {"error": f"missing field {e}"})
+            except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+                pass  # the client stopped waiting
             except Exception as e:
                 log.error("[HTTP] POST %s failed: %s\n%s", self.path, e, traceback.format_exc())
                 self._json(500, {"error": str(e)})
@@ -748,6 +757,11 @@ def main(argv=None):
     ap.add_argument("--memory-cache-mb", type=int, default=1024, help="the pipeline's in-memory tile cache")
     ap.add_argument("--block-timeout", type=float, default=180.0, help="seconds a /block request waits")
     ap.add_argument("--log", default="", help="log file (without it the log is printed)")
+    ap.add_argument("--cpu-priority", default="below_normal", choices=list(cpu.PRIORITY_CLASSES),
+                    help="process priority against the game")
+    ap.add_argument("--cpu-threads", type=int, default=2,
+                    help="most threads of NumPy / PyTorch / ONNX Runtime (read by run_server.py; 0 = their defaults)")
+    ap.add_argument("--map-jobs", type=int, default=1, help="map tiles drawn on the CPU at the same time")
     args = ap.parse_args(argv)
 
     handlers = []
@@ -764,6 +778,7 @@ def main(argv=None):
     except OSError as e:
         log.error("[PY] port %d is taken (%s): another server is probably running", args.port, e)
         sys.exit(2)
+    log.info("[PY] CPU: %s", cpu.apply(args.cpu_priority, args.map_jobs))
     server = Server(args)
     httpd.RequestHandlerClass = make_handler(server)
     log.info("[PY] SP2 Terrain Diffusion server %s on 127.0.0.1:%d, pid %d, profile %s, parent %s", VERSION, args.port,

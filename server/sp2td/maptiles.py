@@ -549,7 +549,7 @@ def _plates_image(w, level, tx, ty, elev, pixel_m) -> np.ndarray:
     for c in tect.plate_centres(x0 - pad, x0 + span + pad, z1 - span - pad, z1 + pad):
         cx = (c["x"] - x0) / pixel_km
         cy = (z1 - c["z"]) / pixel_km
-        length = 0.3 * tect.P * np.hypot(c["vx"], c["vz"]) / pixel_km
+        length = 0.3 * c["size"] * np.hypot(c["vx"], c["vz"]) / pixel_km
         if length < 10:
             continue
         length = min(length, 160.0)

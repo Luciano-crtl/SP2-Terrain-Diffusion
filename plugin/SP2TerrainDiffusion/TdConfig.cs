@@ -39,6 +39,9 @@ namespace SP2TerrainDiffusion
         public static ConfigEntry<string> ServerFolder;
         public static ConfigEntry<int> ServerPort;
         public static ConfigEntry<string> ServerProfile;
+        public static ConfigEntry<string> ServerCpuPriority;
+        public static ConfigEntry<int> ServerCpuThreads;
+        public static ConfigEntry<int> ServerMapJobs;
         public static ConfigEntry<int> PregenRadius;
         public static ConfigEntry<float> ServerStartTimeout;
         public static ConfigEntry<float> BlockRequestTimeout;
@@ -137,6 +140,13 @@ namespace SP2TerrainDiffusion
                 "Local port of the generator server (127.0.0.1 only). A server already answering there is used as it is.");
             ServerProfile = config.Bind("Server", "Profile", "auto",
                 "VRAM profile of the generator: auto, or a name from server/sp2td/profiles.py. Read when the server starts.");
+            ServerCpuPriority = config.Bind("Server", "CpuPriority", "below_normal",
+                "Priority of the generator process against the game: below_normal (default), idle or normal. The server never runs on the game's " +
+                "main thread, but it shares the CPU cores with it; below normal, the game always wins a busy core. Read when the server starts.");
+            ServerCpuThreads = config.Bind("Server", "CpuThreads", 2,
+                "Most CPU threads the generator's numeric libraries (NumPy, PyTorch, ONNX Runtime) use at once. 1..16. Read when the server starts.");
+            ServerMapJobs = config.Bind("Server", "MapCpuJobs", 1,
+                "Map tiles (key M) the server draws on the CPU at the same time, on its lowest-priority threads. 1..8. Read when the server starts.");
             PregenRadius = config.Bind("Server", "PregenRadius", 2,
                 "Blocks (15.4 km each) generated around the start when a world is picked in the menu: 1 = 3x3, 2 = 5x5 (77 km square). 0..16.");
             ServerStartTimeout = config.Bind("Server", "StartTimeoutSeconds", 120f,

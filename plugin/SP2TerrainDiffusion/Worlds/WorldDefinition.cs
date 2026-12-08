@@ -42,7 +42,7 @@ namespace SP2TerrainDiffusion.Worlds
         public static readonly Range WaterBias = new Range(-1f, 1f, 0f, 40);
         // Water beyond the farthest vanilla island, in km (Vanilla + procedural only).
         public static readonly Range LakeSizeKm = new Range(5f, 200f, 25f, 39);
-        public static readonly Range PlateSizeKm = new Range(300f, 4000f, 1200f, 37);
+        public static readonly Range PlateSizeKm = new Range(300f, 8000f, 5000f, 77);
         public static readonly Range TectonicActivity = new Range(0f, 2f, 1f, 20);
         public static readonly Range TemperatureOffsetC = new Range(-20f, 20f, 0f, 40);
         public static readonly Range Humidity = new Range(0.25f, 2f, 1f, 35);

@@ -22,8 +22,10 @@ Work in progress. Done so far:
   `server\tools\previews`).
 - The plates are calibrated against the real Earth (`server\tools\earth_calibration.py`, with ETOPO 2022, PB2002 plate
   boundaries and CRUST1.0): elevation across collisions, subduction zones, island arcs, ridges, rifts and transforms, the
-  ocean age-depth curve, how high continents and how deep oceans are, and the land fraction (Water slider at Natural =
-  ~27% land, like the Earth).
+  ocean age-depth curve, how high continents and how deep oceans are, the land fraction (Water slider at Natural =
+  ~27% land, like the Earth) and the spread of plate sizes. Plates come in two levels: large plates (the Plate size
+  slider; ~5000 km, the default, matches the Earth) made of smaller cells, with a few big plates, many small ones and
+  microplates along their borders. Continents are not plates: they ride inside them, so most coasts are quiet margins.
 
 - World map in flight (key M, `[Map] Key`): satellite-style view of the generated world, sharper as you zoom in (30 m per
   pixel at the closest level), a tectonic plates view (borders by kind, plate motion arrows), and a model input view (the elevation channel the
@@ -41,7 +43,17 @@ that already answers there, so a plugin reload (F6) keeps the loaded model. It s
 server\.venv\Scripts\python.exe -I server\run_server.py --port 47860
 ```
 Its log: `BepInEx\TerrainDiffusion\server.log` when started by the game. Blocks: `BepInEx\TerrainDiffusion\worlds\<id>\blocks`
-(dropped and made again when the world's settings change).
+(dropped and made again when the world's settings change or the generator changes).
+
+The server is its own process, so it never runs on the game's main thread; what it does to share the CPU with the game
+(SimplePlanes 2 is mostly limited by its main thread) is set in `[Server]`:
+- `CpuPriority` (`below_normal`, also `idle` or `normal`): Windows priority of the server process; map tile threads
+  run at the lowest thread priority on top of that.
+- `CpuThreads` (2, 1..16): threads the numeric libraries (NumPy/BLAS, OpenMP, ONNX Runtime) may use; ONNX Runtime
+  threads do not spin while waiting. By hand, `run_server.py --cpu-threads 0` leaves the libraries' defaults (all cores).
+- `MapCpuJobs` (1, 1..8): map tiles rendered on the CPU at the same time.
+
+The server reads them when it starts: quit the game (or stop the server) after changing them.
 
 Layout tests (no model needed): `server\.venv\Scripts\python.exe -m unittest discover -s server\tests`.
 

@@ -80,8 +80,15 @@ def make_session(path, provider: str = "dml", fixed_dims: dict | None = None, th
     so = ort.SessionOptions()
     so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
     so.log_severity_level = 3
+    from . import cpu
+
+    if not threads and provider == "dml" and cpu.threads():
+        threads = 1  # the graph runs on the GPU; the CPU side only feeds it
     if threads:
         so.intra_op_num_threads = threads
+    if cpu.threads():
+        so.add_session_config_entry("session.intra_op.allow_spinning", "0")  # no busy-waiting workers
+        so.add_session_config_entry("session.inter_op.allow_spinning", "0")
     for name, value in (fixed_dims or {}).items():
         so.add_free_dimension_override_by_name(name, int(value))
     if provider == "dml":

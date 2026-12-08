@@ -47,6 +47,8 @@ BIN_KM = 10.0
 MAX_KM = 1500.0
 EDGES = np.arange(-MAX_KM, MAX_KM + BIN_KM, BIN_KM)
 RIDGE_EDGES = np.arange(0.0, 4000.0 + 25.0, 25.0)
+MIN_BIN = 60  # samples a distance bin needs for its median to be drawn (fewer: a plate or two, not a profile)
+SIZE_Q = (0.05, 0.1, 0.25, 0.5, 0.75, 0.9)
 CATEGORIES = ("collision", "sub_cont", "sub_ocean", "ocb", "ridge", "rift", "otf", "ctf")
 OCEANIC_CRUST = {"A0", "A1", "B-", "V1", "Y3"}
 
@@ -57,6 +59,43 @@ def to_xyz(lat, lon):
     la = np.radians(lat)
     lo = np.radians(lon)
     return np.stack([np.cos(la) * np.cos(lo), np.cos(la) * np.sin(lo), np.sin(la)], axis=-1)
+
+
+def earth_plate_areas() -> np.ndarray:
+    """Areas (km2) of the 52 PB2002 plates, from their outlines (spherical polygons)."""
+    plates, cur, pts = [], None, []
+    for line in (DATA / "PB2002_plates.dig.txt").read_text().splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith("***"):
+            plates.append(np.array(pts))
+            cur, pts = None, []
+        elif cur is None:
+            cur = line
+        else:
+            lo, la = line.split(",")
+            pts.append((float(lo), float(la)))
+    out = []
+    for poly in plates:
+        lam = np.radians(poly[:, 0])
+        phi = np.radians(poly[:, 1])
+        dl = (np.diff(lam) + np.pi) % (2 * np.pi) - np.pi
+        a = np.sum(dl * (np.sin(phi[:-1]) + np.sin(phi[1:])) / 2.0)
+        wind = np.sum(dl)
+        if abs(wind) > np.pi:  # around a pole
+            a -= np.sign(wind) * 2.0 * np.pi * (1.0 if np.mean(phi) > 0 else -1.0)
+        a = abs(a) % (4 * np.pi)
+        out.append(min(a, 4 * np.pi - a) * R_EARTH ** 2)
+    return np.array(out)
+
+
+def size_quantiles(areas: np.ndarray) -> np.ndarray:
+    """Area-weighted quantiles of the plates' sqrt(area) (km): the size of the plate a random point is on."""
+    sizes = np.sqrt(areas)
+    o = np.argsort(sizes)
+    w = np.cumsum(areas[o]) / areas.sum()
+    return np.array([sizes[o][min(np.searchsorted(w, q), sizes.size - 1)] for q in SIZE_Q])
 
 
 def binned(dist, value, edges):
@@ -73,7 +112,7 @@ def binned(dist, value, edges):
     for b in range(n):
         v = value[starts[b]:ends[b]]
         out[3, b] = v.size
-        if v.size >= 20:
+        if v.size >= MIN_BIN:
             out[0, b], out[1, b], out[2, b] = np.percentile(v, [50, 25, 75])
     return out
 
@@ -267,7 +306,7 @@ def run_ours(args):
     tect = Tectonics(args.seed, s)
     k = EARTH_TO_GAME * s.horizontal_scale  # game km per Earth km
     span = args.span_km
-    n = int(span / (EARTH_CELL_KM * k))
+    n = int(span / (EARTH_CELL_KM * k * args.stride))
     xs = (np.arange(n) + 0.5) * span / n - span / 2
     elevs, views = [], []
     t0 = time.perf_counter()
@@ -278,6 +317,12 @@ def run_ours(args):
     e = np.concatenate(elevs)
     v = {key: np.concatenate([w[key].ravel() for w in views]) for key in views[0]}
     print(f"ours: {n}x{n} cells over {span:.0f} km in {time.perf_counter() - t0:.0f}s")
+    # Plate sizes: plates that touch the edge of the area are left out.
+    lab = np.concatenate([tect.plate_label(*np.meshgrid(xs[::2], -xs[row])) for row in
+                          np.array_split(np.arange(n)[::2], max(1, n // 200))]).reshape(-1, xs[::2].size)
+    edge = np.unique(np.concatenate([lab[0], lab[-1], lab[:, 0], lab[:, -1]]))
+    labs, counts = np.unique(lab, return_counts=True)
+    plate_areas = counts[~np.isin(labs, edge)] * (2.0 * span / n / k) ** 2
 
     d = v["border_km"] / k  # Earth km
     conv, c1, c2, over = v["conv"], v["cont"], v["cont2"], v["over"]
@@ -297,7 +342,7 @@ def run_ours(args):
     sign[(cat == "sub_ocean") & (over < 0.5)] = -1.0
     signed = sign * d
 
-    res = {"edges": EDGES, "ridge_edges": RIDGE_EDGES, "earth_to_game": k}
+    res = {"edges": EDGES, "ridge_edges": RIDGE_EDGES, "earth_to_game": k, "plate_areas": plate_areas}
     for c in CATEGORIES:
         sel = cat == c
         dd = signed[sel] if c in ("collision", "sub_cont", "sub_ocean", "ocb") else np.abs(signed[sel])
@@ -343,6 +388,10 @@ def features(prof, edges, positive_only=False):
 def summary(res, label):
     print(f"\n== {label}: land {res['land_fraction'] * 100:.0f}% of cells, continental crust "
           f"{res['cont_fraction'] * 100:.0f}%, land on continental crust {res['land_on_cont'] * 100:.0f}%")
+    if "plate_areas" in res:
+        print("  plate size (sqrt area, Earth km) a point is on, p" + "/".join(str(int(x * 100)) for x in SIZE_Q) + ": " +
+              " ".join(f"{x:.0f}" for x in size_quantiles(res["plate_areas"])) +
+              f"   ({res['plate_areas'].size} plates)")
     q = res["percentiles"]
     print("  interior continental p" + "/".join(str(int(a)) for a in q) + ": " +
           " ".join(f"{x:.0f}" for x in res["interior_cont"]))
@@ -380,6 +429,7 @@ def run_compare(args):
 
     earth = dict(np.load(OUT / "earth.npz"))
     ours = dict(np.load(OUT / f"ours_{args.tag}.npz"))
+    earth["plate_areas"] = earth_plate_areas()
     summary(earth, "Earth")
     summary(ours, f"ours ({args.tag})")
     table(earth, "Earth")
@@ -410,10 +460,11 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("what", choices=["earth", "ours", "compare"])
     p.add_argument("--seed", type=int, default=12345)
-    p.add_argument("--plate-km", type=float, default=1200.0)
+    p.add_argument("--plate-km", type=float, default=5000.0)
     p.add_argument("--activity", type=float, default=1.0)
     p.add_argument("--water-bias", type=float, default=0.0)
     p.add_argument("--span-km", type=float, default=12000.0, help="side of the synthetic area (game km)")
+    p.add_argument("--stride", type=int, default=1, help="sample every n-th coarse cell (big areas)")
     p.add_argument("--tag", default="current")
     p.add_argument("--out", default=str(OUT))
     a = p.parse_args(argv)
