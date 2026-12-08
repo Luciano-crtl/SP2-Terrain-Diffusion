@@ -9,7 +9,7 @@ import hashlib
 import json
 from dataclasses import asdict, dataclass, field
 
-GENERATOR = "p7.0"  # bump when the layout code changes what a block looks like: the server then drops cached blocks
+GENERATOR = "p7.1"  # bump when the layout code changes what a block looks like: the server then drops cached blocks
 
 
 def _clamp(v, lo, hi, default):
@@ -57,6 +57,7 @@ class WorldSettings:
     water_bias: float = 0.0
     lake_size_km: float = 25.0
     plate_size_km: float = 5000.0
+    sub_plate_km: float = 1250.0  # size of the small plates the large ones are made of (capped by plate_size_km)
     tectonic_activity: float = 1.0
     temperature_offset_c: float = 0.0
     humidity: float = 1.0
@@ -78,6 +79,7 @@ class WorldSettings:
             water_bias=_clamp(o.get("waterBias"), -1.0, 1.0, 0.0),
             lake_size_km=_clamp(o.get("lakeSizeKm"), 1.0, 400.0, 25.0),
             plate_size_km=_clamp(o.get("plateSizeKm"), 100.0, 8000.0, 5000.0),
+            sub_plate_km=_clamp(o.get("subPlateKm"), 25.0, 8000.0, 1250.0),
             tectonic_activity=_clamp(o.get("tectonicActivity"), 0.0, 3.0, 1.0),
             temperature_offset_c=_clamp(o.get("temperatureOffsetC"), -30.0, 30.0, 0.0),
             humidity=_clamp(o.get("humidity"), 0.1, 3.0, 1.0),
@@ -99,5 +101,5 @@ class WorldSettings:
     def describe(self) -> str:
         z = ", ".join(f"{q.kind} '{q.name}' {q.size_km:g} km" for q in self.zones) or "none"
         return (f"{self.mode}, scale {self.horizontal_scale:g}x{self.vertical_exaggeration:g}, water {self.water_bias:+g}, "
-                f"plates {self.plate_size_km:g} km x{self.tectonic_activity:g}, {self.temperature_offset_c:+g} C, "
+                f"plates {self.plate_size_km:g}/{self.sub_plate_km:g} km x{self.tectonic_activity:g}, {self.temperature_offset_c:+g} C, "
                 f"humidity {self.humidity:g}, wind from {self.prevailing_wind_deg:g}; zones: {z}")

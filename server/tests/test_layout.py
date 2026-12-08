@@ -156,14 +156,14 @@ class Continuity(unittest.TestCase):
 
     def test_no_steps(self):
         rng = np.random.default_rng(7)
-        for plate_km in (300.0, 5000.0):
-            t = Tectonics(SEED, WorldSettings(plate_size_km=plate_km))
+        for plate_km, sub_km in ((300.0, 300.0), (200.0, 50.0), (5000.0, 1250.0)):
+            t = Tectonics(SEED, WorldSettings(plate_size_km=plate_km, sub_plate_km=sub_km))
             for _ in range(2):
                 a = rng.uniform(0.0, np.pi)
                 x0, z0 = rng.uniform(-2.0 * plate_km, 2.0 * plate_km, 2)
                 d = np.arange(0.0, 300.0, 0.01)
                 e = t.elevation(x0 + d * np.cos(a), z0 + d * np.sin(a))
-                self.assertLess(float(np.abs(np.diff(e)).max()), 25.0, f"plates {plate_km:g} km")
+                self.assertLess(float(np.abs(np.diff(e)).max()), 25.0, f"plates {plate_km:g}/{sub_km:g} km")
 
 
 class ModelInputView(unittest.TestCase):

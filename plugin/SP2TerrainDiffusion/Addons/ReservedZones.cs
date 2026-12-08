@@ -91,6 +91,7 @@ namespace SP2TerrainDiffusion.Addons
                 { "waterBias", w.WaterBias },
                 { "lakeSizeKm", w.LakeSizeKm },
                 { "plateSizeKm", w.PlateSizeKm },
+                { "subPlateKm", w.SubPlateKm },
                 { "tectonicActivity", w.TectonicActivity },
                 { "temperatureOffsetC", w.TemperatureOffsetC },
                 { "humidity", w.Humidity },

@@ -57,6 +57,7 @@ def main(argv=None):
     p.add_argument("--lake-km", type=float, default=5.0)
     p.add_argument("--water-bias", type=float, default=0.0)
     p.add_argument("--plate-km", type=float, default=5000.0)
+    p.add_argument("--sub-km", type=float, default=1250.0, help="sub-plate size (capped by --plate-km)")
     p.add_argument("--activity", type=float, default=1.0)
     p.add_argument("--hscale", type=float, default=1.0)
     p.add_argument("--vscale", type=float, default=1.0)

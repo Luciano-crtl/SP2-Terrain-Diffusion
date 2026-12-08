@@ -179,6 +179,15 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   CPU: medido com 96 tiles do mapa sobre a árvore de processos (o python.exe do venv é um lançador; o servidor roda
   num processo filho): antes 62–73 threads, prioridade normal, 0,10 núcleo médio, p95 0,29; agora 14–19
   threads, abaixo do normal, 0,10 / 0,24; ocioso 0 nos dois. Desconexão do cliente não loga mais traceback.
+  Fila da GPU: jobs têm `wanted_until`; os do mapa expiram em 30 s (`MAP_JOB_TTL`) e fechar o mapa manda
+  `POST /map/cancel` (tira da fila os jobs do mapa que ninguém mais pediu). Servidor 0.9.2.
+- Sub-placas (08/12/2026, **só offline**): F = min(P, `sub_plate_km`) (slider "Sub-plate size" 25–2000 km, padrão
+  1250; "Plate size" agora 100–8000). Abaixo de `BELT_ROOM_KM` (870 km da Terra) as larguras das bordas e a curva
+  idade-profundidade encolhem por g = F/870 (piso `BELT_MIN` 0,5); colisão × g^0,25; mistura entre células ≥ 10 km;
+  ruído da costa ≥ 40 km da Terra. P5000/F1250 = idêntico ao p7.0 (0,0 m), então a calibração v12 vale.
+  Gradiente entre células grossas (m por km da Terra, p99/p99,9): Terra 107/202, P5000 53/129, P1500/F300 141/312,
+  P200/F200 213/331, P200/F50 276/397 (mais costas por área: mais íngreme que a Terra mesmo sem encolher as bordas,
+  252/370). `GENERATOR` = "p7.1". Testes 11/11 (o `Continuity` inclui 200/50).
 
 ## Fatos do jogo usados (verificados no decompile)
 - Menu: `MainMenuUIScript.Start` carrega `Xml/MainMenu/MainMenuUI`; campo privado `_context` (WidgetContext);

@@ -42,7 +42,9 @@ namespace SP2TerrainDiffusion.Worlds
         public static readonly Range WaterBias = new Range(-1f, 1f, 0f, 40);
         // Water beyond the farthest vanilla island, in km (Vanilla + procedural only).
         public static readonly Range LakeSizeKm = new Range(5f, 200f, 25f, 39);
-        public static readonly Range PlateSizeKm = new Range(300f, 8000f, 5000f, 77);
+        public static readonly Range PlateSizeKm = new Range(100f, 8000f, 5000f, 79);
+        // The small plates the large ones are made of; the generator caps it at the plate size (then: one level).
+        public static readonly Range SubPlateKm = new Range(25f, 2000f, 1250f, 79);
         public static readonly Range TectonicActivity = new Range(0f, 2f, 1f, 20);
         public static readonly Range TemperatureOffsetC = new Range(-20f, 20f, 0f, 40);
         public static readonly Range Humidity = new Range(0.25f, 2f, 1f, 35);
@@ -72,6 +74,7 @@ namespace SP2TerrainDiffusion.Worlds
 
         // Tectonics and climate
         public float PlateSizeKm = WorldLimits.PlateSizeKm.Default;
+        public float SubPlateKm = WorldLimits.SubPlateKm.Default;
         public float TectonicActivity = WorldLimits.TectonicActivity.Default;
         public float TemperatureOffsetC = WorldLimits.TemperatureOffsetC.Default;
         public float Humidity = WorldLimits.Humidity.Default;
@@ -110,7 +113,7 @@ namespace SP2TerrainDiffusion.Worlds
             sb.Append("v").Append(FormatVersion).Append('|').Append(Seed).Append('|').Append(Mode);
             foreach (float v in new[]
                      {
-                         HorizontalScale, VerticalExaggeration, WaterBias, LakeSizeKm, PlateSizeKm, TectonicActivity,
+                         HorizontalScale, VerticalExaggeration, WaterBias, LakeSizeKm, PlateSizeKm, SubPlateKm, TectonicActivity,
                          TemperatureOffsetC, Humidity, PrevailingWindDeg, AirportDensity, RoadDensity, VillageDensity,
                      })
                 sb.Append('|').Append(v.ToString("R", CultureInfo.InvariantCulture));
@@ -128,6 +131,7 @@ namespace SP2TerrainDiffusion.Worlds
             WaterBias = WorldLimits.WaterBias.Clamp(WaterBias);
             LakeSizeKm = WorldLimits.LakeSizeKm.Clamp(LakeSizeKm);
             PlateSizeKm = WorldLimits.PlateSizeKm.Clamp(PlateSizeKm);
+            SubPlateKm = WorldLimits.SubPlateKm.Clamp(SubPlateKm);
             TectonicActivity = WorldLimits.TectonicActivity.Clamp(TectonicActivity);
             TemperatureOffsetC = WorldLimits.TemperatureOffsetC.Clamp(TemperatureOffsetC);
             Humidity = WorldLimits.Humidity.Clamp(Humidity);
@@ -161,6 +165,7 @@ namespace SP2TerrainDiffusion.Worlds
                 { "tectonicsClimate", new Dictionary<string, object>
                     {
                         { "plateSizeKm", PlateSizeKm },
+                        { "subPlateKm", SubPlateKm },
                         { "tectonicActivity", TectonicActivity },
                         { "temperatureOffsetC", TemperatureOffsetC },
                         { "humidity", Humidity },
@@ -199,6 +204,7 @@ namespace SP2TerrainDiffusion.Worlds
 
             Dictionary<string, object> tc = MiniJson.Obj(json, "tectonicsClimate");
             w.PlateSizeKm = F(tc, "plateSizeKm", w.PlateSizeKm);
+            w.SubPlateKm = F(tc, "subPlateKm", w.SubPlateKm);
             w.TectonicActivity = F(tc, "tectonicActivity", w.TectonicActivity);
             w.TemperatureOffsetC = F(tc, "temperatureOffsetC", w.TemperatureOffsetC);
             w.Humidity = F(tc, "humidity", w.Humidity);

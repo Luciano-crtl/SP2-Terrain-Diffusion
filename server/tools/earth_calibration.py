@@ -301,7 +301,7 @@ def run_ours(args):
     from sp2td.tectonics import Tectonics
 
     OUT.mkdir(parents=True, exist_ok=True)
-    s = WorldSettings(mode="ProceduralOnly", plate_size_km=args.plate_km, tectonic_activity=args.activity,
+    s = WorldSettings(mode="ProceduralOnly", plate_size_km=args.plate_km, sub_plate_km=args.sub_km, tectonic_activity=args.activity,
                       water_bias=args.water_bias)
     tect = Tectonics(args.seed, s)
     k = EARTH_TO_GAME * s.horizontal_scale  # game km per Earth km
@@ -461,6 +461,7 @@ def main(argv=None):
     p.add_argument("what", choices=["earth", "ours", "compare"])
     p.add_argument("--seed", type=int, default=12345)
     p.add_argument("--plate-km", type=float, default=5000.0)
+    p.add_argument("--sub-km", type=float, default=1250.0, help="sub-plate size (capped by --plate-km)")
     p.add_argument("--activity", type=float, default=1.0)
     p.add_argument("--water-bias", type=float, default=0.0)
     p.add_argument("--span-km", type=float, default=12000.0, help="side of the synthetic area (game km)")

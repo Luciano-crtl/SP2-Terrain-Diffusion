@@ -2,7 +2,7 @@
 
 Two levels of cells, both seen through the same domain warp so borders are curved:
 
-- Fine cells: a jittered-grid Voronoi diagram of size F = min(P, max(P / 4, 800 km)) (P = PlateSizeKm). They are the
+- Fine cells: a jittered-grid Voronoi diagram of size F = min(P, SubPlateKm) (P = PlateSizeKm). They are the
   pieces plates are made of. Each has its crust, continental or oceanic, from a smooth field plus a little chance, so
   continents span several cells, sit inside plates (their coasts are then passive margins, not borders) and sometimes
   cross plate borders (collisions, rifts). Each continental cell has its interior level.
@@ -50,7 +50,12 @@ _PCU = np.array([du for du in range(-3, 4) for dv in range(-3, 4) if (du, dv) !=
 _PCV = np.array([dv for du in range(-3, 4) for dv in range(-3, 4) if (du, dv) != (0, 0)])
 _PNB = 20  # edge slots per large plate (a big plate among small ones has a dozen or more)
 
-FINE_MIN_KM = 800.0  # fine cells are never smaller than this (unless the plates are): border belts need room
+# Border belts are Earth cross-sections (hundreds of km wide). They need fine cells of at least this size (Earth km);
+# smaller cells shrink every belt and the ocean floor's age-depth curve by the same factor (a miniature Earth).
+BELT_ROOM_KM = 870.0
+# ... but never below this factor: narrower belts with the same heights are steeper than any of the Earth's 8 km cells
+# (what the model was trained on), so it would not follow them.
+BELT_MIN = 0.5
 WEIGHT = 1.4  # power-diagram weight of a large plate: WEIGHT * P * u ** WEIGHT_POW
 WEIGHT_POW = 2.0
 MICRO = 0.15  # chance that a fine cell near a large plate's border is a plate of its own
@@ -91,7 +96,7 @@ class Tectonics:
         self.seed = int(seed) & 0x7FFFFFFF
         self.s = settings
         self.P = float(settings.plate_size_km)
-        self.F = float(min(self.P, max(0.25 * self.P, FINE_MIN_KM)))
+        self.F = float(min(self.P, settings.sub_plate_km))
         self.two_level = self.F < 0.999 * self.P
         self.activity = float(settings.tectonic_activity)
         bias = float(settings.water_bias)  # +1 = more water
@@ -99,12 +104,17 @@ class Tectonics:
         # bias 0 = the Earth (~27% land within 60 degrees of the equator); -1 = mostly land, +1 = scattered islands.
         self.p_cont = float(np.clip(0.37 - (0.27 if bias > 0 else 0.5) * bias, 0.05, 0.87))
         self.coast = 0.69 + 0.1 * bias
-        self.border_w = float(np.clip(0.07 * self.F, 30.0, 160.0))  # km: belts drawn along borders on the map
         # Game km per Earth km: a coarse cell of the 30 m model is ~8.34 km of the Earth it was trained on (9 ETOPO
         # 30" pixels) and 7.68 km x horizontal scale of ours. Border profiles are Earth measurements in Earth km.
         self.k = EARTH_KM * float(settings.horizontal_scale)
-        self.blend = float(np.clip(0.05 * self.F, 30.0 * self.k, 100.0 * self.k))  # cell interiors blend over this
-        self.reach = float(min(1.0, 0.6 * self.F / self.k / 1100.0))  # long belts shrink with small cells
+        # Belt scale: 1 for fine cells of BELT_ROOM_KM or more, smaller below (all belt widths x g).
+        self.g = float(np.clip(self.F / self.k / BELT_ROOM_KM, BELT_MIN, 1.0))
+        g = self.g
+        self.border_w = float(np.clip(0.07 * self.F, 30.0 * g, 160.0))  # km: belts drawn along borders on the map
+        # Cell interiors blend over this (never below ~1.3 coarse cells of the model: finer steps only alias).
+        self.blend = float(np.clip(0.05 * self.F, max(30.0 * self.k * g, 10.0), 100.0 * self.k))
+        # Long belts shrink with small cells (in belt units: cells below BELT_ROOM_KM count as BELT_ROOM_KM).
+        self.reach = float(min(1.0, 0.6 * max(self.F / self.k, BELT_ROOM_KM) / 1100.0))
         # Lakes reserve a ring of continent around them (the giant lake is a lake, not a bay of an ocean).
         self.rings = [(z, z.size_km) for z in settings.zones if z.kind == "lake"]
         self.crust_cut = self._crust_cut()
@@ -441,7 +451,7 @@ class Tectonics:
             out = np.maximum(np.maximum(e["t0"][r] - t, t - e["t1"][r]), 0.0)
             sd = -(rx * nx + rz * ny)  # > 0 on the plate's side
             dseg = np.where(e["ok"][r], np.hypot(sd, out), np.inf)  # km to each edge of the plate
-            dist = dseg / k + (1.0 - e["ridge"][r]) ** 2 * 4000.0
+            dist = dseg / k / self.g + (1.0 - e["ridge"][r]) ** 2 * 4000.0  # belt units (Earth km / g)
             ages[j] = np.minimum(dist.min(axis=1), e["age"][r])
             if j == 0:  # the plate the point is in: its nearest border and nearest ridge
                 i = np.argmin(dseg, axis=1)
@@ -485,7 +495,7 @@ class Tectonics:
         F, k = self.F, self.k
         n = self._near(xk, zk)
         wk = n.wk  # blending weights of the nearest cells (continuous everywhere, also where three cells meet)
-        s = n.s
+        s = n.s / self.g  # belt units: Earth km, stretched when the cells are smaller than the belts need
         ca, cb = n.ca, n.cb
         member = n.adj * n.w * n.diff * ~n.dup
         # Strength of each border (heavy-tailed: most belts are modest, a few are Himalayas), and which plate rides up.
@@ -523,7 +533,8 @@ class Tectonics:
         cont = (wk * n.own["crust"]).sum(axis=0)
         # Water on continental crust is an inland or marginal sea (a few hundred metres), not abyssal ocean.
         ocean += (-380.0 + 250.0 * fbm(xk / (200.0 * k), zk / (200.0 * k), self.seed, 28, 3) - ocean) * cont ** 2
-        extra = (0.75 * fbm(xk / (0.3 * F), zk / (0.3 * F), self.seed, 21, 6, gain=0.55)
+        cw = max(0.3 * F, 40.0 * k)  # coast noise scale: finer than a few model cells it is only speckle
+        extra = (0.75 * fbm(xk / cw, zk / cw, self.seed, 21, 6, gain=0.55)
                  + 0.9 * self.ring_bonus(xk, zk))
         cont = cont + extra
         cont_m = (n.wkm * n.own["crust"]).sum(axis=0) + extra  # reaches farther out to sea
@@ -571,7 +582,8 @@ class Tectonics:
             su = a_up[q] * sp  # > 0 on the upper plate
             if (cc * cl).any():  # continental collision: plateau on the upper plate, foreland basin on the lower
                 # (its strength's tail is cut: a few Tibets, not one per collision)
-                up = 4800.0 * smoothstep(0.0, 150.0, su) * (1.0 - smoothstep(400.0 * R, 1100.0 * R, su))
+                # (a narrow belt, from small sub-plates, is lower: thickened crust needs room to stand high)
+                up = 4800.0 * self.g ** 0.25 * smoothstep(0.0, 150.0, su) * (1.0 - smoothstep(400.0 * R, 1100.0 * R, su))
                 down = -250.0 * smoothstep(0.0, -60.0, su) * (1.0 - smoothstep(-150.0, -400.0, su))
                 add(np.minimum(amp, m * act * along * 1.2) * cc * cl * np.where(su >= 0.0, up, down))
             if (co * cl).any():  # ocean under continent: trench, forearc rising to the coast, a range inland

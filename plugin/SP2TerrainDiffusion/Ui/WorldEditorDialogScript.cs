@@ -148,6 +148,8 @@ namespace SP2TerrainDiffusion.Ui
             builder.Header("Tectonics & climate");
             Slide("Plate size", "Size of the large tectonic plates (the Earth's are about 5000 km); small plates and microplates form between them. Mountain ranges and trenches form where plates meet.",
                 WorldLimits.PlateSizeKm, draft.PlateSizeKm, x => x.ToString("0", Inv) + " km", x => draft.PlateSizeKm = x);
+            Slide("Sub-plate size", "Size of the small plates each large plate is made of. Land and sea alternate at this scale: coasts inside a plate are calm (shelf, no mountains), and sub-plates near a plate border can be microplates. Mountain belts and trenches shrink with small sub-plates (a miniature Earth). The Earth's is about 1250 km; at or above the plate size there is only one level.",
+                WorldLimits.SubPlateKm, draft.SubPlateKm, x => x >= draft.PlateSizeKm ? x.ToString("0", Inv) + " km (= plates)" : x.ToString("0", Inv) + " km", x => draft.SubPlateKm = x);
             Slide("Tectonic activity", "0 = old, worn-down continents. 2 = young, high, sharp mountain ranges.",
                 WorldLimits.TectonicActivity, draft.TectonicActivity, x => "x" + x.ToString("0.0", Inv), x => draft.TectonicActivity = x);
             Slide("Temperature", "Shifts the whole world's climate: colder means more snow and ice, warmer more desert and jungle.",
@@ -215,6 +217,7 @@ namespace SP2TerrainDiffusion.Ui
             draft.WaterBias = d.WaterBias;
             draft.LakeSizeKm = d.LakeSizeKm;
             draft.PlateSizeKm = d.PlateSizeKm;
+            draft.SubPlateKm = d.SubPlateKm;
             draft.TectonicActivity = d.TectonicActivity;
             draft.TemperatureOffsetC = d.TemperatureOffsetC;
             draft.Humidity = d.Humidity;

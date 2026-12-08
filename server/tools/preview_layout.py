@@ -78,7 +78,7 @@ def settings_from_args(a) -> tuple[int, WorldSettings]:
     else:
         seed = a.seed
         s = WorldSettings(mode="ProceduralOnly" if a.procedural else "Hybrid", lake_size_km=a.lake_km,
-                          water_bias=a.water_bias, plate_size_km=a.plate_km, tectonic_activity=a.activity,
+                          water_bias=a.water_bias, plate_size_km=a.plate_km, sub_plate_km=a.sub_km, tectonic_activity=a.activity,
                           horizontal_scale=a.hscale, vertical_exaggeration=a.vscale)
         area = dict(VANILLA)
     if s.mode == "Hybrid" and not s.zones:
@@ -93,6 +93,7 @@ def main(argv=None):
     p.add_argument("--lake-km", type=float, default=25.0)
     p.add_argument("--water-bias", type=float, default=0.0)
     p.add_argument("--plate-km", type=float, default=5000.0)
+    p.add_argument("--sub-km", type=float, default=1250.0, help="sub-plate size (capped by --plate-km)")
     p.add_argument("--activity", type=float, default=1.0)
     p.add_argument("--hscale", type=float, default=1.0)
     p.add_argument("--vscale", type=float, default=1.0)
@@ -119,7 +120,7 @@ def main(argv=None):
     print(f"tectonics {n}x{n} in {time.perf_counter() - t:.1f}s: land {np.mean(e > 0) * 100:.0f}%, "
           f"max {e.max():.0f} m")
     save(colour(e), out / "layout_tectonics.png",
-         note=f"tectonics {span:.0f} km, plates {s.plate_size_km:g} km, water {s.water_bias:+g}")
+         note=f"tectonics {span:.0f} km, plates {s.plate_size_km:g}/{s.sub_plate_km:g} km, water {s.water_bias:+g}")
 
     # 2. the lakes, close view (conditioning-level relief + final cap on a flat 300 m ground)
     rects = [z.to_json() for z in s.zones]
