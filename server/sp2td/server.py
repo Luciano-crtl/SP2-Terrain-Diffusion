@@ -37,12 +37,15 @@ from . import backend_onnx, backend_torch, blocks, cpu, maptiles, models, profil
 from .pipeline import Layout, make_pipeline_class
 from .settings import WorldSettings
 
-VERSION = "0.9.0"
+VERSION = "0.9.1"
 API = 5
 log = logging.getLogger("sp2td")
 
 PRIO_WORLD, PRIO_INTERACTIVE, PRIO_PREGEN, PRIO_MAP = 0, 1, 2, 3
 MAP_QUEUE_CAP = 48  # queued map jobs kept (newest first); older ones are dropped when the view moved on
+# A map job nobody asked for again in this long is dropped (the map client asks again every few seconds while a tile is
+# on screen and not final): closing the map or leaving the world must not keep the GPU busy for minutes.
+MAP_JOB_TTL = 30.0
 DEVICE_LOST_MARKERS = ("887a0005", "887a0006", "887a0007", "device removed", "device_removed", "dxgi_error",
                        "device was removed", "device hung", "e_outofmemory")
 
@@ -61,6 +64,7 @@ class Job:
         self.error: str | None = None
         self.source = ""  # "disk" or "generated"
         self.seconds = 0.0
+        self.wanted_until = float("inf")  # dropped unstarted after this (time.time()) unless asked for again
 
 
 class World:
@@ -142,13 +146,27 @@ class Server:
                 self._finish(job)
 
     def _next_job(self) -> Job:
+        dropped = 0
         with self.cond:
             while True:
                 while not self.queue:
+                    if dropped:
+                        log.info("[GEN] %d queued job(s) dropped: nobody waits for them anymore", dropped)
+                        dropped = 0
                     self.cond.wait()
                 _, _, _, job = heapq.heappop(self.queue)
                 if job.taken or job.done.is_set():
                     continue
+                if job.wanted_until < time.time():
+                    job.error = "dropped (nobody waits for it anymore)"
+                    job.done.set()
+                    key = (job.world_id, job.kind, job.bi, job.bj)
+                    if self.pending.get(key) is job:
+                        del self.pending[key]
+                    dropped += 1
+                    continue
+                if dropped:
+                    log.info("[GEN] %d queued job(s) dropped: nobody waits for them anymore", dropped)
                 job.taken = True
                 return job
 
@@ -289,7 +307,7 @@ class Server:
             job = self.pending.get((w.id, kind, a, b))
         if job is not None and job.taken:
             return 1
-        self.block_job(w, a, b, PRIO_MAP, order=-time.time(), kind=kind)
+        self.block_job(w, a, b, PRIO_MAP, order=-time.time(), kind=kind, ttl=MAP_JOB_TTL)
         self._trim_map_queue()
         return 1
 
@@ -484,14 +502,19 @@ class Server:
             if not self.pending[k].taken:
                 del self.pending[k]
 
-    def block_job(self, w: World, bi: int, bj: int, prio: int, order: float | None = None, kind: str = "block") -> Job:
+    def block_job(self, w: World, bi: int, bj: int, prio: int, order: float | None = None, kind: str = "block",
+                  ttl: float | None = None) -> Job:
         """Queues (or finds) the job making a block (kind "block") or its low-resolution grid ("lowres"). order sorts jobs
-        of one priority: the client passes its distance to the block, nearest first; default: distance from the origin."""
+        of one priority: the client passes its distance to the block, nearest first; default: distance from the origin.
+        ttl: seconds the asker still wants it (a waiting request, the map); None = until the world closes (pre-generation)."""
         with self.cond:
             job = self.pending.get((w.id, kind, bi, bj))
-            if job is None:
+            fresh = job is None
+            if fresh:
                 job = Job(kind, w.id, bi, bj)
                 self.pending[(w.id, kind, bi, bj)] = job
+            until = float("inf") if ttl is None else time.time() + ttl
+            job.wanted_until = until if fresh else max(job.wanted_until, until)
         self._push(job, prio, float(bi * bi + bj * bj) if order is None else float(order))  # a second entry raises the priority
         return job
 
@@ -623,7 +646,7 @@ def make_handler(server: Server):
                 if q.get("wait", "1") == "0":
                     return self._json(404, {"error": "not generated"})
                 order = float(q["order"]) if "order" in q else None
-                job = server.block_job(w, bi, bj, PRIO_INTERACTIVE, order)
+                job = server.block_job(w, bi, bj, PRIO_INTERACTIVE, order, ttl=server.args.block_timeout + 5.0)
                 if not job.done.wait(server.args.block_timeout):
                     return self._json(504, {"error": "timed out"})
                 if job.error:
@@ -655,7 +678,7 @@ def make_handler(server: Server):
                     return self._json(404, {"error": "not generated"})
                 order = float(q["order"]) if "order" in q else None
                 job = server.block_job(w, bi, bj, PRIO_INTERACTIVE + 1 if q.get("background") else PRIO_INTERACTIVE,
-                                       order, kind="lowres")
+                                       order, kind="lowres", ttl=server.args.block_timeout + 5.0)
                 if not job.done.wait(server.args.block_timeout):
                     return self._json(504, {"error": "timed out"})
                 if job.error:
