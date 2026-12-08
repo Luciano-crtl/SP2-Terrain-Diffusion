@@ -185,6 +185,9 @@ namespace SP2TerrainDiffusion.WorldMap
         {
             open = false;
             if (root != null) root.SetActive(false);
+            // The server stops the map's queued work at once (it would expire on its own after a while).
+            if (worldId != null)
+                ServerApi.Post("/map/cancel", new Dictionary<string, object> { { "world", worldId } }, 5f);
             Cursor.lockState = savedLock;
             Cursor.visible = savedVisible;
         }

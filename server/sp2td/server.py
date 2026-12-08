@@ -37,7 +37,7 @@ from . import backend_onnx, backend_torch, blocks, cpu, maptiles, models, profil
 from .pipeline import Layout, make_pipeline_class
 from .settings import WorldSettings
 
-VERSION = "0.9.1"
+VERSION = "0.9.2"
 API = 5
 log = logging.getLogger("sp2td")
 
@@ -310,6 +310,33 @@ class Server:
         self.block_job(w, a, b, PRIO_MAP, order=-time.time(), kind=kind, ttl=MAP_JOB_TTL)
         self._trim_map_queue()
         return 1
+
+    def cancel_map(self, world_id: str) -> int:
+        """The map was closed: its queued work leaves the queue now (a job also wanted by the flight or the
+        pre-generation stays). The job already running finishes."""
+        with self.cond:
+            keep, drop = [], []
+            for e in self.queue:
+                (drop if e[0] == PRIO_MAP and e[3].world_id == world_id else keep).append(e)
+            if not drop:
+                return 0
+            self.queue = keep
+            heapq.heapify(self.queue)
+            alive = {id(e[3]) for e in keep}
+            n = 0
+            for e in drop:
+                job = e[3]
+                if id(job) in alive or job.taken or job.done.is_set():
+                    continue
+                job.error = "dropped (the map was closed)"
+                job.done.set()
+                key = (job.world_id, job.kind, job.bi, job.bj)
+                if self.pending.get(key) is job:
+                    del self.pending[key]
+                n += 1
+        if n:
+            log.info("[MAP] closed: %d queued map job(s) dropped", n)
+        return n
 
     def _trim_map_queue(self):
         """Keeps the newest MAP_QUEUE_CAP map jobs (one entry each); the rest leave the queue. No version bump: the map
@@ -745,6 +772,8 @@ def make_handler(server: Server):
                 if url.path == "/pregen":
                     w = self._world(body.get("world"))
                     return w and self._json(200, server.start_pregen(w, int(body.get("radius", 2))))
+                if url.path == "/map/cancel":
+                    return self._json(200, {"dropped": server.cancel_map(str(body.get("world", "")))})
                 if url.path == "/shutdown":
                     self._json(200, {"ok": True})
                     log.info("[PY] shutdown requested")
