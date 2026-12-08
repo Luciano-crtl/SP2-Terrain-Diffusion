@@ -15,3 +15,6 @@ server/bench/*.log
 # so a bare "worlds/" would also hide plugin/SP2TerrainDiffusion/Worlds/)
 /worlds/
 *.h5
+
+# Earth datasets for the tectonics calibration (downloaded, large)
+server/data/

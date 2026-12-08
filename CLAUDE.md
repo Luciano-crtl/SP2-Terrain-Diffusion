@@ -110,8 +110,8 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   dele (7,68 km) em vez das ilhas; o `vanilla_footprint.json` gravou essa área e o `HybridMask` a usava. Corrigido na P6.
 - P6 layout: **só compilado + testado offline** (07/12/2026). Servidor: `sp2td/settings.py` (`WorldSettings`, `Zone`,
   digest no `key.json`), `noise.py` (hash/value noise/fBm vetorizados, determinísticos), `tectonics.py` (Voronoi com warp em
-  2 escalas, 9 placas vizinhas com pesos suaves, bordas convergentes/divergentes/transformantes somadas sobre todos os
-  vizinhos, anel continental em volta do lago; 18 µs/ponto), `lake.py` (margem = nível de distância ao retângulo com warp,
+  2 escalas, 9 placas vizinhas com pesos suaves, bordas por par de placas, anel continental em volta do lago; recalibrado
+  depois contra a Terra, ver abaixo), `lake.py` (margem = nível de distância ao retângulo com warp,
   ruído e relevo; água garantida até 0,5 × tamanho; cap por soft-min: leito até −400 m, faixa costeira), `pipeline.py`
   (`TdWorldPipeline`: condicionamento tectônico + clima com chuva orográfica; mapa grosso puxado para água no lago;
   `Layout.finish_block/grid` = exagero vertical + cap do lago). API 3, versão 0.6.0. Testes `server/tests/test_layout.py`
@@ -133,6 +133,20 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   compila sem avisos. Não visto no jogo: o canvas por cima da UI, se ele bloqueia a câmera, a fonte `LegacyRuntime.ttf`,
   a tecla M (pode colidir com algum atalho do jogo; `[Map] Key`), a seta do avião e o `[FOOTPRINT] vanilla heightmap`.
   Logs esperados: `[MAP] opened on world '<id>'`, no servidor `[MAP] coarse unit (u,v) ...`.
+
+- Calibração das placas com a Terra: **só offline** (08/12/2026). `server/tools/earth_calibration.py` (`earth` uma vez,
+  `ours --tag X`, `compare --tag X` -> `server/data/earth/calib/calibration_X.png`). Dados em `server/data/earth/` (fora
+  do git): ETOPO 2022 60" bed, PB2002 steps (Bird 2003), CRUST1.0 `CNtype1-1.txt`. Escala: a célula grossa do modelo de
+  30 m é 9 px ETOPO 30" = 8,34 km da Terra; a nossa é 7,68 km × escala, então `tectonics.EARTH_KM` = 0,921 km de jogo
+  por km da Terra. Elevação = média por célula no domínio sqrt (canal 0). `tectonics.py` reescrito: 36 pares das 9
+  placas, distância assinada à bissetriz em km da Terra, adjacência no pé; força por par de cauda longa; idade do fundo
+  oceânico pela distância às dorsais + curva idade-profundidade (`ocean_depth`); perfis-alvo de colisão, subducção sob
+  continente, arco de ilhas, dorsal, rift e transformantes ajustados às medianas da Terra; soerguimentos de várias bordas
+  não somam (vale o maior de cada sinal); teto suave 4,5 -> ~6,5 km e piso −7,5 -> ~−9 km. Resultado (seed padrão):
+  terra 29 % (Terra 27 %), crosta continental 35 % (35 %), mediana de todas as células −3602 m (−3533), interior
+  continental p50 271 m (259), p95 1556 (1718), p99 2500 (4456: falta um "Tibete"), oceano interior p50 −4404 (−4592).
+  Água "Natural" agora = ~27 % de terra (antes ~46 %); bias −1/−0,5/+0,5/+1 = 78/47/12/3 %. Custo 38 µs/ponto
+  (antes 18). `settings.GENERATOR` = "p6.2" (blocos antigos são descartados). Não visto no jogo.
 
 ## Fatos do jogo usados (verificados no decompile)
 - Menu: `MainMenuUIScript.Start` carrega `Xml/MainMenu/MainMenuUI`; campo privado `_context` (WidgetContext);

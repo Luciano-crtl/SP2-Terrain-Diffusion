@@ -1,0 +1,424 @@
+"""Calibrates the tectonic conditioning (sp2td/tectonics.py) against the real Earth.
+
+Measures, on Earth and on our synthetic plates, the same statistics at the scale the coarse model was trained on:
+
+- elevation profiles across plate borders by kind (continental collision, subduction under a continent, ocean-ocean
+  subduction / island arcs, mid-ocean ridges, continental rifts, transforms), as a function of the signed distance to
+  the border (positive = overriding side where the border has one);
+- ocean depth against the distance to the nearest spreading ridge (the age-depth curve);
+- the elevation distribution of continental and oceanic plate interiors, the land fraction, the share of border
+  length by kind and the convergence rates.
+
+Earth data (server/data/earth, not in git):
+    ETOPO_2022_v1_60s_N90W180_bed.tif   NOAA NCEI ETOPO 2022, 60 arc-second bedrock elevation
+    PB2002_steps.dat.txt                 Bird (2003) plate boundary model: 5819 steps with kind and relative velocity
+    crust1/CNtype1-1.txt                 CRUST1.0 crustal types (Laske et al. 2013), 1 x 1 degree
+
+Scale: the 30 m model's coarse cells are 9 ETOPO 30" pixels (configs/diffusion_coarse/diffusion_coarse_30m.cfg,
+tile_px=9), ~8.34 km of Earth, while a coarse cell of ours is 256 x 30 m = 7.68 km (x horizontal scale). So one Earth
+km is 0.921 game km at horizontal scale 1: Earth distances are compared after that conversion. Elevations are cell
+means in the signed-sqrt domain (as the model's conditioning channel 0), turned back to metres.
+
+    server\\.venv\\Scripts\\python.exe -I server\\tools\\earth_calibration.py earth     (once: ~2 min, writes calib/earth.npz)
+    server\\.venv\\Scripts\\python.exe -I server\\tools\\earth_calibration.py ours      (our plates with default settings)
+    server\\.venv\\Scripts\\python.exe -I server\\tools\\earth_calibration.py compare   (plots + numbers)
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+SERVER = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SERVER))
+
+DATA = SERVER / "data" / "earth"
+OUT = DATA / "calib"
+R_EARTH = 6371.0
+EARTH_CELL_KM = 9 * (2 * np.pi * R_EARTH / 360.0 / 120.0)  # 9 pixels of 30 arc-seconds at the equator
+GAME_CELL_KM = 256 * 0.030
+EARTH_TO_GAME = GAME_CELL_KM / EARTH_CELL_KM  # game km per Earth km at horizontal scale 1
+
+BIN_KM = 10.0
+MAX_KM = 1500.0
+EDGES = np.arange(-MAX_KM, MAX_KM + BIN_KM, BIN_KM)
+RIDGE_EDGES = np.arange(0.0, 4000.0 + 25.0, 25.0)
+CATEGORIES = ("collision", "sub_cont", "sub_ocean", "ocb", "ridge", "rift", "otf", "ctf")
+OCEANIC_CRUST = {"A0", "A1", "B-", "V1", "Y3"}
+
+
+# --- helpers -------------------------------------------------------------------------------------------------------
+
+def to_xyz(lat, lon):
+    la = np.radians(lat)
+    lo = np.radians(lon)
+    return np.stack([np.cos(la) * np.cos(lo), np.cos(la) * np.sin(lo), np.sin(la)], axis=-1)
+
+
+def binned(dist, value, edges):
+    """Median, quartiles and count of value per distance bin."""
+    idx = np.digitize(dist, edges) - 1
+    n = len(edges) - 1
+    ok = (idx >= 0) & (idx < n) & np.isfinite(value)
+    idx, value = idx[ok], value[ok]
+    order = np.argsort(idx, kind="stable")
+    idx, value = idx[order], value[order]
+    starts = np.searchsorted(idx, np.arange(n))
+    ends = np.searchsorted(idx, np.arange(n), side="right")
+    out = np.full((4, n), np.nan)
+    for b in range(n):
+        v = value[starts[b]:ends[b]]
+        out[3, b] = v.size
+        if v.size >= 20:
+            out[0, b], out[1, b], out[2, b] = np.percentile(v, [50, 25, 75])
+    return out
+
+
+# --- Earth ---------------------------------------------------------------------------------------------------------
+
+def earth_grid(block: int = 4, lat_max: float = 60.0):
+    """ETOPO bed, block means of the signed sqrt over block x block 60" pixels (4' = 7.4 km), |lat| <= lat_max."""
+    import rasterio
+
+    path = DATA / "ETOPO_2022_v1_60s_N90W180_bed.tif"
+    with rasterio.open(path) as src:
+        res = src.res[1]
+        r0 = int(round((src.bounds.top - lat_max) / res))
+        r1 = int(round((src.bounds.top + lat_max) / res))
+        rows = []
+        step = block * 150
+        for a in range(r0, r1, step):
+            b = min(a + step, r1)
+            win = rasterio.windows.Window(0, a, src.width, b - a)
+            e = src.read(1, window=win).astype(np.float32)
+            s = np.sign(e) * np.sqrt(np.abs(e))
+            h, w = s.shape[0] // block * block, s.shape[1] // block * block
+            m = s[:h, :w].reshape(h // block, block, w // block, block).mean(axis=(1, 3))
+            rows.append(m)
+        m = np.concatenate(rows)
+        top = src.bounds.top - r0 * res
+    elev = np.sign(m) * m * m
+    d = block * res
+    lat = top - (np.arange(elev.shape[0]) + 0.5) * d
+    lon = -180.0 + (np.arange(elev.shape[1]) + 0.5) * d
+    return elev, lat, lon
+
+
+def crust_grid():
+    codes = (DATA / "crust1" / "CNtype1-1.txt").read_text().split()
+    codes = np.array(codes).reshape(180, 360)
+    return np.isin(codes, list(OCEANIC_CRUST)) == False  # noqa: E712  continental (shelves and slopes included)
+
+
+def crust_at(cont, lat, lon):
+    i = np.clip(np.floor(90.0 - lat).astype(int), 0, 179)
+    j = np.clip(np.floor(lon + 180.0).astype(int), 0, 359)
+    return cont[i, j]
+
+
+def read_steps():
+    steps = []
+    for line in (DATA / "PB2002_steps.dat.txt").read_text().splitlines():
+        t = line.split()
+        if len(t) < 15:
+            continue
+        name = t[1].lstrip(":")
+        kind = t[14].strip(":*")
+        steps.append({
+            "name": name, "lon1": float(t[2]), "lat1": float(t[3]), "lon2": float(t[4]), "lat2": float(t[5]),
+            "length": float(t[6]), "div": float(t[10]), "rl": float(t[11]), "kind": kind,
+            "orogen": "*" in t[14],
+        })
+    return steps
+
+
+def densify(steps, spacing_km=3.0):
+    pts, tang, owner = [], [], []
+    for k, s in enumerate(steps):
+        a = to_xyz(s["lat1"], s["lon1"])
+        b = to_xyz(s["lat2"], s["lon2"])
+        n = max(2, int(np.ceil(s["length"] / spacing_km)) + 1)
+        t = np.linspace(0.0, 1.0, n)[:, None]
+        p = a[None] * (1 - t) + b[None] * t
+        p /= np.linalg.norm(p, axis=1, keepdims=True)
+        d = b - a
+        d = d - (d @ ((a + b) / 2)) * (a + b) / 2
+        d /= max(np.linalg.norm(d), 1e-12)
+        pts.append(p)
+        tang.append(np.repeat(d[None], n, axis=0))
+        owner.append(np.full(n, k))
+    return np.concatenate(pts), np.concatenate(tang), np.concatenate(owner)
+
+
+def step_categories(steps, cont):
+    """Category per step, and the sign that makes the overriding side positive (+1: left plate overrides)."""
+    cats, sign = [], []
+    for s in steps:
+        name, kind = s["name"], s["kind"]
+        sep = name[2] if len(name) >= 5 else "-"
+        # PB2002: the first plate is on the left of the digitising direction; "/" = the right plate goes down,
+        # "\" = the left plate goes down.
+        sg = 1 if sep == "/" else (-1 if sep == "\\" else 0)
+        if kind == "SUB":
+            lat = 0.5 * (s["lat1"] + s["lat2"])
+            lon = 0.5 * (s["lon1"] + s["lon2"])
+            a = to_xyz(s["lat1"], s["lon1"])
+            b = to_xyz(s["lat2"], s["lon2"])
+            mid = (a + b) / np.linalg.norm(a + b)
+            left = np.cross(mid, (b - a) / max(np.linalg.norm(b - a), 1e-12))
+            over_dir = left * (sg if sg != 0 else 1)
+            votes = []
+            for dist in (150.0, 300.0):
+                q = mid + over_dir * dist / R_EARTH
+                q /= np.linalg.norm(q)
+                qlat = np.degrees(np.arcsin(q[2]))
+                qlon = np.degrees(np.arctan2(q[1], q[0]))
+                votes.append(crust_at(cont, np.array([qlat]), np.array([qlon]))[0])
+            cats.append("sub_cont" if np.mean(votes) >= 0.5 else "sub_ocean")
+        else:
+            cats.append({"CCB": "collision", "OCB": "ocb", "OSR": "ridge", "CRB": "rift", "OTF": "otf",
+                         "CTF": "ctf"}.get(kind, "other"))
+        sign.append(sg)
+    return np.array(cats), np.array(sign)
+
+
+def run_earth(args):
+    from scipy.spatial import cKDTree
+
+    OUT.mkdir(parents=True, exist_ok=True)
+    t0 = time.perf_counter()
+    elev, lat, lon = earth_grid()
+    print(f"ETOPO cells {elev.shape} ({EARTH_CELL_KM:.2f} km model cell, 4' grid) in {time.perf_counter() - t0:.0f}s")
+    cont_grid = crust_grid()
+    steps = read_steps()
+    cats, polarity = step_categories(steps, cont_grid)
+    pts, tang, owner = densify(steps)
+    tree = cKDTree(pts)
+
+    LAT, LON = np.meshgrid(lat, lon, indexing="ij")
+    flat_lat, flat_lon, flat_e = LAT.ravel(), LON.ravel(), elev.ravel()
+    xyz = to_xyz(flat_lat, flat_lon)
+    t0 = time.perf_counter()
+    chord, near = tree.query(xyz, workers=-1)
+    dist = 2.0 * R_EARTH * np.arcsin(np.clip(chord / 2.0, 0, 1))
+    print(f"{xyz.shape[0]} cells matched to {pts.shape[0]} border points in {time.perf_counter() - t0:.0f}s")
+    k = owner[near]
+    left = np.einsum("ij,ij->i", xyz - pts[near], np.cross(pts[near], tang[near])) > 0
+    side = np.where(left, 1.0, -1.0)
+    pol = polarity[k].astype(np.float64)
+    cat = cats[k]
+    # Convergent borders without a polarity in PB2002 (all continental collisions, most oceanic convergent ones):
+    # the upper side is the one that stands higher 50-500 km from the border.
+    band = (dist > 50.0) & (dist < 500.0)
+    up = np.bincount(k[band & left], flat_e[band & left], minlength=len(steps)) /         np.maximum(np.bincount(k[band & left], minlength=len(steps)), 1)
+    down = np.bincount(k[band & ~left], flat_e[band & ~left], minlength=len(steps)) /         np.maximum(np.bincount(k[band & ~left], minlength=len(steps)), 1)
+    guess = np.where(up >= down, 1.0, -1.0)
+    pol = np.where((pol == 0) & np.isin(cat, ["collision", "ocb"]), guess[k], pol)
+    signed = np.where(pol != 0, side * pol, side) * dist
+    cell_cont = crust_at(cont_grid, flat_lat, flat_lon)
+
+    res = {"earth_cell_km": EARTH_CELL_KM, "edges": EDGES, "ridge_edges": RIDGE_EDGES}
+    for c in CATEGORIES:
+        sel = cat == c
+        d = signed[sel] if c in ("collision", "sub_cont", "sub_ocean", "ocb") else np.abs(signed[sel])
+        res["profile_" + c] = binned(d, flat_e[sel], EDGES)
+        conv = np.array([-s["div"] for s, cc in zip(steps, cats) if cc == c])
+        lens = np.array([s["length"] for s, cc in zip(steps, cats) if cc == c])
+        shear = np.array([abs(s["rl"]) for s, cc in zip(steps, cats) if cc == c])
+        res["length_" + c] = lens.sum()
+        res["conv_" + c] = np.percentile(conv, [10, 50, 90]) if conv.size else np.full(3, np.nan)
+        res["shear_" + c] = np.percentile(shear, [10, 50, 90]) if shear.size else np.full(3, np.nan)
+
+    # Ocean depth against the distance to the nearest spreading ridge, on oceanic crust.
+    ridge_pts = pts[np.isin(owner, np.nonzero(cats == "ridge")[0])]
+    rch, _ = cKDTree(ridge_pts).query(xyz[~cell_cont], workers=-1)
+    rdist = 2.0 * R_EARTH * np.arcsin(np.clip(rch / 2.0, 0, 1))
+    res["ridge_age_depth"] = binned(rdist, flat_e[~cell_cont], RIDGE_EDGES)
+
+    # Plate interiors (farther than 400 km from any border).
+    far = dist > 400.0
+    q = [1, 5, 10, 25, 50, 75, 90, 95, 99]
+    res["interior_cont"] = np.percentile(flat_e[far & cell_cont], q)
+    res["interior_ocean"] = np.percentile(flat_e[far & ~cell_cont], q)
+    res["land_fraction"] = float(np.mean(flat_e > 0))
+    res["cont_fraction"] = float(np.mean(cell_cont))
+    res["land_on_cont"] = float(np.mean(flat_e[cell_cont] > 0))
+    res["percentiles"] = np.array(q)
+    res["all"] = np.percentile(flat_e, q)
+    res["shelf_on_cont"] = float(np.mean((flat_e[cell_cont] < 0) & (flat_e[cell_cont] > -300)))
+    np.savez(OUT / "earth.npz", **res)
+    print("wrote", OUT / "earth.npz")
+    summary(res, "Earth")
+
+
+# --- ours ----------------------------------------------------------------------------------------------------------
+
+def run_ours(args):
+    from sp2td.settings import WorldSettings
+    from sp2td.tectonics import Tectonics
+
+    OUT.mkdir(parents=True, exist_ok=True)
+    s = WorldSettings(mode="ProceduralOnly", plate_size_km=args.plate_km, tectonic_activity=args.activity,
+                      water_bias=args.water_bias)
+    tect = Tectonics(args.seed, s)
+    k = EARTH_TO_GAME * s.horizontal_scale  # game km per Earth km
+    span = args.span_km
+    n = int(span / (EARTH_CELL_KM * k))
+    xs = (np.arange(n) + 0.5) * span / n - span / 2
+    elevs, views = [], []
+    t0 = time.perf_counter()
+    for row in np.array_split(np.arange(n), max(1, n // 100)):
+        X, Z = np.meshgrid(xs, -xs[row])
+        elevs.append(tect.elevation(X, Z).ravel())
+        views.append(tect.plates_view(X, Z))
+    e = np.concatenate(elevs)
+    v = {key: np.concatenate([w[key].ravel() for w in views]) for key in views[0]}
+    print(f"ours: {n}x{n} cells over {span:.0f} km in {time.perf_counter() - t0:.0f}s")
+
+    d = v["border_km"] / k  # Earth km
+    conv, c1, c2, over = v["conv"], v["cont"], v["cont2"], v["over"]
+    closing, opening = conv > 0.25, conv < -0.25
+    cat = np.full(e.shape, "other", dtype=object)
+    cat[closing & (c1 > 0.5) & (c2 > 0.5)] = "collision"
+    cat[closing & ((c1 > 0.5) ^ (c2 > 0.5))] = "sub_cont"
+    cat[closing & (c1 < 0.5) & (c2 < 0.5)] = "sub_ocean"
+    cat[opening & (c1 < 0.5) & (c2 < 0.5)] = "ridge"
+    cat[opening & (c1 > 0.5) & (c2 > 0.5)] = "rift"
+    cat[~closing & ~opening & (c1 < 0.5)] = "otf"
+    cat[~closing & ~opening & (c1 > 0.5)] = "ctf"
+    # Overriding side positive: the continental side of an ocean-continent border, the "over" plate of an
+    # ocean-ocean one.
+    sign = np.ones(e.shape)
+    sign[(cat == "sub_cont") & (c1 < 0.5)] = -1.0
+    sign[(cat == "sub_ocean") & (over < 0.5)] = -1.0
+    signed = sign * d
+
+    res = {"edges": EDGES, "ridge_edges": RIDGE_EDGES, "earth_to_game": k}
+    for c in CATEGORIES:
+        sel = cat == c
+        dd = signed[sel] if c in ("collision", "sub_cont", "sub_ocean", "ocb") else np.abs(signed[sel])
+        res["profile_" + c] = binned(dd, e[sel], EDGES)
+    oce = c1 < 0.5
+    res["ridge_age_depth"] = binned(v["ridge_km"][oce] / k, e[oce], RIDGE_EDGES)
+    far = d > 400.0
+    q = [1, 5, 10, 25, 50, 75, 90, 95, 99]
+    res["interior_cont"] = np.percentile(e[far & (c1 > 0.5)], q)
+    res["interior_ocean"] = np.percentile(e[far & (c1 < 0.5)], q)
+    res["land_fraction"] = float(np.mean(e > 0))
+    res["cont_fraction"] = float(np.mean(c1 > 0.5))
+    res["land_on_cont"] = float(np.mean(e[c1 > 0.5] > 0))
+    res["percentiles"] = np.array(q)
+    res["all"] = np.percentile(e, q)
+    res["shelf_on_cont"] = float(np.mean((e[c1 > 0.5] < 0) & (e[c1 > 0.5] > -300)))
+    np.savez(OUT / f"ours_{args.tag}.npz", **res)
+    print("wrote", OUT / f"ours_{args.tag}.npz")
+    summary(res, "ours")
+
+
+# --- comparing -----------------------------------------------------------------------------------------------------
+
+def features(prof, edges, positive_only=False):
+    """Peak / trough of a median profile: height, distance, and the half-height width of the peak."""
+    mid = 0.5 * (edges[1:] + edges[:-1])
+    med = prof[0]
+    ok = np.isfinite(med)
+    if positive_only:
+        ok &= mid >= 0
+    if not ok.any():
+        return {}
+    m, x = med[ok], mid[ok]
+    far = np.nanmedian(m[np.abs(x) > 0.8 * np.nanmax(np.abs(x))]) if (np.abs(x) > 0.8 * np.nanmax(np.abs(x))).any() else np.nan
+    ip, it = int(np.argmax(m)), int(np.argmin(m))
+    base = np.nanmedian(m)
+    half = base + 0.5 * (m[ip] - base)
+    above = x[m >= half]
+    return {"peak_m": float(m[ip]), "peak_at_km": float(x[ip]), "trough_m": float(m[it]), "trough_at_km": float(x[it]),
+            "far_m": float(far), "peak_width_km": float(above.max() - above.min()) if above.size else np.nan}
+
+
+def summary(res, label):
+    print(f"\n== {label}: land {res['land_fraction'] * 100:.0f}% of cells, continental crust "
+          f"{res['cont_fraction'] * 100:.0f}%, land on continental crust {res['land_on_cont'] * 100:.0f}%")
+    q = res["percentiles"]
+    print("  interior continental p" + "/".join(str(int(a)) for a in q) + ": " +
+          " ".join(f"{x:.0f}" for x in res["interior_cont"]))
+    print("  interior oceanic     : " + " ".join(f"{x:.0f}" for x in res["interior_ocean"]))
+    if "all" in res:
+        print("  all cells            : " + " ".join(f"{x:.0f}" for x in res["all"]) +
+              f"   (continental crust between 0 and -300 m: {res['shelf_on_cont'] * 100:.0f}%)")
+    for c in CATEGORIES:
+        f = features(res["profile_" + c], res["edges"])
+        if f:
+            print(f"  {c:9s} peak {f['peak_m']:6.0f} m at {f['peak_at_km']:6.0f} km (half-width band {f['peak_width_km']:5.0f} km),"
+                  f" trough {f['trough_m']:6.0f} m at {f['trough_at_km']:6.0f} km, far {f['far_m']:6.0f} m")
+    rad = res["ridge_age_depth"][0]
+    re = res["ridge_edges"]
+    pick = [0, 4, 8, 20, 40, 80, 120, 159]
+    print("  ocean depth vs ridge distance: " + ", ".join(
+        f"{0.5 * (re[i] + re[i + 1]):.0f} km {rad[i]:.0f}" for i in pick if i < rad.size and np.isfinite(rad[i])))
+
+
+def table(res, label, at=(-300, -150, -80, -40, -20, -5, 5, 20, 40, 80, 120, 160, 200, 300, 400, 600, 800, 1000)):
+    mid = 0.5 * (EDGES[1:] + EDGES[:-1])
+    print(f"\n{label}: median elevation (m) by signed distance (km)")
+    print("  " + " " * 10 + "".join(f"{a:>7d}" for a in at))
+    for c in CATEGORIES:
+        prof = res["profile_" + c][0]
+        vals = [prof[int(np.argmin(np.abs(mid - a)))] for a in at]
+        print(f"  {c:10s}" + "".join(f"{v:7.0f}" if np.isfinite(v) else "      ." for v in vals))
+
+
+def run_compare(args):
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    earth = dict(np.load(OUT / "earth.npz"))
+    ours = dict(np.load(OUT / f"ours_{args.tag}.npz"))
+    summary(earth, "Earth")
+    summary(ours, f"ours ({args.tag})")
+    table(earth, "Earth")
+    table(ours, f"ours ({args.tag})")
+    mid = 0.5 * (EDGES[1:] + EDGES[:-1])
+    fig, axes = plt.subplots(3, 3, figsize=(16, 12))
+    for ax, c in zip(axes.ravel(), CATEGORIES + ("ridge_age_depth",)):
+        if c == "ridge_age_depth":
+            x = 0.5 * (RIDGE_EDGES[1:] + RIDGE_EDGES[:-1])
+            pe, po = earth[c], ours[c]
+        else:
+            x = mid
+            pe, po = earth["profile_" + c], ours["profile_" + c]
+        for p, col, lab in ((pe, "tab:blue", "Earth"), (po, "tab:red", "ours")):
+            ax.plot(x, p[0], color=col, label=lab)
+            ax.fill_between(x, p[1], p[2], color=col, alpha=0.15)
+        ax.axhline(0, color="k", lw=0.5)
+        ax.axvline(0, color="k", lw=0.5)
+        ax.set_title(c.replace("_", " ") + ("" if c == "ridge_age_depth" else " (km, + = overriding side)"))
+        ax.legend(loc="lower right", fontsize=8)
+    fig.tight_layout()
+    path = Path(args.out) / f"calibration_{args.tag}.png"
+    fig.savefig(path, dpi=80)
+    print("wrote", path)
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("what", choices=["earth", "ours", "compare"])
+    p.add_argument("--seed", type=int, default=12345)
+    p.add_argument("--plate-km", type=float, default=1200.0)
+    p.add_argument("--activity", type=float, default=1.0)
+    p.add_argument("--water-bias", type=float, default=0.0)
+    p.add_argument("--span-km", type=float, default=12000.0, help="side of the synthetic area (game km)")
+    p.add_argument("--tag", default="current")
+    p.add_argument("--out", default=str(OUT))
+    a = p.parse_args(argv)
+    {"earth": run_earth, "ours": run_ours, "compare": run_compare}[a.what](a)
+
+
+if __name__ == "__main__":
+    main()

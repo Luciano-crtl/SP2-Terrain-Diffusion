@@ -20,6 +20,10 @@ Work in progress. Done so far:
   keeps the vanilla islands in a lake of the chosen size, shaped by the relief and surrounded by generated land; add-on
   islands a world keeps get open sea around them. Previews: `server\tools\preview_layout.py` (examples in
   `server\tools\previews`).
+- The plates are calibrated against the real Earth (`server\tools\earth_calibration.py`, with ETOPO 2022, PB2002 plate
+  boundaries and CRUST1.0): elevation across collisions, subduction zones, island arcs, ridges, rifts and transforms, the
+  ocean age-depth curve, how high continents and how deep oceans are, and the land fraction (Water slider at Natural =
+  ~27% land, like the Earth).
 
 - World map in flight (key M, `[Map] Key`): satellite-style view of the generated world, sharper as you zoom in (30 m per
   pixel at the closest level), and a tectonic plates view (borders by kind, plate motion arrows). Drag to pan, wheel or

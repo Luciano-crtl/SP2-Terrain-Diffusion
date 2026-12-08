@@ -417,8 +417,8 @@ def satellite(elev, temp, prec, pixel_m: float, level: int) -> np.ndarray:
     land = _mix(land, (212, 202, 172), smoothstep(5.0, 1.0, elev) * (1.0 - smoothstep(0.05, 0.15, slope)))
     land = _mix(land, (238, 240, 244), 1.0 - smoothstep(-11.0, -3.0, temp))
     depth = np.maximum(-elev, 0.0)
-    water = _mix((64, 152, 168), (14, 44, 84), np.sqrt(smoothstep(0.0, 80.0, depth)))
-    water = _mix(water, (6, 22, 56), smoothstep(200.0, 4000.0, depth))
+    water = _mix((70, 160, 172), (26, 78, 118), np.sqrt(smoothstep(0.0, 250.0, depth)))  # shelves and inland seas
+    water = _mix(water, (8, 28, 66), smoothstep(250.0, 4500.0, depth) ** 0.6)
     shade = hillshade(elev, pixel_m, level)
     land = land * (0.3 + 0.95 * shade[..., None])
     water = water * (0.88 + 0.2 * shade[..., None])
