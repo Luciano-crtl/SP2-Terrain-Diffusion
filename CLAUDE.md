@@ -51,15 +51,26 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   `GroundData` (`LowGridStore` 65²/bloco, `HybridMask`, `StreamField`), `Splat` (altura/declive -> layers), `BlockTerrain`
   (blocos 513² float32) + `SpawnInfo`, `TestTerrain`, `TerrainLook` (MicroSplat do `SPNIsland`), `GameTerrainRegistry`
   (`ProximityLoader.Terrains` + eventos Loaded/Unloaded por reflection), `SpawnGuard`.
-- `Wind/` `WindHeightmapFeeder` (janela móvel do slope wind, troca por reflection, libera 3 frames depois),
+- `Wind/` `WindHeightmapFeeder` (janela móvel do slope wind, troca por reflection, libera 3 frames depois; `OursInstalled`),
   `ThermalSpawner`, `WindProbe`.
+- `WorldMap/` `MapOverlay` (mapa na tecla M: canvas uGUI próprio por cima de tudo, fundo com `MapInput` que come
+  arrastar/roda/duplo clique para a câmera do jogo não mexer; tiles `RawImage` de 256² RGB24, ancestral mais grosso
+  desenhado por baixo enquanto o nível atual chega; nível = floor(log2(m/px ÷ espaçamento) + `DetailBias`); seta do
+  avião = `LocalPlayer.GlobalPosition` + `Aircraft.OrientedCenterOfMassRigidBodies.forward`; config `[Map]`).
 - `server/` (Python): `run_server.py` (entrada; com `--log` manda stdout/stderr para `server.stderr.txt`),
   `sp2td/server.py` (ThreadingHTTPServer + 1 worker de GPU com fila de prioridade; `/health`, `/world/open|close`, `/pregen`,
-  `/spawn`, `/block`, `/lowres`, `/shutdown`; API 3), `sp2td/blocks.py` (formato, cache em disco, busca do spawn). Bloco (bi,bj): pixel inicial
+  `/spawn`, `/block`, `/lowres`, `/map/tile`, `/map/info`, `/shutdown`; API 4), `sp2td/blocks.py` (formato, cache em disco, busca do spawn). Bloco (bi,bj): pixel inicial
   (bi*512-256, bj*512-256), X = j*s, Z = -i*s (s = 30 m × escala horizontal), linha 0 = norte, bordas compartilhadas. Grade baixa = amostras a cada 8 px
   (do bloco, ou do canal 4 dos latentes: pixel latente p centrado no nativo 8p+3,5; RMS 30–46 m contra o bloco).
   Layout (P6): `settings.py`, `noise.py`, `tectonics.py`, `lake.py`, `pipeline.py`; célula grossa = 256 px nativos.
   `tools/preview_layout.py` (PNGs; `--model` roda a rede), `tests/` (unittest, sem pytest no venv).
+  Mapa: `sp2td/maptiles.py`. Nível L: 1 px do mapa = 2^L px nativos, tile (tx,ty) começa no pixel nativo
+  (ty·256·2^L, tx·256·2^L), RGB cru com linhas sul→norte. Fonte por nível: L0 blocos, L1–3 grades baixas, L4–8 mapa grosso
+  em unidades de 48² células (job `mapcoarse`, `worlds/<id>/map/<digest>/c_u_v.npy`: elevação, temperatura, chuva), L9+
+  contorno tectônico na CPU. Jobs do mapa: `PRIO_MAP` (a mais baixa), o mais novo primeiro, no máximo `MAP_QUEUE_CAP`
+  distintos; vão para o cache normal do mundo. `map.version` sobe a cada job pronto; `since=<versão>` responde 304.
+  Placas: `tectonics.plates_view` / `plate_centres`. Ilhas vanilla no mapa: `vanilla_heightmap.f32` (mip 0 do slope wind,
+  gravado pelo `VanillaFootprint` quando o vento ainda é o do jogo). `tools/preview_map.py` renderiza tiles sem o jogo.
 
 ## Estado das fases
 - P0 scaffold e P1 menu de Mundos: **testados no jogo em 07/12/2026** (Player-prev.log): COMPAT 27/27, 8 patches,
@@ -115,6 +126,13 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   `GameTerrainRegistry` segura nossos tiles até o vento medir as ilhas (`RegisterWaitSeconds`).
   Logs esperados: `[PREGEN] ... key <hex>`, `[PREGEN] reserved: lake 'vanilla' ...`, no servidor `[WORLD] ... settings:`,
   `[STREAM] the vanilla islands' slope-wind area is measured: n held tile(s) ...`.
+
+- Mapa (tecla M): **só compilado + testado offline** (08/12/2026). Servidor: tiles por HTTP numa porta de teste (200 com
+  X-Quality/X-Final/X-Version, 304 com `since`, 409 para outro mundo); com o modelo (jogo aberto): L6 do mapa grosso, L3
+  das grades baixas e L0 dos blocos ficaram finais; render 40–230 ms por tile, placas ~105 ms. Testes 9/9 ok. Plugin
+  compila sem avisos. Não visto no jogo: o canvas por cima da UI, se ele bloqueia a câmera, a fonte `LegacyRuntime.ttf`,
+  a tecla M (pode colidir com algum atalho do jogo; `[Map] Key`), a seta do avião e o `[FOOTPRINT] vanilla heightmap`.
+  Logs esperados: `[MAP] opened on world '<id>'`, no servidor `[MAP] coarse unit (u,v) ...`.
 
 ## Fatos do jogo usados (verificados no decompile)
 - Menu: `MainMenuUIScript.Start` carrega `Xml/MainMenu/MainMenuUI`; campo privado `_context` (WidgetContext);

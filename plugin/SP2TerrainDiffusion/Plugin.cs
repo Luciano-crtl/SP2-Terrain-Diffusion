@@ -22,7 +22,7 @@ namespace SP2TerrainDiffusion
     {
         public const string PluginGuid = "com.luciano.sp2terraindiffusion";
         public const string PluginName = "SP2 Terrain Diffusion";
-        public const string Version = "0.6.0";
+        public const string Version = "0.7.0";
 
         internal static ManualLogSource Logger_;
         internal static Plugin Instance;
@@ -89,6 +89,7 @@ namespace SP2TerrainDiffusion
                 TdFlight.Tick();
                 WindHeightmapFeeder.FlushRetired(false);
                 VanillaFootprint.Tick();
+                WorldMap.MapOverlay.Tick();
             }
             catch (Exception e)
             {
@@ -146,6 +147,7 @@ namespace SP2TerrainDiffusion
             if (!active) return;
             active = false;
             Step("dialogs", WorldsUi.Shutdown);
+            Step("map", WorldMap.MapOverlay.Shutdown);
             Step("menu", MainMenuButton.Shutdown);
             Step("pregen", Pregen.Shutdown);
             Step("server", ServerProcess.Unhook);   // the server keeps running for the next copy (F6)

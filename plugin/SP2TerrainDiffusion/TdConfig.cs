@@ -73,6 +73,19 @@ namespace SP2TerrainDiffusion
         public static ConfigEntry<float> AddonSeaKm;
         public static ConfigEntry<float> ClassicIslandHalfKm;
 
+        // ---- World map (key M) ----
+        public static ConfigEntry<bool> MapEnabled;
+        public static ConfigEntry<string> MapKey;
+        public static ConfigEntry<float> MapStartMetresPerPixel;
+        public static ConfigEntry<float> MapDetailBias;
+        public static ConfigEntry<float> MapZoomStep;
+        public static ConfigEntry<int> MapMaxRequests;
+        public static ConfigEntry<int> MapUploadsPerFrame;
+        public static ConfigEntry<int> MapCachedTiles;
+        public static ConfigEntry<float> MapPollSeconds;
+        public static ConfigEntry<float> MapRefreshSeconds;
+        public static ConfigEntry<float> MapRequestTimeout;
+
         public static void Bind(ConfigFile config)
         {
             TestGroundHeight = config.Bind("Test terrain", "GroundHeight", 20f,
@@ -182,6 +195,27 @@ namespace SP2TerrainDiffusion
                     new AcceptableValueRange<float>(2f, 50f)));
             HybridWindKeepVanillaKm = config.Bind("Vanilla + procedural", "WindKeepVanillaKm", 20f,
                 "Within this distance of the vanilla area the game's own slope-wind map (the islands) is kept; farther out ours is used.");
+
+            MapEnabled = config.Bind("Map", "Enabled", true, "The world map in flight (satellite view and tectonic plates of the generated world).");
+            MapKey = config.Bind("Map", "Key", "M", "Key that opens and closes the map (a name of the Input System's Key enum: M, Tab, F7...).");
+            MapStartMetresPerPixel = config.Bind("Map", "StartMetresPerPixel", 60f,
+                new ConfigDescription("Zoom the map opens at the first time, in metres per screen pixel.", new AcceptableValueRange<float>(4f, 100000f)));
+            MapDetailBias = config.Bind("Map", "DetailBias", 0.5f,
+                new ConfigDescription("Which detail level a zoom asks for: lower = sharper tiles but more of them to generate (0.5 = nearest level).",
+                    new AcceptableValueRange<float>(-1f, 2f)));
+            MapZoomStep = config.Bind("Map", "ZoomStep", 1.3f,
+                new ConfigDescription("Zoom factor of one wheel step.", new AcceptableValueRange<float>(1.05f, 4f)));
+            MapMaxRequests = config.Bind("Map", "MaxRequests", 3,
+                new ConfigDescription("Map tiles asked from the server at once.", new AcceptableValueRange<int>(1, 16)));
+            MapUploadsPerFrame = config.Bind("Map", "UploadsPerFrame", 4,
+                new ConfigDescription("Map tiles turned into textures per frame (about 0.2 ms each, main thread).", new AcceptableValueRange<int>(1, 32)));
+            MapCachedTiles = config.Bind("Map", "CachedTiles", 400,
+                new ConfigDescription("Map tiles kept in memory (192 KB each).", new AcceptableValueRange<int>(64, 4000)));
+            MapPollSeconds = config.Bind("Map", "PollSeconds", 1.5f,
+                "A tile that is not final yet is asked for again this often (a cheap 'nothing new' answer unless the world's map moved on).");
+            MapRefreshSeconds = config.Bind("Map", "RefreshSeconds", 8f,
+                "A tile that is not final is rendered again at least this often, so the data it waits for is queued again if it was dropped.");
+            MapRequestTimeout = config.Bind("Map", "RequestTimeout", 30f, "Seconds a map tile request may take.");
         }
     }
 }

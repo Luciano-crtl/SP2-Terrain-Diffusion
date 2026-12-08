@@ -16,10 +16,17 @@ namespace SP2TerrainDiffusion.Backend
         public int Status;
         public byte[] Body = new byte[0];
         public string Source = "";   // X-Source of /block: disk or generated
+        public readonly Dictionary<string, string> Headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         public string Error = "";
         public double Ms;
 
         public bool Ok => Status == 200;
+
+        public string Header(string name)
+        {
+            string value;
+            return Headers.TryGetValue(name, out value) ? value : "";
+        }
 
         public object Json()
         {
@@ -124,6 +131,7 @@ namespace SP2TerrainDiffusion.Backend
                 if (colon <= 0) continue;
                 string name = lines[i].Substring(0, colon).Trim();
                 string value = lines[i].Substring(colon + 1).Trim();
+                reply.Headers[name] = value;
                 if (name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase)) int.TryParse(value, out length);
                 else if (name.Equals("X-Source", StringComparison.OrdinalIgnoreCase)) reply.Source = value;
             }

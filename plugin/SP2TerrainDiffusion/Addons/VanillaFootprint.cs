@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using Unity.Collections;
 using Assets.Scripts;
 using Assets.Scripts.Environment.Wind;
 using Assets.Scripts.Flight;
@@ -20,6 +21,7 @@ namespace SP2TerrainDiffusion.Addons
     internal static class VanillaFootprint
     {
         private const string FileName = "vanilla_footprint.json";
+        private const string HeightmapFile = "vanilla_heightmap.f32";
         private static readonly FieldInfo ItemsField =
             typeof(ProximityLoader).GetField("_proximityLoadedObjects", BindingFlags.Instance | BindingFlags.NonPublic);
 
@@ -124,7 +126,9 @@ namespace SP2TerrainDiffusion.Addons
                     MiniJson.Num(old, "maxZ") - MiniJson.Num(old, "minZ") >= 10000.0)
                     region = old;
             }
-            Write(islands.Values, region);
+            Dictionary<string, object> heightmap = region != null ? ExportHeightmap(wind) : null;
+            if (heightmap == null) heightmap = ReadSection("heightmap");
+            Write(islands.Values, region, heightmap);
             int withBounds = islands.Values.Count(i => i.HasBounds);
             Log.Info("[FOOTPRINT] " + islands.Count + " islands baked (" + withBounds + " with terrain bounds, " + seen + " in this flight)" +
                      (region != null ? "; heightmap area " + Fmt(wind.WorldSize.x / 1000f) + " x " + Fmt(wind.WorldSize.y / 1000f) + " km" : "") +
@@ -168,13 +172,54 @@ namespace SP2TerrainDiffusion.Addons
 
         private static Dictionary<string, object> ReadRegion()
         {
+            return ReadSection("heightmapArea");
+        }
+
+        private static Dictionary<string, object> ReadSection(string name)
+        {
             try
             {
                 if (!File.Exists(FilePath)) return null;
-                return MiniJson.Obj(MiniJson.Parse(File.ReadAllText(FilePath)), "heightmapArea");
+                return MiniJson.Obj(MiniJson.Parse(File.ReadAllText(FilePath)), name);
             }
             catch (Exception)
             {
+                return null;
+            }
+        }
+
+        // The vanilla islands' heights for the map (key M): mip 0 of the slope-wind heightmap (metres, sea level where there is no
+        // island, row 0 = north), written as raw float32 next to the footprint. Only while the scene's own arrays are in the source.
+        private static Dictionary<string, object> ExportHeightmap(WindHeightmapSource wind)
+        {
+            if (Wind.WindHeightmapFeeder.OursInstalled) return null;
+            try
+            {
+                if (!wind.MipLevels.IsCreated || wind.MipLevels.Length == 0 || !wind.HeightmapData.IsCreated) return null;
+                MipLevelInfo mip = wind.MipLevels[0];
+                int n = mip.Width * mip.Height;
+                if (mip.Width < 2 || mip.Height < 2 || mip.Offset < 0 || mip.Offset + n > wind.HeightmapData.Length) return null;
+                float[] heights = new float[n];
+                NativeArray<float>.Copy(wind.HeightmapData, mip.Offset, heights, 0, n);
+                byte[] bytes = new byte[n * 4];
+                Buffer.BlockCopy(heights, 0, bytes, 0, bytes.Length);
+                string path = Path.Combine(WorldStore.DataRoot, HeightmapFile);
+                Directory.CreateDirectory(WorldStore.DataRoot);
+                string tmp = path + ".tmp";
+                File.WriteAllBytes(tmp, bytes);
+                if (File.Exists(path)) File.Delete(path);
+                File.Move(tmp, path);
+                Vector2 min = wind.WorldOrigin, max = wind.WorldOrigin + wind.WorldSize;
+                Dictionary<string, object> meta = Rect(min, max);
+                meta["file"] = HeightmapFile;
+                meta["width"] = mip.Width;
+                meta["height"] = mip.Height;
+                Log.Info("[FOOTPRINT] vanilla heightmap " + mip.Width + "x" + mip.Height + " written for the map -> " + path);
+                return meta;
+            }
+            catch (Exception e)
+            {
+                Log.Warn("[FOOTPRINT] writing the vanilla heightmap failed: " + e.Message);
                 return null;
             }
         }
@@ -213,7 +258,7 @@ namespace SP2TerrainDiffusion.Addons
             return result;
         }
 
-        private static void Write(IEnumerable<Island> islands, Dictionary<string, object> region)
+        private static void Write(IEnumerable<Island> islands, Dictionary<string, object> region, Dictionary<string, object> heightmap)
         {
             List<object> list = new List<object>();
             foreach (Island i in islands.OrderBy(i => i.Name, StringComparer.Ordinal))
@@ -241,6 +286,7 @@ namespace SP2TerrainDiffusion.Addons
                 { "islands", list },
             };
             if (region != null) root["heightmapArea"] = region;
+            if (heightmap != null) root["heightmap"] = heightmap;
             Directory.CreateDirectory(WorldStore.DataRoot);
             WorldStore.WriteAtomic(FilePath, Json.Write(root));
         }

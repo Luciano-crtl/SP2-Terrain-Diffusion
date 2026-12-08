@@ -65,6 +65,9 @@ namespace SP2TerrainDiffusion.Wind
         private static Vector2 originalOrigin, originalSize;
         private static bool originalCalculated;
 
+        // Our moving window is in the slope-wind source (its arrays are not the vanilla islands' heights).
+        public static bool OursInstalled => haveOriginal || created != null;
+
         public static bool Ready => DataField != null && MipsField != null && OriginField != null && SizeField != null && CalculatedField != null;
 
         public static void Tick(IHeightField shape)

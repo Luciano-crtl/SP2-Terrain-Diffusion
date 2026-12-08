@@ -1,0 +1,862 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Threading.Tasks;
+using Assets.Scripts.Flight;
+using SP2TerrainDiffusion.Backend;
+using SP2TerrainDiffusion.Flow;
+using SP2TerrainDiffusion.Ground;
+using SP2TerrainDiffusion.Worlds;
+using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.InputSystem;
+using UnityEngine.InputSystem.Controls;
+using UnityEngine.UI;
+
+namespace SP2TerrainDiffusion.WorldMap
+{
+    // The world map (key M in flight): satellite-style tiles of the generated world, or its tectonic plates, from the generator server
+    // (/map/tile). The zoom picks the level of detail: at level L one map pixel is 2^L native pixels (30 m x horizontal scale at L 0).
+    // The server only makes what the view needs, at its lowest priority, and puts it in the world's normal cache, so the flight is not
+    // affected. While a tile is not final the coarser tile under it stays drawn and the tile is asked for again when the world's map
+    // version moves. Nothing here runs while the map is closed except collecting answers already on their way.
+    internal static class MapOverlay
+    {
+        private const int Tile = 256;
+        private const int MaxLevel = 12;
+        private static readonly string[] Layers = { "terrain", "plates" };
+        private static readonly string[] LayerNames = { "Satellite", "Plates" };
+
+        private struct TileKey : IEquatable<TileKey>
+        {
+            public int Layer, Level, X, Y;
+
+            public TileKey(int layer, int level, int x, int y)
+            {
+                Layer = layer;
+                Level = level;
+                X = x;
+                Y = y;
+            }
+
+            public bool Equals(TileKey o)
+            {
+                return Layer == o.Layer && Level == o.Level && X == o.X && Y == o.Y;
+            }
+
+            public override bool Equals(object obj)
+            {
+                return obj is TileKey && Equals((TileKey)obj);
+            }
+
+            public override int GetHashCode()
+            {
+                unchecked
+                {
+                    return ((Layer * 31 + Level) * 7919 + X) * 104729 + Y;
+                }
+            }
+        }
+
+        private sealed class TileEntry
+        {
+            public Texture2D Texture;
+            public bool Final;
+            public int Version = -1;
+            public string Quality = "";
+            public Task<ServerReply> Request;
+            public float NextTry;
+            public float LastForced;
+            public float LastUsed;
+        }
+
+        private struct Draw
+        {
+            public TileEntry Entry;
+            public TileKey Key;
+        }
+
+        private static readonly Dictionary<TileKey, TileEntry> tiles = new Dictionary<TileKey, TileEntry>();
+        private static readonly List<TileKey> requesting = new List<TileKey>();
+        private static readonly List<TileKey> wanted = new List<TileKey>();
+        private static readonly List<Draw> drawList = new List<Draw>();
+        private static readonly HashSet<TileKey> drawnAncestors = new HashSet<TileKey>();
+        private static readonly List<RawImage> pool = new List<RawImage>();
+
+        private static GameObject root;
+        private static RectTransform content;
+        private static RectTransform marker;
+        private static RectTransform scaleBar;
+        private static Text statusText, coordText, scaleText, noticeText;
+        private static GameObject legend;
+        private static readonly List<Image> layerButtonImages = new List<Image>();
+        private static Font font;
+        private static Texture2D arrowTexture;
+
+        private static bool open;
+        private static int layer;
+        private static double centerX, centerZ, metresPerPixel = -1.0;
+        private static double spacing = 30.0;
+        private static string worldId;
+        private static string lastError = "";
+        private static float nextEvict;
+        private static CursorLockMode savedLock;
+        private static bool savedVisible;
+        private static string keyName;
+        private static Key key = Key.M;
+
+        public static bool IsOpen => open;
+
+        public static void Tick()
+        {
+            CollectAnswers(open ? Mathf.Max(1, TdConfig.MapUploadsPerFrame.Value) : 0);
+            if (!TdConfig.MapEnabled.Value || FlightSceneScript.Instance == null)
+            {
+                if (open) Close();
+                return;
+            }
+            Keyboard keyboard = Keyboard.current;
+            if (keyboard != null && TogglePressed(keyboard) && !Typing())
+            {
+                if (open) Close();
+                else Open();
+            }
+            if (!open) return;
+            if (root == null)
+            {
+                // The flight scene was replaced under the open map.
+                open = false;
+                return;
+            }
+            Cursor.lockState = CursorLockMode.None;
+            Cursor.visible = true;
+            UpdateView();
+        }
+
+        public static void Shutdown()
+        {
+            if (open) Close();
+            if (root != null) UnityEngine.Object.Destroy(root);
+            root = null;
+            ClearTiles();
+            if (arrowTexture != null) UnityEngine.Object.Destroy(arrowTexture);
+            arrowTexture = null;
+        }
+
+        // ---- open / close -------------------------------------------------------------------------------------------------------------
+
+        private static void Open()
+        {
+            WorldDefinition world = WorldSession.ActiveWorld;
+            string id = world != null ? world.Id : null;
+            if (id != worldId)
+            {
+                ClearTiles();
+                worldId = id;
+            }
+            spacing = BlockTerrain.Spacing > 0f ? BlockTerrain.Spacing : 30.0;
+            if (root == null) Build();
+            root.SetActive(true);
+            open = true;
+            savedLock = Cursor.lockState;
+            savedVisible = Cursor.visible;
+            if (metresPerPixel <= 0.0) metresPerPixel = Math.Max(1.0, TdConfig.MapStartMetresPerPixel.Value);
+            CenterOnPlayer();
+            Log.Info("[MAP] opened" + (id != null ? " on world '" + id + "'" : " (no generated world in this flight)"));
+        }
+
+        private static void Close()
+        {
+            open = false;
+            if (root != null) root.SetActive(false);
+            Cursor.lockState = savedLock;
+            Cursor.visible = savedVisible;
+        }
+
+        private static bool TogglePressed(Keyboard keyboard)
+        {
+            string name = TdConfig.MapKey.Value ?? "";
+            if (name != keyName)
+            {
+                keyName = name;
+                Key parsed;
+                if (Enum.TryParse(name.Trim(), true, out parsed) && parsed != Key.None) key = parsed;
+                else
+                {
+                    key = Key.M;
+                    Log.Warn("[MAP] unknown key '" + name + "' in [Map] Key: using M");
+                }
+            }
+            KeyControl control = keyboard[key];
+            return control != null && control.wasPressedThisFrame;
+        }
+
+        // A text field has the keyboard: the key is a letter being typed.
+        private static bool Typing()
+        {
+            EventSystem events = EventSystem.current;
+            GameObject selected = events != null ? events.currentSelectedGameObject : null;
+            if (selected == null) return false;
+            return selected.GetComponent<InputField>() != null || selected.GetComponent<TMPro.TMP_InputField>() != null;
+        }
+
+        // ---- view ---------------------------------------------------------------------------------------------------------------------
+
+        private static int Level()
+        {
+            double l = Math.Log(metresPerPixel / spacing, 2.0) + TdConfig.MapDetailBias.Value;
+            return Mathf.Clamp((int)Math.Floor(l), 0, MaxLevel);
+        }
+
+        private static double Span(int level)
+        {
+            return Tile * Math.Pow(2.0, level) * spacing;
+        }
+
+        private static bool PlayerPose(out Vector3 position, out Vector3 forward)
+        {
+            position = Vector3.zero;
+            forward = Vector3.forward;
+            FlightSceneScript scene = FlightSceneScript.Instance;
+            FlightScenePlayer player = scene != null ? scene.LocalPlayer : null;
+            if (player != null)
+            {
+                position = player.GlobalPosition;
+                Transform body = player.Aircraft != null ? player.Aircraft.OrientedCenterOfMassRigidBodies : null;
+                if (body != null) forward = body.forward;
+                else if (Camera.main != null) forward = Camera.main.transform.forward;
+                return true;
+            }
+            Vector2 xz;
+            if (TdFlight.CameraPosition(out xz))
+            {
+                position = new Vector3(xz.x, 0f, xz.y);
+                if (Camera.main != null) forward = Camera.main.transform.forward;
+                return true;
+            }
+            return false;
+        }
+
+        private static void CenterOnPlayer()
+        {
+            Vector3 p, f;
+            if (!PlayerPose(out p, out f)) return;
+            centerX = p.x;
+            centerZ = p.z;
+        }
+
+        internal static void Pan(Vector2 screenDelta)
+        {
+            centerX -= screenDelta.x * metresPerPixel;
+            centerZ -= screenDelta.y * metresPerPixel;
+        }
+
+        internal static void Zoom(Vector2 screenPoint, double factor)
+        {
+            double minMpp = spacing / 8.0, maxMpp = Span(MaxLevel) / 64.0;
+            double next = Math.Max(minMpp, Math.Min(maxMpp, metresPerPixel * factor));
+            double dx = screenPoint.x - Screen.width * 0.5, dy = screenPoint.y - Screen.height * 0.5;
+            // The point under the cursor stays put.
+            centerX += dx * (metresPerPixel - next);
+            centerZ += dy * (metresPerPixel - next);
+            metresPerPixel = next;
+        }
+
+        internal static void Scroll(Vector2 screenPoint, float delta)
+        {
+            if (Mathf.Approximately(delta, 0f)) return;
+            double step = Math.Max(1.05, TdConfig.MapZoomStep.Value);
+            Zoom(screenPoint, delta > 0f ? 1.0 / step : step);
+        }
+
+        private static void UpdateView()
+        {
+            float now = Time.unscaledTime;
+            double w = Screen.width, h = Screen.height;
+            int level = Level();
+            bool serverOk = worldId != null && Pregen.WorldOpenOnServer(worldId);
+
+            // Tiles on screen at this level, nearest the centre first; the tiles three levels up come first (a few cover the view fast).
+            wanted.Clear();
+            int coverLevel = Math.Min(MaxLevel, level + 3);
+            AddVisible(coverLevel, w, h);
+            int coverCount = wanted.Count;
+            int x0, x1, y0, y1;
+            VisibleRange(level, w, h, out x0, out x1, out y0, out y1);
+            for (int y = y0; y <= y1; y++)
+                for (int x = x0; x <= x1; x++)
+                    wanted.Add(new TileKey(layer, level, x, y));
+            SortByDistance(coverCount, level);
+
+            if (serverOk)
+            {
+                int max = Mathf.Clamp(TdConfig.MapMaxRequests.Value, 1, 16);
+                foreach (TileKey k in wanted)
+                {
+                    if (requesting.Count >= max) break;
+                    TileEntry e = Entry(k);
+                    e.LastUsed = now;
+                    if (e.Request != null || now < e.NextTry) continue;
+                    if (e.Texture == null) Ask(k, e, false);
+                    else if (!e.Final)
+                    {
+                        bool force = now - e.LastForced >= Mathf.Max(2f, TdConfig.MapRefreshSeconds.Value);
+                        if (force) e.LastForced = now;
+                        Ask(k, e, !force);
+                    }
+                }
+            }
+
+            // What to draw: each visible tile, or the nearest coarser tile that has a picture (drawn under, coarsest first).
+            drawList.Clear();
+            drawnAncestors.Clear();
+            int finals = 0, shown = 0, total = 0;
+            string worst = null;
+            for (int y = y0; y <= y1; y++)
+                for (int x = x0; x <= x1; x++)
+                {
+                    total++;
+                    TileKey k = new TileKey(layer, level, x, y);
+                    TileEntry e;
+                    if (tiles.TryGetValue(k, out e) && e.Texture != null)
+                    {
+                        e.LastUsed = now;
+                        drawList.Add(new Draw { Entry = e, Key = k });
+                        shown++;
+                        if (e.Final) finals++;
+                        if (worst == null || QualityRank(e.Quality) < QualityRank(worst)) worst = e.Quality;
+                        continue;
+                    }
+                    for (int up = 1; level + up <= MaxLevel; up++)
+                    {
+                        TileKey a = new TileKey(layer, level + up, x >> up, y >> up);
+                        TileEntry ae;
+                        if (!tiles.TryGetValue(a, out ae) || ae.Texture == null) continue;
+                        ae.LastUsed = now;
+                        if (drawnAncestors.Add(a)) drawList.Add(new Draw { Entry = ae, Key = a });
+                        break;
+                    }
+                }
+            drawList.Sort((p, q) =>
+            {
+                if (p.Key.Level == level && q.Key.Level == level) return 0;
+                return q.Key.Level.CompareTo(p.Key.Level);   // coarse first
+            });
+            Place(w, h);
+
+            UpdateMarker(w, h);
+            UpdateScale();
+            UpdateTexts(level, serverOk, shown, finals, total, worst);
+            if (now >= nextEvict)
+            {
+                nextEvict = now + 1f;
+                Evict();
+            }
+        }
+
+        private static void AddVisible(int level, double w, double h)
+        {
+            int x0, x1, y0, y1;
+            VisibleRange(level, w, h, out x0, out x1, out y0, out y1);
+            for (int y = y0; y <= y1; y++)
+                for (int x = x0; x <= x1; x++)
+                    wanted.Add(new TileKey(layer, level, x, y));
+        }
+
+        private static void VisibleRange(int level, double w, double h, out int x0, out int x1, out int y0, out int y1)
+        {
+            double span = Span(level);
+            double minX = centerX - w * 0.5 * metresPerPixel, maxX = centerX + w * 0.5 * metresPerPixel;
+            double minZ = centerZ - h * 0.5 * metresPerPixel, maxZ = centerZ + h * 0.5 * metresPerPixel;
+            x0 = (int)Math.Floor(minX / span);
+            x1 = (int)Math.Floor(maxX / span);
+            y0 = (int)Math.Floor(-maxZ / span);   // rows go south
+            y1 = (int)Math.Floor(-minZ / span);
+            // Guard against absurd views (a broken scale): never more than 40 x 40 tiles.
+            if (x1 - x0 > 40) x1 = x0 + 40;
+            if (y1 - y0 > 40) y1 = y0 + 40;
+        }
+
+        private static void SortByDistance(int from, int level)
+        {
+            double span = Span(level);
+            double cx = centerX / span, cy = -centerZ / span;
+            wanted.Sort(from, wanted.Count - from, Comparer<TileKey>.Create((a, b) =>
+            {
+                double da = (a.X + 0.5 - cx) * (a.X + 0.5 - cx) + (a.Y + 0.5 - cy) * (a.Y + 0.5 - cy);
+                double db = (b.X + 0.5 - cx) * (b.X + 0.5 - cx) + (b.Y + 0.5 - cy) * (b.Y + 0.5 - cy);
+                return da.CompareTo(db);
+            }));
+        }
+
+        private static int QualityRank(string q)
+        {
+            switch (q)
+            {
+                case "full": return 3;
+                case "lowres": return 2;
+                case "coarse": return 1;
+                default: return 0;
+            }
+        }
+
+        private static void Place(double w, double h)
+        {
+            while (pool.Count < drawList.Count)
+            {
+                RectTransform rt = NewRect("tile", content);
+                rt.anchorMin = rt.anchorMax = Vector2.zero;
+                rt.pivot = Vector2.zero;
+                RawImage image = rt.gameObject.AddComponent<RawImage>();
+                image.raycastTarget = false;
+                pool.Add(image);
+            }
+            for (int i = 0; i < pool.Count; i++)
+            {
+                RawImage image = pool[i];
+                if (i >= drawList.Count)
+                {
+                    if (image.enabled) image.enabled = false;
+                    continue;
+                }
+                Draw d = drawList[i];
+                double span = Span(d.Key.Level);
+                double left = w * 0.5 + (d.Key.X * span - centerX) / metresPerPixel;
+                double bottom = h * 0.5 + (-(d.Key.Y + 1) * span - centerZ) / metresPerPixel;
+                double size = span / metresPerPixel;
+                RectTransform rt = image.rectTransform;
+                rt.anchoredPosition = new Vector2((float)left, (float)bottom);
+                rt.sizeDelta = new Vector2((float)size + 1f, (float)size + 1f);   // 1 px overlap hides seams
+                if (image.texture != d.Entry.Texture) image.texture = d.Entry.Texture;
+                rt.SetSiblingIndex(i);
+                if (!image.enabled) image.enabled = true;
+            }
+        }
+
+        private static void UpdateMarker(double w, double h)
+        {
+            Vector3 p, f;
+            if (!PlayerPose(out p, out f))
+            {
+                marker.gameObject.SetActive(false);
+                return;
+            }
+            double sx = w * 0.5 + (p.x - centerX) / metresPerPixel;
+            double sy = h * 0.5 + (p.z - centerZ) / metresPerPixel;
+            bool on = sx > -50 && sx < w + 50 && sy > -50 && sy < h + 50;
+            marker.gameObject.SetActive(on);
+            if (!on) return;
+            marker.anchoredPosition = new Vector2((float)sx, (float)sy);
+            float heading = Mathf.Atan2(f.x, f.z) * Mathf.Rad2Deg;   // clockwise from north
+            marker.localEulerAngles = new Vector3(0f, 0f, -heading);
+        }
+
+        private static void UpdateScale()
+        {
+            double target = 160.0 * metresPerPixel;
+            double unit = Math.Pow(10.0, Math.Floor(Math.Log10(target)));
+            double nice = unit;
+            foreach (double m in new[] { 1.0, 2.0, 5.0, 10.0 })
+                if (m * unit <= target) nice = m * unit;
+            scaleBar.sizeDelta = new Vector2((float)(nice / metresPerPixel), 4f);
+            scaleText.text = nice >= 1000.0 ? (nice / 1000.0).ToString("0.##", CultureInfo.InvariantCulture) + " km"
+                                            : nice.ToString("0", CultureInfo.InvariantCulture) + " m";
+        }
+
+        private static void UpdateTexts(int level, bool serverOk, int shown, int finals, int total, string worst)
+        {
+            Mouse mouse = Mouse.current;
+            if (mouse != null)
+            {
+                Vector2 m = mouse.position.ReadValue();
+                double x = centerX + (m.x - Screen.width * 0.5) * metresPerPixel;
+                double z = centerZ + (m.y - Screen.height * 0.5) * metresPerPixel;
+                coordText.text = "x " + Km(x) + "   z " + Km(z);
+            }
+            double pixel = Math.Pow(2.0, level) * spacing;
+            string detail = pixel >= 1000.0 ? (pixel / 1000.0).ToString("0.##", CultureInfo.InvariantCulture) + " km"
+                                            : pixel.ToString("0", CultureInfo.InvariantCulture) + " m";
+            statusText.text = "Level " + level + " (" + detail + " per pixel)   tiles " + shown + "/" + total +
+                              (shown > 0 ? ", " + finals + " final" : "") + (worst != null ? "   data: " + worst : "") +
+                              (requesting.Count > 0 ? "   loading " + requesting.Count : "");
+
+            string notice;
+            if (worldId == null) notice = "This flight has no generated world: the map needs a 'Vanilla + procedural' or 'Procedural only' world.";
+            else if (!serverOk) notice = "The generator server does not have this world open (yet).";
+            else if (lastError.Length > 0) notice = "Server: " + lastError;
+            else notice = "";
+            if (noticeText.text != notice) noticeText.text = notice;
+            legend.SetActive(layer == 1);
+        }
+
+        private static string Km(double m)
+        {
+            return (m / 1000.0).ToString("0.00", CultureInfo.InvariantCulture) + " km";
+        }
+
+        // ---- tiles --------------------------------------------------------------------------------------------------------------------
+
+        private static TileEntry Entry(TileKey k)
+        {
+            TileEntry e;
+            if (!tiles.TryGetValue(k, out e)) tiles[k] = e = new TileEntry();
+            return e;
+        }
+
+        private static void Ask(TileKey k, TileEntry e, bool sinceVersion)
+        {
+            string query = "/map/tile" + ServerApi.Query("world", worldId, "layer", Layers[k.Layer], "level", k.Level, "tx", k.X, "ty", k.Y) +
+                           (sinceVersion && e.Version >= 0 ? "&since=" + e.Version.ToString(CultureInfo.InvariantCulture) : "");
+            e.Request = ServerApi.Get(query, Mathf.Max(5f, TdConfig.MapRequestTimeout.Value));
+            requesting.Add(k);
+        }
+
+        private static void CollectAnswers(int uploads)
+        {
+            float now = Time.unscaledTime;
+            for (int i = requesting.Count - 1; i >= 0; i--)
+            {
+                TileKey k = requesting[i];
+                TileEntry e;
+                if (!tiles.TryGetValue(k, out e) || e.Request == null)
+                {
+                    requesting.RemoveAt(i);
+                    continue;
+                }
+                if (!e.Request.IsCompleted) continue;
+                ServerReply r = e.Request.IsFaulted || e.Request.IsCanceled ? null : e.Request.Result;
+                bool picture = r != null && r.Status == 200 && r.Body.Length == Tile * Tile * 3;
+                if (picture && uploads <= 0) continue;   // next frame: textures are uploaded on the main thread, a few a frame
+                e.Request = null;
+                requesting.RemoveAt(i);
+                if (picture)
+                {
+                    uploads--;
+                    if (e.Texture == null)
+                    {
+                        e.Texture = new Texture2D(Tile, Tile, TextureFormat.RGB24, false);
+                        e.Texture.wrapMode = TextureWrapMode.Clamp;
+                        e.Texture.filterMode = FilterMode.Bilinear;
+                        e.Texture.name = "TD map tile";
+                    }
+                    e.Texture.LoadRawTextureData(r.Body);
+                    e.Texture.Apply(false, false);
+                    string v;
+                    e.Final = r.Header("X-Final") == "1";
+                    e.Quality = r.Header("X-Quality");
+                    if ((v = r.Header("X-Version")).Length > 0) int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out e.Version);
+                    e.NextTry = now + Mathf.Max(0.5f, TdConfig.MapPollSeconds.Value);
+                    lastError = "";
+                }
+                else if (r != null && r.Status == 304)
+                {
+                    e.NextTry = now + Mathf.Max(0.5f, TdConfig.MapPollSeconds.Value);
+                }
+                else
+                {
+                    e.NextTry = now + 4f;
+                    string why = r != null ? r.Describe() : "request failed";
+                    if (why != lastError) Log.Warn("[MAP] tile L" + k.Level + " (" + k.X + "," + k.Y + "): " + why);
+                    lastError = why;
+                }
+            }
+        }
+
+        private static void Evict()
+        {
+            int cap = Mathf.Max(64, TdConfig.MapCachedTiles.Value);
+            if (tiles.Count <= cap) return;
+            List<KeyValuePair<TileKey, TileEntry>> all = new List<KeyValuePair<TileKey, TileEntry>>(tiles);
+            all.Sort((a, b) => a.Value.LastUsed.CompareTo(b.Value.LastUsed));
+            int remove = tiles.Count - cap * 9 / 10;
+            foreach (KeyValuePair<TileKey, TileEntry> kv in all)
+            {
+                if (remove <= 0) break;
+                if (kv.Value.Request != null) continue;
+                if (kv.Value.Texture != null) UnityEngine.Object.Destroy(kv.Value.Texture);
+                tiles.Remove(kv.Key);
+                remove--;
+            }
+        }
+
+        private static void ClearTiles()
+        {
+            foreach (TileEntry e in tiles.Values)
+                if (e.Texture != null) UnityEngine.Object.Destroy(e.Texture);
+            tiles.Clear();
+            requesting.Clear();
+            foreach (RawImage image in pool)
+                if (image != null) image.texture = null;
+            lastError = "";
+        }
+
+        internal static void SetLayer(int value)
+        {
+            layer = Mathf.Clamp(value, 0, Layers.Length - 1);
+            for (int i = 0; i < layerButtonImages.Count; i++)
+                layerButtonImages[i].color = i == layer ? new Color(0.22f, 0.45f, 0.75f, 0.95f) : new Color(0.12f, 0.14f, 0.18f, 0.9f);
+        }
+
+        // ---- building the overlay -----------------------------------------------------------------------------------------------------
+
+        private static void Build()
+        {
+            root = new GameObject("TD World Map");
+            Canvas canvas = root.AddComponent<Canvas>();
+            canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+            canvas.sortingOrder = 32000;
+            CanvasScaler scaler = root.AddComponent<CanvasScaler>();
+            scaler.uiScaleMode = CanvasScaler.ScaleMode.ConstantPixelSize;
+            scaler.scaleFactor = 1f;
+            root.AddComponent<GraphicRaycaster>();
+            float ui = Mathf.Clamp(Screen.height / 1080f, 0.75f, 2.5f);
+
+            // The background takes the pointer: drags and the wheel move the map, not the game camera.
+            RectTransform back = NewRect("background", root.transform);
+            Stretch(back);
+            Image backImage = back.gameObject.AddComponent<Image>();
+            backImage.color = new Color(0.03f, 0.05f, 0.09f, 1f);
+            back.gameObject.AddComponent<MapInput>();
+
+            content = NewRect("tiles", root.transform);
+            Stretch(content);
+
+            marker = NewRect("aircraft", root.transform);
+            marker.anchorMin = marker.anchorMax = Vector2.zero;
+            marker.pivot = new Vector2(0.5f, 0.5f);
+            marker.sizeDelta = new Vector2(30f, 30f) * ui;
+            RawImage arrow = marker.gameObject.AddComponent<RawImage>();
+            arrow.texture = ArrowTexture();
+            arrow.raycastTarget = false;
+
+            // Top bar: layers, centre, close.
+            layerButtonImages.Clear();
+            float x = 12f * ui;
+            for (int i = 0; i < Layers.Length; i++)
+            {
+                int which = i;
+                layerButtonImages.Add(MakeButton(LayerNames[i], new Vector2(x, -12f * ui), new Vector2(120f, 36f) * ui, ui, () => SetLayer(which)));
+                x += 128f * ui;
+            }
+            x += 16f * ui;
+            MakeButton("Center", new Vector2(x, -12f * ui), new Vector2(110f, 36f) * ui, ui, CenterOnPlayer);
+            x += 118f * ui;
+            MakeButton("Close (" + (TdConfig.MapKey.Value ?? "M") + ")", new Vector2(x, -12f * ui), new Vector2(130f, 36f) * ui, ui, Close);
+            SetLayer(layer);
+
+            // Bottom: scale bar, cursor position, status.
+            RectTransform bar = NewRect("scale", root.transform);
+            bar.anchorMin = bar.anchorMax = Vector2.zero;
+            bar.pivot = Vector2.zero;
+            bar.anchoredPosition = new Vector2(16f, 54f) * ui;
+            bar.gameObject.AddComponent<Image>().color = Color.white;
+            bar.GetComponent<Image>().raycastTarget = false;
+            scaleBar = bar;
+            scaleText = MakeText("scale text", new Vector2(16f, 62f) * ui, new Vector2(300f, 24f) * ui, Mathf.RoundToInt(16 * ui), TextAnchor.LowerLeft);
+            coordText = MakeText("cursor", new Vector2(16f, 30f) * ui, new Vector2(600f, 24f) * ui, Mathf.RoundToInt(16 * ui), TextAnchor.LowerLeft);
+            statusText = MakeText("status", new Vector2(16f, 8f) * ui, new Vector2(1400f, 22f) * ui, Mathf.RoundToInt(14 * ui), TextAnchor.LowerLeft);
+
+            noticeText = MakeText("notice", Vector2.zero, new Vector2(1200f, 40f) * ui, Mathf.RoundToInt(20 * ui), TextAnchor.MiddleCenter);
+            RectTransform n = noticeText.rectTransform;
+            n.anchorMin = n.anchorMax = new Vector2(0.5f, 0.5f);
+            n.pivot = new Vector2(0.5f, 0.5f);
+            n.anchoredPosition = Vector2.zero;
+
+            BuildLegend(ui);
+        }
+
+        private static void BuildLegend(float ui)
+        {
+            RectTransform panel = NewRect("plates legend", root.transform);
+            panel.anchorMin = panel.anchorMax = new Vector2(1f, 1f);
+            panel.pivot = new Vector2(1f, 1f);
+            panel.anchoredPosition = new Vector2(-12f, -12f) * ui;
+            panel.sizeDelta = new Vector2(300f, 196f) * ui;
+            Image bg = panel.gameObject.AddComponent<Image>();
+            bg.color = new Color(0.05f, 0.06f, 0.08f, 0.82f);
+            bg.raycastTarget = false;
+            legend = panel.gameObject;
+
+            string[] labels =
+            {
+                "Convergent border (mountains, trenches)", "Divergent border (rifts, ridges)", "Transform border",
+                "Continental plate (warm colours)", "Oceanic plate (cool colours)", "Arrow: plate motion",
+            };
+            Color[] colours =
+            {
+                new Color32(225, 45, 40, 255), new Color32(40, 205, 235, 255), new Color32(250, 205, 45, 255),
+                new Color32(255, 170, 60, 255), new Color32(90, 160, 255, 255), Color.white,
+            };
+            for (int i = 0; i < labels.Length; i++)
+            {
+                float y = -14f * ui - i * 29f * ui;
+                RectTransform sw = NewRect("swatch", panel);
+                sw.anchorMin = sw.anchorMax = new Vector2(0f, 1f);
+                sw.pivot = new Vector2(0f, 1f);
+                sw.anchoredPosition = new Vector2(12f * ui, y - 6f * ui);
+                sw.sizeDelta = new Vector2(26f, i < 3 ? 6f : 12f) * ui;
+                Image s = sw.gameObject.AddComponent<Image>();
+                s.color = colours[i];
+                s.raycastTarget = false;
+                Text t = NewText("label", panel, Mathf.RoundToInt(15 * ui), TextAnchor.UpperLeft);
+                RectTransform tr = t.rectTransform;
+                tr.anchorMin = tr.anchorMax = new Vector2(0f, 1f);
+                tr.pivot = new Vector2(0f, 1f);
+                tr.anchoredPosition = new Vector2(48f * ui, y);
+                tr.sizeDelta = new Vector2(250f, 26f) * ui;
+                t.text = labels[i];
+            }
+            legend.SetActive(false);
+        }
+
+        private static Image MakeButton(string label, Vector2 topLeft, Vector2 size, float ui, Action onClick)
+        {
+            RectTransform rt = NewRect(label, root.transform);
+            rt.anchorMin = rt.anchorMax = new Vector2(0f, 1f);
+            rt.pivot = new Vector2(0f, 1f);
+            rt.anchoredPosition = topLeft;
+            rt.sizeDelta = size;
+            Image image = rt.gameObject.AddComponent<Image>();
+            image.color = new Color(0.12f, 0.14f, 0.18f, 0.9f);
+            Button button = rt.gameObject.AddComponent<Button>();
+            button.targetGraphic = image;
+            button.onClick.AddListener(() => onClick());
+            Text t = NewText("text", rt, Mathf.RoundToInt(17 * ui), TextAnchor.MiddleCenter);
+            Stretch(t.rectTransform);
+            t.text = label;
+            return image;
+        }
+
+        private static Text MakeText(string name, Vector2 bottomLeft, Vector2 size, int fontSize, TextAnchor anchor)
+        {
+            Text t = NewText(name, root.transform, fontSize, anchor);
+            RectTransform rt = t.rectTransform;
+            rt.anchorMin = rt.anchorMax = Vector2.zero;
+            rt.pivot = Vector2.zero;
+            rt.anchoredPosition = bottomLeft;
+            rt.sizeDelta = size;
+            return t;
+        }
+
+        private static Text NewText(string name, Transform parent, int fontSize, TextAnchor anchor)
+        {
+            RectTransform rt = NewRect(name, parent);
+            Text t = rt.gameObject.AddComponent<Text>();
+            t.font = GetFont();
+            t.fontSize = fontSize;
+            t.alignment = anchor;
+            t.color = Color.white;
+            t.raycastTarget = false;
+            t.horizontalOverflow = HorizontalWrapMode.Overflow;
+            Outline outline = rt.gameObject.AddComponent<Outline>();
+            outline.effectColor = new Color(0f, 0f, 0f, 0.8f);
+            return t;
+        }
+
+        private static Font GetFont()
+        {
+            if (font != null) return font;
+            foreach (string name in new[] { "LegacyRuntime.ttf", "Arial.ttf" })
+            {
+                try
+                {
+                    font = Resources.GetBuiltinResource<Font>(name);
+                }
+                catch (Exception)
+                {
+                    font = null;
+                }
+                if (font != null) break;
+            }
+            return font;
+        }
+
+        private static RectTransform NewRect(string name, Transform parent)
+        {
+            GameObject go = new GameObject(name, typeof(RectTransform));
+            go.transform.SetParent(parent, false);
+            return (RectTransform)go.transform;
+        }
+
+        private static void Stretch(RectTransform rt)
+        {
+            rt.anchorMin = Vector2.zero;
+            rt.anchorMax = Vector2.one;
+            rt.offsetMin = rt.offsetMax = Vector2.zero;
+        }
+
+        // A white arrow with a dark edge, pointing up (north when the aircraft heads north).
+        private static Texture2D ArrowTexture()
+        {
+            if (arrowTexture != null) return arrowTexture;
+            const int n = 64;
+            arrowTexture = new Texture2D(n, n, TextureFormat.RGBA32, false) { name = "TD map arrow", wrapMode = TextureWrapMode.Clamp };
+            Color32[] px = new Color32[n * n];
+            Vector2 tip = new Vector2(32f, 60f), left = new Vector2(8f, 4f), right = new Vector2(56f, 4f), notch = new Vector2(32f, 18f);
+            for (int y = 0; y < n; y++)
+                for (int x = 0; x < n; x++)
+                {
+                    Vector2 p = new Vector2(x + 0.5f, y + 0.5f);
+                    bool inside = InTriangle(p, tip, left, notch) || InTriangle(p, tip, notch, right);
+                    bool edge = !inside && (Near(p, tip, left, notch) || Near(p, tip, notch, right));
+                    px[y * n + x] = inside ? new Color32(255, 80, 40, 255) : edge ? new Color32(255, 255, 255, 255) : new Color32(0, 0, 0, 0);
+                }
+            arrowTexture.SetPixels32(px);
+            arrowTexture.Apply(false, true);
+            return arrowTexture;
+        }
+
+        private static bool InTriangle(Vector2 p, Vector2 a, Vector2 b, Vector2 c)
+        {
+            float d1 = Cross(p, a, b), d2 = Cross(p, b, c), d3 = Cross(p, c, a);
+            bool neg = d1 < 0 || d2 < 0 || d3 < 0, pos = d1 > 0 || d2 > 0 || d3 > 0;
+            return !(neg && pos);
+        }
+
+        private static bool Near(Vector2 p, Vector2 a, Vector2 b, Vector2 c)
+        {
+            for (int dy = -3; dy <= 3; dy++)
+                for (int dx = -3; dx <= 3; dx++)
+                    if (dx * dx + dy * dy <= 9 && InTriangle(p + new Vector2(dx, dy), a, b, c)) return true;
+            return false;
+        }
+
+        private static float Cross(Vector2 p, Vector2 a, Vector2 b)
+        {
+            return (p.x - b.x) * (a.y - b.y) - (a.x - b.x) * (p.y - b.y);
+        }
+    }
+
+    // On the map's background: drags pan, the wheel zooms around the cursor, a double click zooms in. Being on top of the game's UI,
+    // it also keeps these events from the game camera while the map is open.
+    internal sealed class MapInput : MonoBehaviour, IBeginDragHandler, IDragHandler, IEndDragHandler, IScrollHandler, IPointerClickHandler,
+        IPointerDownHandler
+    {
+        public void OnBeginDrag(PointerEventData eventData)
+        {
+        }
+
+        public void OnDrag(PointerEventData eventData)
+        {
+            MapOverlay.Pan(eventData.delta);
+        }
+
+        public void OnEndDrag(PointerEventData eventData)
+        {
+        }
+
+        public void OnScroll(PointerEventData eventData)
+        {
+            MapOverlay.Scroll(eventData.position, eventData.scrollDelta.y);
+        }
+
+        public void OnPointerDown(PointerEventData eventData)
+        {
+        }
+
+        public void OnPointerClick(PointerEventData eventData)
+        {
+            if (eventData.clickCount == 2 && !eventData.dragging) MapOverlay.Zoom(eventData.position, 0.5);
+        }
+    }
+}

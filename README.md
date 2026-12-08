@@ -21,6 +21,11 @@ Work in progress. Done so far:
   islands a world keeps get open sea around them. Previews: `server\tools\preview_layout.py` (examples in
   `server\tools\previews`).
 
+- World map in flight (key M, `[Map] Key`): satellite-style view of the generated world, sharper as you zoom in (30 m per
+  pixel at the closest level), and a tectonic plates view (borders by kind, plate motion arrows). Drag to pan, wheel or
+  double click to zoom. The server only generates what the view needs, at its lowest priority, into the world's normal
+  cache, so the flight is not slowed down. Offline preview: `server\tools\preview_map.py`.
+
 Not yet: rivers and elevated lakes, weather, airports.
 
 ## Generator server

@@ -33,15 +33,20 @@ class Tectonics:
 
     # --- plates ---------------------------------------------------------------------------------------------------
 
-    def _plates(self, xk: np.ndarray, zk: np.ndarray):
-        """The nine plates around each point: cells (px, py), centres (sx, sy) in plate units, shape (9, N); the
-        warped point (u, v) in plate units; how much farther than the nearest each centre is; the nearest's index."""
+    def _warp(self, xk, zk):
+        """Two scales of warp: wide bends of the plates, and kinks every ~0.15 P so no border runs straight (km)."""
         P = self.P
-        # Two scales of warp: wide bends of the plates, and kinks every ~0.15 P so no border runs straight.
         wx = xk + 0.22 * P * fbm(xk / (0.6 * P), zk / (0.6 * P), self.seed, 11, 3)
         wz = zk + 0.22 * P * fbm(xk / (0.6 * P) + 31.7, zk / (0.6 * P) - 12.9, self.seed, 12, 3)
         wx = wx + 0.06 * P * fbm(xk / (0.15 * P), zk / (0.15 * P), self.seed, 13, 3)
         wz = wz + 0.06 * P * fbm(xk / (0.15 * P) - 8.3, zk / (0.15 * P) + 4.4, self.seed, 14, 3)
+        return wx, wz
+
+    def _plates(self, xk: np.ndarray, zk: np.ndarray):
+        """The nine plates around each point: cells (px, py), centres (sx, sy) in plate units, shape (9, N); the
+        warped point (u, v) in plate units; how much farther than the nearest each centre is; the nearest's index."""
+        P = self.P
+        wx, wz = self._warp(xk, zk)
         u = wx / P
         v = wz / P
         cu = np.floor(u).astype(np.int64)
@@ -143,6 +148,69 @@ class Tectonics:
         vary = 0.65 + 0.35 * fbm(xk / (1.5 * W), zk / (1.5 * W), self.seed, 24, 3)
         elev += self.activity * e * vary
         return elev.reshape(shape)
+
+    # --- for the in-game map ----------------------------------------------------------------------------------------
+
+    def plates_view(self, xk, zk) -> dict:
+        """Per point: the plate (id in [0, 1), continental or not), the distance (km) to the nearest border and that
+        border's motion (conv > 0 converging, < 0 diverging; shear)."""
+        xk = np.asarray(xk, dtype=np.float64)
+        zk = np.asarray(zk, dtype=np.float64)
+        shape = np.broadcast(xk, zk).shape
+        xk = np.broadcast_to(xk, shape).ravel()
+        zk = np.broadcast_to(zk, shape).ravel()
+        P = self.P
+        u, v, px, py, sx, sy, extra, near = self._plates(xk, zk)
+        cont_k, _, _, vx_k, vy_k, _ = self._props(px, py)
+        nearest = lambda a: np.take_along_axis(a, near[None], axis=0)
+        s1x, s1y = nearest(sx), nearest(sy)
+        nx = sx - s1x
+        ny = sy - s1y
+        nl = np.hypot(nx, ny)
+        self_k = nl < 1e-9
+        nl = np.maximum(nl, 1e-9)
+        nx = nx / nl
+        ny = ny / nl
+        d = np.maximum(((0.5 * (s1x + sx) - u[None]) * nx + (0.5 * (s1y + sy) - v[None]) * ny) * P, 0.0)
+        d = np.where(self_k, np.inf, d)
+        k = np.argmin(d, axis=0)[None]
+        pick = lambda a: np.take_along_axis(a, k, axis=0)[0]
+        rx = nearest(vx_k)[0] - pick(vx_k)
+        ry = nearest(vy_k)[0] - pick(vy_k)
+        bx, by = pick(nx), pick(ny)
+        out = {
+            "id": u01(self.seed, 9, nearest(px)[0], nearest(py)[0]),
+            "cont": nearest(cont_k)[0],
+            "border_km": pick(d),
+            "conv": np.clip((rx * bx + ry * by) / 1.5, -1.0, 1.0),
+            "shear": np.clip(np.abs(rx * by - ry * bx) / 1.5, 0.0, 1.0),
+        }
+        return {key: val.reshape(shape) for key, val in out.items()}
+
+    def plate_centres(self, x0: float, x1: float, z0: float, z1: float) -> list:
+        """Plates whose centre is in the box (km, with a margin): approximate real position (the warp inverted by a
+        few fixed-point steps), velocity (unit-free, east/north), continental, id."""
+        P = self.P
+        m = 0.6 * P
+        cu = np.arange(int(np.floor((x0 - m) / P)) - 1, int(np.floor((x1 + m) / P)) + 2)
+        cv = np.arange(int(np.floor((z0 - m) / P)) - 1, int(np.floor((z1 + m) / P)) + 2)
+        if cu.size * cv.size > 4000:
+            return []
+        px, py = np.meshgrid(cu, cv)
+        px = px.ravel()
+        py = py.ravel()
+        cx = (px + 0.1 + 0.8 * u01(self.seed, 1, px, py)) * P
+        cz = (py + 0.1 + 0.8 * u01(self.seed, 2, px, py)) * P
+        x, z = cx.copy(), cz.copy()
+        for _ in range(6):
+            wx, wz = self._warp(x, z)
+            x = x - (wx - cx)
+            z = z - (wz - cz)
+        cont, _, _, vx, vy, _ = self._props(px, py)
+        ids = u01(self.seed, 9, px, py)
+        keep = (x >= x0 - m) & (x <= x1 + m) & (z >= z0 - m) & (z <= z1 + m)
+        return [{"x": float(x[i]), "z": float(z[i]), "vx": float(vx[i]), "vz": float(vy[i]), "cont": bool(cont[i] > 0.5),
+                 "id": float(ids[i])} for i in np.nonzero(keep)[0]]
 
     def plate_id(self, xk, zk) -> np.ndarray:
         """A number per plate (for previews)."""

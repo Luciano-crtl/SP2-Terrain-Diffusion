@@ -26,7 +26,7 @@ namespace SP2TerrainDiffusion.Backend
             Failed,
         }
 
-        private const int Api = 3;   // 2: /lowres (P5); 3: world settings and reserved zones (P6)
+        private const int Api = 4;   // 2: /lowres (P5); 3: world settings and reserved zones (P6); 4: /map/tile (world map)
         private const float RetryAfterFailure = 15f;
 
         public static Phase State { get; private set; }

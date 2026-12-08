@@ -33,15 +33,16 @@ from urllib.parse import parse_qs, urlparse
 
 import numpy as np
 
-from . import backend_onnx, backend_torch, blocks, models, profiles
+from . import backend_onnx, backend_torch, blocks, maptiles, models, profiles
 from .pipeline import Layout, make_pipeline_class
 from .settings import WorldSettings
 
-VERSION = "0.6.0"
-API = 3
+VERSION = "0.7.0"
+API = 4
 log = logging.getLogger("sp2td")
 
-PRIO_WORLD, PRIO_INTERACTIVE, PRIO_PREGEN = 0, 1, 2
+PRIO_WORLD, PRIO_INTERACTIVE, PRIO_PREGEN, PRIO_MAP = 0, 1, 2, 3
+MAP_QUEUE_CAP = 48  # queued map jobs kept (newest first); older ones are dropped when the view moved on
 DEVICE_LOST_MARKERS = ("887a0005", "887a0006", "887a0007", "device removed", "device_removed", "dxgi_error",
                        "device was removed", "device hung", "e_outofmemory")
 
@@ -78,6 +79,7 @@ class World:
         self.pregen: dict | None = None
         self.no_land: set = set()  # blocks searched for a spawn without land
         self.spawn = self.store.spawn()
+        self.map = maptiles.MapState(Path(folder), self.digest)
 
 
 class Server:
@@ -201,6 +203,8 @@ class Server:
             return
         if job.kind == "lowres":
             return self._run_lowres(w, job)
+        if job.kind == "mapcoarse":
+            return self._run_mapcoarse(w, job)
         if job.kind != "block":
             raise RuntimeError(f"unknown job {job.kind}")
         if w.store.has(job.bi, job.bj):
@@ -253,6 +257,70 @@ class Server:
                  time.perf_counter() - t, float(low.min()), float(low.max()))
         job.source = "latent"
 
+    def _run_mapcoarse(self, w: World, job: Job):
+        """48 x 48 coarse cells for the map: elevation (m), temperature, rain."""
+        if w.map.unit(job.bi, job.bj) is not None:
+            job.source = "disk"
+            return
+        if w.pipeline is None:
+            if self.nets is None:
+                raise RuntimeError(self.error or "the networks are not loaded")
+            w.pipeline = self._make_pipeline(w)
+            w.state = "ready"
+        import torch
+
+        u, v, n = job.bi, job.bj, maptiles.UNIT
+        t = time.perf_counter()
+        with torch.no_grad():
+            c = w.pipeline.coarse[:, u * n:(u + 1) * n, v * n:(v + 1) * n]
+        c = c.detach().float().cpu()
+        m = (c[:-1] / c[-1:]).numpy()
+        arr = np.stack([np.sign(m[0]) * m[0] * m[0], m[2], m[4]])
+        with self.cond:
+            if self.world is not w:
+                raise WorldClosed("the world was closed while generating")
+        w.map.put_unit(u, v, arr)
+        log.info("[MAP] coarse unit (%d,%d) of %s in %.2fs", u, v, w.id, time.perf_counter() - t)
+        job.source = "generated"
+
+    def map_job(self, w: World, kind: str, a: int, b: int) -> int:
+        """Queues map work at the lowest priority, newest first. Returns 1 if it is (now) waiting, else 0."""
+        with self.cond:
+            job = self.pending.get((w.id, kind, a, b))
+        if job is not None and job.taken:
+            return 1
+        self.block_job(w, a, b, PRIO_MAP, order=-time.time(), kind=kind)
+        self._trim_map_queue()
+        return 1
+
+    def _trim_map_queue(self):
+        """Keeps the newest MAP_QUEUE_CAP map jobs (one entry each); the rest leave the queue. No version bump: the map
+        client asks again for tiles that are still not final every few seconds (without `since`), queueing them again."""
+        with self.cond:
+            entries = [e for e in self.queue if e[0] == PRIO_MAP and not e[3].taken and not e[3].done.is_set()]
+            entries.sort(key=lambda e: e[1])  # most negative order = newest first
+            seen, drop = set(), []
+            for e in entries:
+                if id(e[3]) in seen or len(seen) >= MAP_QUEUE_CAP:
+                    drop.append(e)
+                else:
+                    seen.add(id(e[3]))
+            if not drop:
+                return
+            dropped = {id(e) for e in drop}
+            self.queue = [e for e in self.queue if id(e) not in dropped]
+            heapq.heapify(self.queue)
+            alive = {id(e[3]) for e in self.queue}
+            for e in drop:
+                job = e[3]
+                if id(job) in alive or job.done.is_set():
+                    continue  # still queued: newer map entry, the flight or the pre-generation
+                job.error = "dropped (the map view moved on)"
+                job.done.set()
+                key = (job.world_id, job.kind, job.bi, job.bj)
+                if self.pending.get(key) is job:
+                    del self.pending[key]
+
     def _lowres(self, w: World, bi: int, bj: int) -> np.ndarray:
         """The block's LOWRES^2 grid (every LOW_STEP native px) from the latents' low-frequency channel, without decoding.
         Latent pixel p is centred on native pixel 8p + 3.5 (bilinear resize, align_corners=False in laplacian_decode)."""
@@ -302,11 +370,13 @@ class Server:
 
     def _finish(self, job: Job):
         w = self.world
-        if job.kind in ("block", "lowres"):
+        if job.kind in ("block", "lowres", "mapcoarse"):
             key = (job.world_id, job.kind, job.bi, job.bj)
             with self.cond:
                 if self.pending.get(key) is job:
                     del self.pending[key]
+            if w is not None and w.id == job.world_id and not job.error:
+                w.map.bump()
         if job.kind == "block" and w is not None and w.id == job.world_id:
             p = w.pregen
             if p is not None and (job.bi, job.bj) in p["waiting"]:
@@ -519,6 +589,15 @@ def make_handler(server: Server):
                     return self._block(q)
                 if url.path == "/lowres":
                     return self._lowres(q)
+                if url.path == "/map/tile":
+                    return self._map_tile(q)
+                if url.path == "/map/info":
+                    w = self._world(q.get("world"))
+                    return w and self._json(200, {
+                        "version": w.map.version, "tile": maptiles.TILE, "maxLevel": maptiles.MAX_LEVEL,
+                        "spacing": w.spacing, "layers": list(maptiles.LAYERS), "fullLevels": maptiles.FULL_LEVELS,
+                        "lowresLevels": maptiles.LOWRES_LEVELS, "coarseLevels": maptiles.COARSE_LEVELS,
+                        "plateSizeKm": w.settings.plate_size_km})
                 self._json(404, {"error": f"unknown path {url.path}"})
             except Exception as e:
                 log.error("[HTTP] GET %s failed: %s\n%s", self.path, e, traceback.format_exc())
@@ -582,6 +661,38 @@ def make_handler(server: Server):
             self.send_header("Content-Length", str(len(data)))
             self.send_header("X-Block-Samples", str(blocks.LOWRES))
             self.send_header("X-Source", source)
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _map_tile(self, q: dict):
+            """A map tile: raw RGB, TILE x TILE, rows south to north. 304 when nothing changed since `since` (the map
+            version the client saw for this tile, which was not final then)."""
+            w = self._world(q.get("world"))
+            if w is None:
+                return
+            layer = q.get("layer", "terrain")
+            if layer not in maptiles.LAYERS:
+                return self._json(400, {"error": f"unknown layer {layer!r}"})
+            level, tx, ty = int(q["level"]), int(q["tx"]), int(q["ty"])
+            version = w.map.version
+            if q.get("since") is not None and int(q["since"]) == version:
+                self.send_response(304)
+                self.send_header("Content-Length", "0")
+                self.send_header("X-Version", str(version))
+                self.end_headers()
+                return
+            t = time.perf_counter()
+            out = maptiles.render(server, w, layer, level, tx, ty)
+            data = out["rgb"]
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("X-Tile", str(maptiles.TILE))
+            self.send_header("X-Quality", out["quality"])
+            self.send_header("X-Final", "1" if out["final"] else "0")
+            self.send_header("X-Queued", str(out["queued"]))
+            self.send_header("X-Version", str(version))
+            self.send_header("X-Render-Ms", f"{(time.perf_counter() - t) * 1000:.0f}")
             self.end_headers()
             self.wfile.write(data)
 
