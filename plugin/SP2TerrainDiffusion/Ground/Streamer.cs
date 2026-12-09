@@ -610,11 +610,16 @@ namespace SP2TerrainDiffusion.Ground
             }
             if (skirtMaterial == null)
             {
-                Shader shader = Shader.Find("Universal Render Pipeline/Lit");
+                // A lit shader that multiplies vertex colours (ground or snow per vertex); else plain Lit in the ground colour.
+                string used = "Universal Render Pipeline/Particles/Simple Lit";
+                Shader shader = Shader.Find(used);
+                if (shader == null) shader = Shader.Find(used = "Universal Render Pipeline/Lit");
                 if (shader == null) return;
                 skirtMaterial = new Material(shader) { name = "SP2TD skirt" };
-                skirtMaterial.SetColor("_BaseColor", TdConfig.SkirtColor.Value);
+                skirtMaterial.SetColor("_BaseColor", used.Contains("Particles") ? Color.white : TdConfig.SkirtColor.Value);
                 skirtMaterial.SetFloat("_Smoothness", 0f);
+                skirtMaterial.SetFloat("_Cull", 0f);
+                Log.Info("[STREAM] tile edge skirts drawn with " + used);
             }
             GameObject go;
             if (old == null)
@@ -638,6 +643,9 @@ namespace SP2TerrainDiffusion.Ground
             float sp = n.Size / (res - 1);
             int perSide = res;
             Vector3[] v = new Vector3[4 * perSide * 2];
+            Color[] col = new Color[v.Length];
+            Color ground = TdConfig.SkirtColor.Value, snowColour = new Color(0.9f, 0.92f, 0.95f, 1f);
+            float baseY = t.Go.transform.localPosition.y, snowLine = TdConfig.SnowLine.Value;
             int[] tri = new int[4 * (perSide - 1) * 12];
             int vi = 0, ti = 0;
             for (int s = 0; s < 4; s++)
@@ -649,7 +657,10 @@ namespace SP2TerrainDiffusion.Ground
                     int xc = s == 2 ? 0 : s == 3 ? res - 1 : k;
                     float y = hn[zr, xc] * sizeY;
                     Vector3 top = new Vector3(xc * sp, y, zr * sp);
+                    Color c = Color.Lerp(ground, snowColour, Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(snowLine - 150f, snowLine + 150f, baseY + y)));
+                    col[vi] = c;
                     v[vi++] = top;
+                    col[vi] = c;
                     v[vi++] = new Vector3(top.x, y - depth, top.z);
                 }
                 for (int k = 0; k < perSide - 1; k++)
@@ -666,7 +677,11 @@ namespace SP2TerrainDiffusion.Ground
             m.Clear();
             m.vertices = v;
             m.triangles = tri;
-            m.RecalculateNormals();
+            m.colors = col;
+            // Normals up: lit like the ground around it (the two faces' own normals would cancel out to black).
+            Vector3[] up = new Vector3[v.Length];
+            for (int i = 0; i < up.Length; i++) up[i] = Vector3.up;
+            m.normals = up;
             m.RecalculateBounds();
         }
 
