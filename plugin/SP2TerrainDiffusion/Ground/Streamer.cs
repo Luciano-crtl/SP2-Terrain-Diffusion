@@ -91,6 +91,7 @@ namespace SP2TerrainDiffusion.Ground
             public bool Registered;
             public int[] Stitch;
             public float BaseY, SizeY;
+            public Mesh Skirt;
         }
 
         private sealed class Request
@@ -495,6 +496,7 @@ namespace SP2TerrainDiffusion.Ground
                 // Only the sides changed: write the four edge lines.
                 seamRebuild.Remove(n);
                 ApplyEdges(t.Data, r.Normalized);
+                UpdateSkirt(t, n, r.Normalized, r.SizeY);
                 t.Stitch = r.Stitch;
                 seamRedraws++;
                 return;
@@ -522,6 +524,7 @@ namespace SP2TerrainDiffusion.Ground
             if (r.Alpha != null) t.Data.SetAlphamaps(0, 0, r.Alpha);
             t.Go.name = "SP2TD " + n;
             t.Go.transform.localPosition = new Vector3(n.XMin, r.BaseY, n.ZMin);
+            UpdateSkirt(t, n, r.Normalized, r.SizeY);
             t.UsedLatent = r.UsedLatent;
             t.Stitch = r.Stitch;
             t.BaseY = r.BaseY;
@@ -586,6 +589,85 @@ namespace SP2TerrainDiffusion.Ground
             }
             UnityEngine.Object.Destroy(t.Go);
             UnityEngine.Object.Destroy(t.Data);
+            if (t.Skirt != null) UnityEngine.Object.Destroy(t.Skirt);
+        }
+
+        // ---- skirts ---------------------------------------------------------------------------------------------------------------
+        // Unity simplifies each terrain's mesh in the distance (pixel error) and keeps the edges watertight only between connected
+        // terrains of the same group, so where a tile meets one of another level the two meshes drop different edge vertices and small
+        // holes open along the seam even though the heightmaps match. A vertical strip hanging from each edge (no collider) hides them.
+
+        private static Material skirtMaterial;
+
+        private void UpdateSkirt(Tile t, Node n, float[,] hn, float sizeY)
+        {
+            float depth = TdConfig.SkirtDepth.Value;
+            Transform old = t.Go.transform.Find("Skirt");
+            if (depth <= 0f)
+            {
+                if (old != null) old.gameObject.SetActive(false);
+                return;
+            }
+            if (skirtMaterial == null)
+            {
+                Shader shader = Shader.Find("Universal Render Pipeline/Lit");
+                if (shader == null) return;
+                skirtMaterial = new Material(shader) { name = "SP2TD skirt" };
+                skirtMaterial.SetColor("_BaseColor", TdConfig.SkirtColor.Value);
+                skirtMaterial.SetFloat("_Smoothness", 0f);
+            }
+            GameObject go;
+            if (old == null)
+            {
+                go = new GameObject("Skirt");
+                go.layer = t.Go.layer;
+                go.transform.SetParent(t.Go.transform, false);
+                t.Skirt = new Mesh { name = "SP2TD skirt" };
+                go.AddComponent<MeshFilter>().sharedMesh = t.Skirt;
+                MeshRenderer mr = go.AddComponent<MeshRenderer>();
+                mr.sharedMaterial = skirtMaterial;
+                mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                mr.receiveShadows = false;
+            }
+            else
+            {
+                go = old.gameObject;
+                go.SetActive(true);
+            }
+            int res = hn.GetLength(0);
+            float sp = n.Size / (res - 1);
+            int perSide = res;
+            Vector3[] v = new Vector3[4 * perSide * 2];
+            int[] tri = new int[4 * (perSide - 1) * 12];
+            int vi = 0, ti = 0;
+            for (int s = 0; s < 4; s++)
+            {
+                int start = vi;
+                for (int k = 0; k < perSide; k++)
+                {
+                    int zr = s == 0 ? res - 1 : s == 1 ? 0 : k;
+                    int xc = s == 2 ? 0 : s == 3 ? res - 1 : k;
+                    float y = hn[zr, xc] * sizeY;
+                    Vector3 top = new Vector3(xc * sp, y, zr * sp);
+                    v[vi++] = top;
+                    v[vi++] = new Vector3(top.x, y - depth, top.z);
+                }
+                for (int k = 0; k < perSide - 1; k++)
+                {
+                    int a = start + 2 * k, b = a + 1, c = a + 2, d = a + 3;
+                    // both faces: the strip is seen from either side
+                    tri[ti++] = a; tri[ti++] = c; tri[ti++] = b;
+                    tri[ti++] = b; tri[ti++] = c; tri[ti++] = d;
+                    tri[ti++] = a; tri[ti++] = b; tri[ti++] = c;
+                    tri[ti++] = b; tri[ti++] = d; tri[ti++] = c;
+                }
+            }
+            Mesh m = t.Skirt;
+            m.Clear();
+            m.vertices = v;
+            m.triangles = tri;
+            m.RecalculateNormals();
+            m.RecalculateBounds();
         }
 
         // ---- seams between levels -----------------------------------------------------------------------------------------------

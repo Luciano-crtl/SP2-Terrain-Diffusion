@@ -118,6 +118,10 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   está desenhado (senão mantém o atual enquanto o antigo existir); `CheckSeams` (a cada seleção) marca `seamRebuild`;
   redesenho só das bordas = 4 `SetHeights` de uma linha, sem splat, se a faixa vertical (agora com folga de 2 m + 10 %)
   não mudou; grosso redesenhado com dados novos marca os finos costurados a ele. Log: `seams redrawn n` no `[STREAM]`.
+  No jogo (09/12/2026) ainda sobravam furos em pontilhado nas costuras ao longe: a Unity simplifica a malha (pixel
+  error) e só mantém bordas iguais entre terrenos conectados do mesmo grupo. Saias (**só compilado**): faixa vertical
+  de `[Streaming] SkirtDepth` m (150; 0 = desliga) pendurada em cada borda do tile, malha filha sem colisor, URP Lit
+  na cor `SkirtColor`, refeita em todo Apply e no redesenho só das bordas.
   Bug achado depois: no Hybrid nosso tile disparava o 1º `TerrainProximityLoaded` e o `WindHeightmapSource` media a área
   dele (7,68 km) em vez das ilhas; o `vanilla_footprint.json` gravou essa área e o `HybridMask` a usava. Corrigido na P6.
 - P6 layout: **só compilado + testado offline** (07/12/2026). Servidor: `sp2td/settings.py` (`WorldSettings`, `Zone`,

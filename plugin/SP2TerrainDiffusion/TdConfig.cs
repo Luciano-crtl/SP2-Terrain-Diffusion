@@ -57,6 +57,8 @@ namespace SP2TerrainDiffusion
         public static ConfigEntry<int> MaxRequests;
         public static ConfigEntry<int> KeepBlocksRadius;
         public static ConfigEntry<float> FarPixelError;
+        public static ConfigEntry<float> SkirtDepth;
+        public static ConfigEntry<UnityEngine.Color> SkirtColor;
         public static ConfigEntry<float> SeaFloorClamp;
         public static ConfigEntry<float> StatsSeconds;
 
@@ -179,6 +181,10 @@ namespace SP2TerrainDiffusion
                 "Detailed blocks (1 MB each) kept in memory within this many blocks of the aircraft.");
             FarPixelError = config.Bind("Streaming", "FarPixelError", 12f,
                 "Terrain pixel error of the far (no-collision) tiles: higher = fewer triangles in the distance.");
+            SkirtDepth = config.Bind("Streaming", "SkirtDepth", 150f,
+                "Metres of the vertical strip hanging from each tile edge, hiding the small holes where tiles of different detail meet (0 = off).");
+            SkirtColor = config.Bind("Streaming", "SkirtColor", new UnityEngine.Color(0.33f, 0.35f, 0.29f, 1f),
+                "Colour of those strips (seen only through the holes, in the distance).");
             SeaFloorClamp = config.Bind("Streaming", "SeaFloorClamp", -200f,
                 "Sea floor deeper than this (metres) is raised to it: the ocean hides it, and the tiles keep their height precision.");
             StatsSeconds = config.Bind("Streaming", "StatsSeconds", 15f,
