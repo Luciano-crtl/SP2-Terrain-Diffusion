@@ -163,7 +163,7 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   Água "Natural" agora = ~27 % de terra (antes ~46 %); bias −1/−0,5/+0,5/+1 = 78/47/12/3 %. Custo 38 µs/ponto
   (antes 18). `settings.GENERATOR` = "p6.2" (blocos antigos são descartados). Não visto no jogo.
 
-- P7 placas em dois níveis + CPU do servidor: **só offline** (08/12/2026). `tectonics.py`: células finas F =
+- P6.2 placas em dois níveis + CPU do servidor (antes chamado de "P7" aqui; a P7 do plano é hidrologia e água): **só offline** (08/12/2026). `tectonics.py`: células finas F =
   min(P, max(P/4, 800 km)) (Voronoi em grade com jitter) agregadas em placas grandes P por diagrama de potência
   (peso 1,4·P·u², janela 5×5); microplaca = célula fina perto da borda (`MICRO` 0,15); crosta por célula fina (campo
   suave + acaso, corte pelo quantil de `p_cont`), então costas dentro de uma placa são margens passivas. Campo perto:
