@@ -69,7 +69,7 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   em unidades de 48² células (job `mapcoarse`, `worlds/<id>/map/<digest>/c_u_v.npy`: elevação, temperatura, chuva), L9+
   contorno tectônico na CPU. Jobs do mapa: `PRIO_MAP` (a mais baixa), o mais novo primeiro, no máximo `MAP_QUEUE_CAP`
   distintos; vão para o cache normal do mundo. `map.version` sobe a cada job pronto; `since=<versão>` responde 304.
-  Placas: `tectonics.plates_view` / `plate_centres`. Camada `input` ("Model input"): `Layout.conditioning_elevation(ci, cj)`
+  Placas: `tectonics.plates_view` / `plate_centres`. Geologia: `geology.Geology` (classes, `rock_relief`), camada `geology`. Camada `input` ("Model input"): `Layout.conditioning_elevation(ci, cj)`
   = canal 0 do condicionamento (tectônica + lago, antes do sqrt e do exagero), uma cor por célula grossa em faixas
   (`maptiles.INPUT_BANDS` = `InputBounds`/`InputColours` no `MapOverlay`); até L6 todas as células, acima 64² amostras por
   tile; `/map/probe?world&x&z` dá o valor sob o cursor. Ilhas vanilla no mapa: `vanilla_heightmap.f32` (mip 0 do slope wind,
@@ -248,6 +248,35 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   Medido (sem o jogo): o maior `session.run` dura 0,29 s (decoder 512 px; base em lote 4: 94 ms; lote 1: 39 ms),
   longe dos 2 s do TDR, então os resets não vêm de despachos longos nossos. Usuário: GPU a 2600 MHz e potência 94 %
   (sem undervolt); resets frequentes durante a geração, com o jogo e o Armor Fragments (OpenCL) na mesma GPU.
+
+- Geologia + relevo de rocha (09/12/2026, **só offline + servidor com o modelo, nada no jogo**). Dados: GLiM
+  (Hartmann & Moosdorf 2012, CC-BY 3.0, polígonos em Eckert IV) rasterizado a 1 km em
+  `server/data/earth/glim/glim_1km.npz` (fora do git). A tabela `sp2td/geology_table.json` sai de `earth_calibration.py
+  geology`: fração de 13 classes por borda de placa × distância × elevação (como o relief), correção pela chuva (bio12),
+  log-razão de rugosidade por classe e a curva "mesma classe a d km". `sp2td/fastnoise.py`: hash/value/fBm/Worley/unidades
+  em numba (`njit(cache, nogil)`, idêntico bit a bit ao `noise.py`, fBm 18× mais rápido; fallback NumPy).
+  `sp2td/geology.py`:
+  - unidades aninhadas (Voronoi com warp, `LEVEL_KM` 480..0,5); a classe é sorteada por unidade (Gumbel) e mantida
+    pela filha com `KEEP`. Curva "mesma classe" a 1–300 km bate com a Terra (0,92 vs 0,93 a 1 km; 0,30 vs 0,37 a 300 km);
+  - `su` (sedimentos soltos) é cobertura: em declive > 18° aparece a rocha de baixo;
+  - o mapa omite unidades < 4 px; com células grossas no pixel usa `fields_on_grid`.
+  - `rock_relief` nos blocos (bloco pedido com `PAD` 8 amostras a mais, `Layout.block_pad`): exposição pelo declive,
+    camadas em degraus sobre dobras (`FOLD_M`), diáclases (Worley em 2 orientações fixas), costelas da foliação, ravinas.
+    Média ~0, escalas fixas. Opção do mundo "Rock detail" (`rockRelief` 0–2, padrão 1, na chave de geração).
+  - No `relief_coarse` o fator da rocha soma ao da borda (log), limitado a ×0,2..×5.
+  - Camada do mapa `geology` (cores = `GeologyColours` do `MapOverlay`); `/map/probe` dá `rock`.
+  - `GENERATOR` = "p7.4"; testes 27/27 (`GeologyAndRock`).
+
+  Com o modelo (ORT-DML, sem o jogo, mundo do usuário P500/F100 com o lago vanilla):
+  - blocos vizinhos batem nas bordas (≤ 5 mm);
+  - o relevo de rocha custa ~1 s de CPU por bloco (1º ~5 s: JIT + chunks);
+  - bloco frio ~15 s com 1 s de acabamento;
+  - visual: degraus e diáclases nas encostas, planícies iguais.
+
+  Unidades a 30 m ficam a cada 2 amostras (`CLASS_STRIDE`). Não visto no jogo: o slider, a camada Geology, a legenda,
+  a leitura `rock:` sob o cursor e o relevo de rocha no voo.
+- Crest para a P7: estudo em `plugin/CREST.md` (lago elevado = `LevelLodInput` Geometry; a flutuação já consulta o
+  Crest; exige "Rivers and waves" ligada; plano do teste em jogo).
 
 ## Fatos do jogo usados (verificados no decompile)
 - Menu: `MainMenuUIScript.Start` carrega `Xml/MainMenu/MainMenuUI`; campo privado `_context` (WidgetContext);

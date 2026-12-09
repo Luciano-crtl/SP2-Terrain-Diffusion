@@ -179,7 +179,7 @@ class ReliefFromSetting(unittest.TestCase):
     def test_bounded_and_keeps_mean(self):
         p5 = self.layout.relief_coarse(self.sample, 0, 0)
         f = (self.sample[0] - p5) / 1.14
-        self.assertTrue(np.all(f >= 0.24) and np.all(f <= 4.1), (f.min(), f.max()))
+        self.assertTrue(np.all(f >= 0.19) and np.all(f <= 5.0), (f.min(), f.max()))
         self.assertGreater(float(f.std()), 0.05)  # the setting changes it from place to place
 
     def test_off(self):
@@ -322,3 +322,112 @@ class DeviceLostText(unittest.TestCase):
         text = str(cm.exception).lower()
         self.assertIn("887a0005", text)
         self.assertTrue(any(m in text for m in S.DEVICE_LOST_MARKERS))
+
+
+class GeologyAndRock(unittest.TestCase):
+    """geology.py: rock classes from the Earth's tables in nested units, and the rock relief on blocks."""
+
+    SMALL = dict(plate_size_km=500.0, sub_plate_km=100.0)
+
+    def test_fast_noise_is_noise(self):
+        from sp2td import fastnoise as F, noise as N
+        rng = np.random.default_rng(11)
+        x = rng.uniform(-3e4, 3e4, 5000)
+        y = rng.uniform(-3e4, 3e4, 5000)
+        ix = rng.integers(-2 ** 40, 2 ** 40, 5000)
+        iy = rng.integers(-2 ** 40, 2 ** 40, 5000)
+        np.testing.assert_array_equal(F.u01(SEED, 5, ix, iy), N.u01(SEED, 5, ix, iy))
+        np.testing.assert_array_equal(F.value_noise(x, y, SEED, 6), N.value_noise(x, y, SEED, 6))
+        np.testing.assert_array_equal(F.fbm(x / 7, y / 7, SEED, 7, 5, 2.0, 0.6), N.fbm(x / 7, y / 7, SEED, 7, 5, 2.0, 0.6))
+        a = F.worley(x / 50, y / 50, SEED, 8)
+        u = F.units(x, y, 3.0, 0.5, SEED, 9, 5, 0.6)
+        saved = F.njit
+        try:
+            F.njit = None  # the NumPy fallback
+            b = F.worley(x / 50, y / 50, SEED, 8)
+            v = F.units(x, y, 3.0, 0.5, SEED, 9, 5, 0.6)
+        finally:
+            F.njit = saved
+        np.testing.assert_allclose(a[0], b[0], atol=1e-12)
+        np.testing.assert_allclose(a[1], b[1], atol=1e-12)
+        np.testing.assert_array_equal(u[0], v[0])
+        np.testing.assert_array_equal(u[1], v[1])
+
+    def test_shares(self):
+        from sp2td import geology as G, relief as R
+        t = G.table()
+        n = 200
+        g = np.full(n, R.GROUPS.index("far"))
+        d = np.full(n, 1500.0)
+        e = np.linspace(-300.0, 5000.0, n)
+        np.testing.assert_allclose(t.shares(g, d, e, np.full(n, 600.0)).sum(axis=1), 1.0, atol=1e-9)
+        ev = G.CLASSES.index("ev")
+        self.assertTrue(np.all(t.shares(g, d, e, np.full(n, 80.0))[:, ev] > t.shares(g, d, e, np.full(n, 3000.0))[:, ev]))
+        volc = [G.CLASSES.index(c) for c in ("py", "va", "vi", "vb")]  # the volcanic arc behind a trench
+        arc = t.shares(np.array([R.GROUPS.index("sub_cont")]), np.array([300.0]), np.array([1500.0]), None)[0]
+        far = t.shares(np.array([R.GROUPS.index("far")]), np.array([1500.0]), np.array([1500.0]), None)[0]
+        self.assertGreater(arc[volc].sum(), 3.0 * far[volc].sum())
+        sc = G.CLASSES.index("sc")  # limestone in fold-and-thrust belts
+        belt = t.shares(np.array([R.GROUPS.index("collision")]), np.array([60.0]), np.array([1500.0]), None)[0]
+        self.assertGreater(belt[sc], 2.0 * far[sc])
+
+    def test_classes_pure_and_bedrock(self):
+        from sp2td import geology as G
+        geo = Layout(SEED, WorldSettings(**self.SMALL)).geology
+        rng = np.random.default_rng(12)
+        x = rng.uniform(-60.0, 60.0, 4000)
+        z = rng.uniform(-60.0, 60.0, 4000)
+        c, bed = geo.classes(x, z, bedrock=True)
+        np.testing.assert_array_equal(geo.classes(x[::-1], z[::-1]), c[::-1])  # a point's class is its own
+        np.testing.assert_array_equal(geo.classes(x[:100], z[:100]), c[:100])
+        self.assertFalse((bed == G.COVER).any())
+        np.testing.assert_array_equal(bed[c != G.COVER], c[c != G.COVER])
+        self.assertGreater(len(np.unique(c)), 3)
+        steep = geo.surface_classes(x, z, np.full(x.shape, 1.0))
+        self.assertFalse((steep == G.COVER).any())
+
+    def test_rock_relief_blocks_agree(self):
+        from sp2td import geology as G, noise as N
+        layout = Layout(SEED, WorldSettings(**self.SMALL))
+        P, n = G.PAD, blocks.SAMPLES
+        i0, j0 = blocks.origin(0, 0)
+        rows = np.arange(i0 - P, i0 + n + P, dtype=np.float64)
+        cols = np.arange(j0 - P, j0 + n + blocks.BLOCK + P, dtype=np.float64)
+        h = (700.0 + 1400.0 * N.fbm(cols[None, :] * 30.0 / 5000.0, -rows[:, None] * 30.0 / 5000.0, 3, 1, 6)).astype(np.float32)
+        a = layout.finish_block(h[:, :n + 2 * P], i0, j0, P)
+        b = layout.finish_block(h[:, blocks.BLOCK:blocks.BLOCK + n + 2 * P], i0, j0 + blocks.BLOCK, P)
+        np.testing.assert_allclose(a[:, -1], b[:, 0], atol=1e-3)
+        d = a - h[P:-P, P:P + n]
+        self.assertGreater(float(np.abs(d).max()), 3.0)
+        self.assertLess(float(np.abs(d).max()), 80.0)
+        m = d[:512, :512].reshape(64, 8, 64, 8).mean(axis=(1, 3))  # the low grid (240 m) hardly moves
+        self.assertLess(float(np.percentile(np.abs(m), 99)), 8.0)
+
+    def test_flat_off_keyed(self):
+        from sp2td import geology as G
+        layout = Layout(SEED, WorldSettings(**self.SMALL))
+        k = blocks.SAMPLES + 2 * G.PAD
+        np.testing.assert_array_equal(layout.finish_block(np.full((k, k), 400.0, np.float32), 0, 0, G.PAD), 400.0)
+        self.assertEqual(Layout(SEED, WorldSettings(rock_relief=0.0)).block_pad, 0)
+        self.assertNotEqual(WorldSettings().digest(), WorldSettings(rock_relief=0.5).digest())
+
+    def test_map_layer_and_probe(self):
+        import types
+        from sp2td import geology as G, maptiles
+        layout = Layout(SEED, WorldSettings(**self.SMALL))
+        cache = types.SimpleNamespace(fields=None, _lru_get=lambda c, k: None, _lru_put=lambda c, k, v, n: None)
+        w = types.SimpleNamespace(layout=layout, spacing=layout.spacing, map=cache)
+        level, tx, ty = 7, 0, -1
+        p = 2 ** level
+        r = np.arange(maptiles.TILE, dtype=np.float64)
+        ii = (ty * maptiles.TILE * p + (r + 0.5) * p)[:, None] * np.ones((1, maptiles.TILE))
+        jj = (tx * maptiles.TILE * p + (r + 0.5) * p)[None, :] * np.ones((maptiles.TILE, 1))
+        cls, bed = maptiles.geology_classes(w, level, tx, ty, ii, jj)  # zoomed out: shares on a sparse grid
+        self.assertIsNone(bed)
+        s = layout.spacing / 1000.0
+        fine = layout.geology.classes(jj * s, -ii * s, min_km=4.0 * p * s)
+        self.assertGreater(float(np.mean(cls == fine)), 0.85)
+        img = maptiles.geology_image(w, level, tx, ty, ii, jj, np.full(cls.shape, 300.0), p * layout.spacing)
+        self.assertEqual(img.shape, (maptiles.TILE, maptiles.TILE, 3))
+        q = maptiles.probe(w, 1000.0, -2000.0)
+        self.assertIn(q["rock"], G.NAMES)

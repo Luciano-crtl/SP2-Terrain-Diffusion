@@ -141,6 +141,8 @@ namespace SP2TerrainDiffusion.Ui
                 WorldLimits.WaterBias, draft.WaterBias, WaterText, x => draft.WaterBias = x);
             Slide("Lake size", "Vanilla + procedural only: water between the vanilla islands and the shore, on average (from half to about twice this, following the terrain). The land around the lake is generated.",
                 WorldLimits.LakeSizeKm, draft.LakeSizeKm, x => x.ToString("0", Inv) + " km", x => draft.LakeSizeKm = x);
+            Slide("Rock detail", "Relief the rock carves on steep ground, by its kind: ledges and cliffs where layered rock (sandstone, limestone, lava flows) meets the slope, jointed blocks and domes in granite, ribs in metamorphic rock, gullies in soft ash. The rock follows the plates, as on the Earth (see the Geology layer of the map). Off = the slopes as the model drew them.",
+                WorldLimits.RockRelief, draft.RockRelief, x => x <= 0f ? "Off" : "x" + x.ToString("0.0", Inv), x => draft.RockRelief = x);
         }
 
         private void BuildTectonicsClimate()
@@ -222,6 +224,7 @@ namespace SP2TerrainDiffusion.Ui
             draft.VerticalExaggeration = d.VerticalExaggeration;
             draft.WaterBias = d.WaterBias;
             draft.LakeSizeKm = d.LakeSizeKm;
+            draft.RockRelief = d.RockRelief;
             draft.PlateSizeKm = d.PlateSizeKm;
             draft.SubPlateKm = d.SubPlateKm;
             draft.TectonicActivity = d.TectonicActivity;

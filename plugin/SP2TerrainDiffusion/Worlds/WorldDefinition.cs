@@ -42,6 +42,8 @@ namespace SP2TerrainDiffusion.Worlds
         public static readonly Range WaterBias = new Range(-1f, 1f, 0f, 40);
         // Water beyond the farthest vanilla island, in km (Vanilla + procedural only).
         public static readonly Range LakeSizeKm = new Range(5f, 200f, 25f, 39);
+        // Rock relief the geology carves into the terrain (ledges, joints, ribs, gullies on steep ground); 0 = off.
+        public static readonly Range RockRelief = new Range(0f, 2f, 1f, 20);
         public static readonly Range PlateSizeKm = new Range(100f, 8000f, 5000f, 79);
         // The small plates the large ones are made of; the generator caps it at the plate size (then: one level).
         public static readonly Range SubPlateKm = new Range(25f, 2000f, 1250f, 79);
@@ -76,6 +78,7 @@ namespace SP2TerrainDiffusion.Worlds
         public float VerticalExaggeration = WorldLimits.VerticalExaggeration.Default;
         public float WaterBias = WorldLimits.WaterBias.Default;
         public float LakeSizeKm = WorldLimits.LakeSizeKm.Default;
+        public float RockRelief = WorldLimits.RockRelief.Default;
 
         // Tectonics and climate
         public float PlateSizeKm = WorldLimits.PlateSizeKm.Default;
@@ -123,7 +126,7 @@ namespace SP2TerrainDiffusion.Worlds
                      {
                          HorizontalScale, VerticalExaggeration, WaterBias, LakeSizeKm, PlateSizeKm, SubPlateKm, TectonicActivity,
                          TemperatureOffsetC, Humidity, PrevailingWindDeg, AirportDensity, RoadDensity, VillageDensity,
-                         ClimateGeography, ClimateZonesKm, StartLatitudeDeg,
+                         ClimateGeography, ClimateZonesKm, StartLatitudeDeg, RockRelief,
                      })
                 sb.Append('|').Append(v.ToString("R", CultureInfo.InvariantCulture));
             foreach (string a in Addons.OrderBy(x => x, StringComparer.Ordinal))
@@ -139,6 +142,7 @@ namespace SP2TerrainDiffusion.Worlds
             VerticalExaggeration = WorldLimits.VerticalExaggeration.Clamp(VerticalExaggeration);
             WaterBias = WorldLimits.WaterBias.Clamp(WaterBias);
             LakeSizeKm = WorldLimits.LakeSizeKm.Clamp(LakeSizeKm);
+            RockRelief = WorldLimits.RockRelief.Clamp(RockRelief);
             PlateSizeKm = WorldLimits.PlateSizeKm.Clamp(PlateSizeKm);
             SubPlateKm = WorldLimits.SubPlateKm.Clamp(SubPlateKm);
             TectonicActivity = WorldLimits.TectonicActivity.Clamp(TectonicActivity);
@@ -172,6 +176,7 @@ namespace SP2TerrainDiffusion.Worlds
                         { "verticalExaggeration", VerticalExaggeration },
                         { "waterBias", WaterBias },
                         { "lakeSizeKm", LakeSizeKm },
+                        { "rockRelief", RockRelief },
                     }
                 },
                 { "tectonicsClimate", new Dictionary<string, object>
@@ -216,6 +221,7 @@ namespace SP2TerrainDiffusion.Worlds
             w.VerticalExaggeration = F(shape, "verticalExaggeration", w.VerticalExaggeration);
             w.WaterBias = F(shape, "waterBias", w.WaterBias);
             w.LakeSizeKm = F(shape, "lakeSizeKm", w.LakeSizeKm);
+            w.RockRelief = F(shape, "rockRelief", w.RockRelief);
 
             Dictionary<string, object> tc = MiniJson.Obj(json, "tectonicsClimate");
             w.PlateSizeKm = F(tc, "plateSizeKm", w.PlateSizeKm);

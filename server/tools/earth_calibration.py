@@ -579,6 +579,270 @@ def run_climate(args):
 
 # --- ours ----------------------------------------------------------------------------------------------------------
 
+# --- geology (GLiM lithology against the tectonic setting) ----------------------------------------------------------
+
+# GLiM (Hartmann & Moosdorf 2012, LiMW_GIS 2015.gdb, CC-BY 3.0): 1.24 million polygons in Eckert IV, first-level
+# classes in field "xx". Rasterised once at 1 km (data/earth/glim/glim_1km.npz). Each ETOPO relief cell (~7.4 km,
+# |lat| <= 60) gets the share of each rock class from 4 x 4 points; the tables give that share by the nearest border's
+# kind and distance and the cell's elevation (as the relief table), with a correction by annual rain (WorldClim bio12),
+# the relief (mean - p5) each class adds over what the border and elevation predict, and how fast two points stop
+# sharing a class with distance (the size of the map units).
+GLIM_GDB = DATA / "glim" / "LiMW_GIS 2015.gdb"
+GLIM_RASTER = DATA / "glim" / "glim_1km.npz"
+GEOLOGY_TABLE = SERVER / "sp2td" / "geology_table.json"
+GLIM_CODES = ("su", "ss", "sm", "sc", "ev", "py", "va", "vi", "vb", "pa", "pi", "pb", "mt", "wb", "ig", "nd")
+LITHO = GLIM_CODES[:13]  # rock classes; water bodies, ice and "no data" count as unknown
+GLIM_RES = 1000.0
+GLIM_YMAX = 7.2e6  # Eckert IV northing of ~62.5 degrees (the calibration stays within 60)
+R_WGS = 6378137.0
+GEO_ELEV = np.array([-500, 0, 150, 400, 800, 1500, 2500, 4000, 9000.0])
+GEO_RAIN = np.array([0, 150, 300, 600, 1200, 2400, 20000.0])
+GEO_MIN = 30
+GEO_SHRINK = 300  # an entry's shares count n / (n + this) against the elevation-only shares
+GEO_PAIR_KM = (1, 2, 4, 8, 16, 32, 64, 128, 256)
+
+
+def eckert4(lat, lon):
+    """Eckert IV (ESRI:54012, sphere of the WGS84 semi-major axis), metres."""
+    phi = np.radians(lat)
+    lam = np.radians(lon)
+    k = (2.0 + np.pi / 2.0) * np.sin(phi)
+    th = phi / 2.0
+    for _ in range(10):
+        th = th - (th + np.sin(th) * np.cos(th) + 2.0 * np.sin(th) - k) / np.maximum(
+            2.0 * np.cos(th) ** 2 + 2.0 * np.cos(th), 1e-9)
+    x = 2.0 / np.sqrt(np.pi * (4.0 + np.pi)) * R_WGS * lam * (1.0 + np.cos(th))
+    y = 2.0 * np.sqrt(np.pi / (4.0 + np.pi)) * R_WGS * np.sin(th)
+    return x, y
+
+
+def _wkb_polygons(b: bytes):
+    """Rings of a little-endian WKB (Multi)Polygon as (n, 2) arrays: [[outer, hole, ...], ...]."""
+    import struct
+
+    order, typ = struct.unpack_from("<BI", b, 0)
+    if order != 1 or typ not in (3, 6):
+        raise ValueError(f"unexpected WKB geometry (byte order {order}, type {typ})")
+
+    def polygon(off):
+        _, _, nr = struct.unpack_from("<BII", b, off)
+        off += 9
+        rings = []
+        for _ in range(nr):
+            (m,) = struct.unpack_from("<I", b, off)
+            off += 4
+            rings.append(np.frombuffer(b, dtype="<f8", count=2 * m, offset=off).reshape(m, 2))
+            off += 16 * m
+        return rings, off
+
+    if typ == 3:
+        return [polygon(0)[0]]
+    (n,) = struct.unpack_from("<I", b, 5)
+    off = 9
+    out = []
+    for _ in range(n):
+        rings, off = polygon(off)
+        out.append(rings)
+    return out
+
+
+def glim_raster():
+    """GLiM classes on an Eckert IV grid (GLIM_RES m, |northing| <= GLIM_YMAX): index in GLIM_CODES + 1, 0 = none."""
+    if GLIM_RASTER.exists():
+        z = np.load(GLIM_RASTER)
+        return z["cls"], float(z["x0"]), float(z["y0"]), float(z["res"])
+    import warnings
+
+    import pyogrio
+    import pyogrio.raw as raw
+    from rasterio.features import rasterize
+    from rasterio.transform import from_origin
+
+    n = int(pyogrio.read_info(str(GLIM_GDB))["features"])
+    x0 = -4.0 * np.pi / np.sqrt(np.pi * (4.0 + np.pi)) * R_WGS
+    width = int(np.ceil(-2.0 * x0 / GLIM_RES))
+    height = int(round(2.0 * GLIM_YMAX / GLIM_RES))
+    cls = np.zeros((height, width), dtype=np.uint8)
+    tr = from_origin(x0, GLIM_YMAX, GLIM_RES, GLIM_RES)
+    code = {c: i + 1 for i, c in enumerate(GLIM_CODES)}
+    t0 = time.perf_counter()
+    batch = 50000
+    for s in range(0, n, batch):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            _, _, geom, (xx,) = raw.read(str(GLIM_GDB), columns=["xx"], skip_features=s, max_features=batch)
+        shapes = (({"type": "MultiPolygon", "coordinates": _wkb_polygons(g)}, code.get(x, len(GLIM_CODES)))
+                  for g, x in zip(geom, xx) if g is not None)
+        rasterize(shapes, out=cls, transform=tr)
+        print(f"  GLiM {min(s + batch, n)}/{n} polygons rasterised ({time.perf_counter() - t0:.0f}s)", flush=True)
+    np.savez_compressed(GLIM_RASTER, cls=cls, x0=x0, y0=GLIM_YMAX, res=GLIM_RES)
+    return cls, x0, GLIM_YMAX, GLIM_RES
+
+
+def glim_at(grid, lat, lon):
+    cls, x0, y0, res = grid
+    x, y = eckert4(lat, lon)
+    c = np.floor((x - x0) / res).astype(np.int64)
+    r = np.floor((y0 - y) / res).astype(np.int64)
+    ok = (r >= 0) & (r < cls.shape[0]) & (c >= 0) & (c < cls.shape[1])
+    out = np.zeros(np.shape(lat), dtype=np.uint8)
+    out[ok] = cls[r[ok], c[ok]]
+    return out
+
+
+def _destination(lat, lon, bearing, dist_km):
+    la, lo, d = np.radians(lat), np.radians(lon), dist_km / R_EARTH
+    la2 = np.arcsin(np.sin(la) * np.cos(d) + np.cos(la) * np.sin(d) * np.cos(bearing))
+    lo2 = lo + np.arctan2(np.sin(bearing) * np.sin(d) * np.cos(la), np.cos(d) - np.sin(la) * np.sin(la2))
+    return np.degrees(la2), (np.degrees(lo2) + 540.0) % 360.0 - 180.0
+
+
+def run_geology(args):
+    t0 = time.perf_counter()
+    grid = glim_raster()
+    print(f"GLiM grid {grid[0].shape} ready in {time.perf_counter() - t0:.0f}s")
+    c = earth_relief_cells()
+    nk = len(LITHO)
+    # 4 x 4 points per cell (the cell spans 4' of latitude and w' of longitude, w as earth_relief_cells made it).
+    w = np.maximum(1, np.round(4 / np.cos(np.radians(c["lat"])))) / 60.0
+    frac = np.zeros((c["lat"].size, nk))
+    valid = np.zeros(c["lat"].size)
+    off = (np.arange(4) + 0.5) / 4.0 - 0.5
+    for a in off:
+        for b in off:
+            k = glim_at(grid, c["lat"] + a * 4.0 / 60.0, c["lon"] + b * w).astype(np.int64) - 1
+            ok = (k >= 0) & (k < nk)
+            frac[np.nonzero(ok)[0], k[ok]] += 1.0
+            valid += ok
+    keep = valid >= 4  # a quarter of the cell or more is mapped rock
+    frac = frac[keep] / valid[keep, None]
+    lat, lon, mean, r = c["lat"][keep], c["lon"][keep], c["mean"][keep], c["r"][keep]
+    elev = np.sign(mean) * mean ** 2
+    print(f"{keep.sum()} land cells with rock classes ({time.perf_counter() - t0:.0f}s)")
+    share = frac.mean(axis=0)
+    print("land share:", " ".join(f"{n} {s * 100:.1f}" for n, s in zip(LITHO, share)))
+
+    cl = classify(lat, lon, elev, crust_grid())
+    g, d = relief_group(cl.cat, cl.signed, cl.dist)
+    ne = GEO_ELEV.size - 1
+    ei = np.clip(np.digitize(elev, GEO_ELEV) - 1, 0, ne - 1)
+    base = np.zeros((ne, nk))
+    bcnt = np.zeros(ne, dtype=np.int64)
+    for j in range(ne):
+        m = ei == j
+        bcnt[j] = m.sum()
+        base[j] = frac[m].mean(axis=0) if bcnt[j] else share
+    pred = base[ei].copy()
+    groups = {}
+    for name, edges in RELIEF_GROUPS.items():
+        nd = edges.size - 1
+        di = np.clip(np.digitize(d, edges) - 1, 0, nd - 1)
+        sel = g == name
+        tab = np.zeros((nd, ne, nk))
+        cnt = np.zeros((nd, ne), dtype=np.int64)
+        for a in range(nd):
+            for j in range(ne):
+                m = sel & (di == a) & (ei == j)
+                cnt[a, j] = m.sum()
+                t = base[j]
+                if cnt[a, j] >= GEO_MIN:
+                    t = (frac[m].sum(axis=0) + GEO_SHRINK * base[j]) / (cnt[a, j] + GEO_SHRINK)
+                tab[a, j] = t
+                pred[m] = t
+        groups[name] = (tab, cnt)
+
+    def loglik(p):
+        return float(np.mean(np.sum(frac * np.log(np.maximum(p, 1e-4)), axis=1)))
+
+    print(f"mean log-likelihood of the cells' shares: land shares only {loglik(np.broadcast_to(share, frac.shape)):.3f}, "
+          f"by elevation {loglik(base[ei]):.3f}, by border and elevation {loglik(pred):.3f}")
+
+    # Rain: a correction on top (log of observed over predicted shares by rain band).
+    with __import__("rasterio").open(WC / "wc2.1_10m_bio_12.tif") as src:
+        rain_grid = src.read(1).astype(np.float64)
+        rres = src.res[1]
+    rr = np.clip(np.floor((90.0 - lat) / rres).astype(np.int64), 0, rain_grid.shape[0] - 1)
+    rc = np.clip(np.floor((lon + 180.0) / rres).astype(np.int64), 0, rain_grid.shape[1] - 1)
+    rain = rain_grid[rr, rc]
+    rain[(rain < 0) | ~np.isfinite(rain)] = np.nan
+    nb = GEO_RAIN.size - 1
+    bi = np.digitize(rain, GEO_RAIN) - 1
+    rain_lr = np.zeros((nb, nk))
+    for b in range(nb):
+        m = bi == b
+        n = m.sum()
+        if n >= GEO_MIN:
+            lr = np.log((frac[m].sum(axis=0) + 1.0) / (pred[m].sum(axis=0) + 1.0))
+            rain_lr[b] = np.clip(lr * n / (n + 3000.0), -1.5, 1.5)
+    adj = pred * np.exp(rain_lr[np.clip(bi, 0, nb - 1)])
+    adj = np.where(np.isfinite(rain)[:, None], adj / adj.sum(axis=1, keepdims=True), pred)
+    print(f"  with the rain correction {loglik(adj):.3f}")
+    for b in range(nb):
+        print(f"rain {GEO_RAIN[b]:5.0f}..{GEO_RAIN[b + 1]:<5.0f}" + " ".join(
+            f"{n}x{np.exp(v):4.2f}" for n, v in zip(LITHO, rain_lr[b])))
+
+    # Relief each class adds: median log residual of mean - p5 against border x elevation medians.
+    re = np.clip(np.digitize(elev, RELIEF_ELEV) - 1, 0, RELIEF_ELEV.size - 2)
+    rbase = np.array([np.median(r[re == j]) if (re == j).sum() >= RELIEF_MIN else np.nan
+                      for j in range(RELIEF_ELEV.size - 1)])
+    rpred = rbase[re].copy()
+    for name, edges in RELIEF_GROUPS.items():
+        di = np.digitize(d, edges) - 1
+        for a in range(edges.size - 1):
+            for j in range(RELIEF_ELEV.size - 1):
+                m = (g == name) & (di == a) & (re == j)
+                if m.sum() >= RELIEF_MIN:
+                    rpred[m] = np.median(r[m])
+    res = np.log(r + 0.05) - np.log(np.nan_to_num(rpred, nan=np.nanmedian(rbase)) + 0.05)
+    dom = frac.argmax(axis=1)
+    pure = frac.max(axis=1) >= 0.6
+    relief_lr = np.zeros((nk, ne))
+    for k in range(nk):
+        for j in range(ne):
+            m = pure & (dom == k) & (ei == j)
+            n = m.sum()
+            if n >= GEO_MIN:
+                relief_lr[k, j] = np.clip(np.median(res[m]) * n / (n + 400.0), -1.0, 1.0)
+        print(f"relief {LITHO[k]}: " + " ".join(f"{np.exp(v):4.2f}" for v in relief_lr[k]))
+
+    # Unit size: how often two points d km apart are the same class (single points, no shares).
+    rng = np.random.default_rng(7)
+    pick = rng.choice(lat.size, size=min(400000, lat.size), replace=False)
+    la, lo = lat[pick], lon[pick]
+    k0 = glim_at(grid, la, lo).astype(np.int64) - 1
+    same = []
+    for dk in GEO_PAIR_KM:
+        la2, lo2 = _destination(la, lo, rng.uniform(0, 2 * np.pi, la.size), float(dk))
+        k1 = glim_at(grid, la2, lo2).astype(np.int64) - 1
+        ok = (k0 >= 0) & (k0 < nk) & (k1 >= 0) & (k1 < nk)
+        same.append(float(np.mean(k0[ok] == k1[ok])))
+    chance = float(np.sum(share ** 2))
+    print("same class at " + " ".join(f"{dk} km {s:.3f}" for dk, s in zip(GEO_PAIR_KM, same)) + f" (chance {chance:.3f})")
+
+    out = {
+        "about": "Earth rock classes (GLiM, Hartmann & Moosdorf 2012, CC-BY 3.0; first level) on land within 60 "
+                 "degrees, by ETOPO 60-arc-second cell (~7.4 km): shares by the nearest PB2002 border's kind and "
+                 "distance (Earth km) and the cell's elevation, shrunk toward the elevation-only shares; a log "
+                 "correction by annual rain (WorldClim bio12); the log factor each class puts on the cell relief "
+                 "(mean - p5, signed sqrt) beyond the border and elevation; the chance two points d km apart share a "
+                 "class. Made by tools/earth_calibration.py geology.",
+        "classes": list(LITHO),
+        "land_share": np.round(share, 5).tolist(),
+        "elev_edges": GEO_ELEV.tolist(),
+        "base": np.round(base, 5).tolist(),
+        "groups": {name: {"edges": RELIEF_GROUPS[name].tolist(), "share": np.round(tab, 5).tolist(),
+                          "cells": cnt.tolist()} for name, (tab, cnt) in groups.items()},
+        "rain_edges": GEO_RAIN.tolist(),
+        "rain_log_ratio": np.round(rain_lr, 4).tolist(),
+        "relief_log_ratio": np.round(relief_lr, 4).tolist(),
+        "pairs_km": list(GEO_PAIR_KM),
+        "same_class": np.round(same, 4).tolist(),
+        "chance": round(chance, 4),
+    }
+    GEOLOGY_TABLE.write_text(json.dumps(out, indent=1), encoding="utf-8")
+    print("wrote", GEOLOGY_TABLE, f"({time.perf_counter() - t0:.0f}s)")
+
+
 def run_ours(args):
     from sp2td.settings import WorldSettings
     from sp2td.tectonics import Tectonics
@@ -741,7 +1005,7 @@ def run_compare(args):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("what", choices=["earth", "ours", "compare", "relief", "climate"])
+    p.add_argument("what", choices=["earth", "ours", "compare", "relief", "climate", "geology"])
     p.add_argument("--seed", type=int, default=12345)
     p.add_argument("--plate-km", type=float, default=5000.0)
     p.add_argument("--sub-km", type=float, default=1250.0, help="sub-plate size (capped by --plate-km)")
@@ -752,7 +1016,8 @@ def main(argv=None):
     p.add_argument("--tag", default="current")
     p.add_argument("--out", default=str(OUT))
     a = p.parse_args(argv)
-    {"earth": run_earth, "ours": run_ours, "compare": run_compare, "relief": run_relief, "climate": run_climate}[a.what](a)
+    {"earth": run_earth, "ours": run_ours, "compare": run_compare, "relief": run_relief, "climate": run_climate,
+     "geology": run_geology}[a.what](a)
 
 
 if __name__ == "__main__":

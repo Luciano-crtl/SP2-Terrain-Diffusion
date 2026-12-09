@@ -2,10 +2,10 @@
 shape sliders.
 
 - TdWorldPipeline (a WorldPipeline) replaces the Perlin conditioning map with Tectonics + climate, scales the coarse
-  map's relief channel by the tectonic setting (relief.py), and pulls the coarse map toward water inside the lakes, so
-  the model draws real lake beds and shores.
-- Layout.finish_block / finish_grid apply what is left on the final heights: vertical exaggeration, then the lake cap
-  (which guarantees no land in the reserved zones whatever the model did).
+  map's relief channel by the tectonic setting (relief.py) and the rock (geology.py), and pulls the coarse map toward
+  water inside the lakes, so the model draws real lake beds and shores.
+- Layout.finish_block / finish_grid apply what is left on the final heights: the rock relief (blocks only), vertical
+  exaggeration, then the lake cap (which guarantees no land in the reserved zones whatever the model did).
 
 Coordinates: native pixel (i, j) is at game X = j * spacing, Z = -i * spacing (spacing = 30 m * horizontal scale);
 a coarse cell is CELL_PX native pixels.
@@ -17,6 +17,7 @@ import functools
 import numpy as np
 
 from .climate import Climate
+from .geology import PAD as ROCK_PAD, Geology
 from .lake import LakeField
 from . import relief
 from .noise import fbm, smoothstep
@@ -36,6 +37,7 @@ class Layout:
         self.lake = LakeField(seed, settings, self.tect)
         self.spacing = settings.spacing
         self.climate = Climate(self)
+        self.geology = Geology(self)
 
     # --- conditioning --------------------------------------------------------------------------------------------
 
@@ -106,7 +108,7 @@ class Layout:
 
     def relief_coarse(self, sample: np.ndarray, ci0: int, cj0: int) -> np.ndarray | None:
         """The coarse output's p5 channel (channel 1, signed sqrt) with the relief (channel 0 - channel 1) scaled by the
-        tectonic setting of each cell, or None when the world turns that off."""
+        tectonic setting and the rock of each cell, or None when the world turns that off."""
         s = float(self.s.relief_strength)
         if s <= 0.0:
             return None
@@ -115,6 +117,9 @@ class Layout:
         tab = relief.table()
         group, dist = tab.classify(self.tect.plates_view(xk, zk), self.tect.k * self.tect.g)
         lr = tab.log_ratio(group, dist, sample[0])
+        rock = self.geology.coarse_classes(ci0, ci0 + h, cj0, cj0 + w)
+        lr = lr + self.geology.tab.relief_log_ratio(rock, np.sign(sample[0]) * sample[0] ** 2)
+        lr = np.clip(lr, -1.6, 1.6)  # border x rock: x0.2 .. x5
         r = np.maximum(sample[0] - sample[1], 0.0)
         return sample[0] - r * np.exp(s * lr)
 
@@ -133,8 +138,19 @@ class Layout:
 
     # --- final heights -------------------------------------------------------------------------------------------
 
-    def finish_block(self, elev: np.ndarray, i0: int, j0: int) -> np.ndarray:
-        """Vertical exaggeration and the lake cap on a block of native samples starting at native pixel (i0, j0)."""
+    @property
+    def block_pad(self) -> int:
+        """Samples of the neighbours finish_block needs around a block (the rock relief sees slopes across edges)."""
+        return ROCK_PAD if self.geology.strength > 0.0 else 0
+
+    def finish_block(self, elev: np.ndarray, i0: int, j0: int, pad: int = 0) -> np.ndarray:
+        """Rock relief, vertical exaggeration and the lake cap on a block of native samples starting at native pixel
+        (i0, j0); elev may carry `pad` samples of the neighbours on each side (block_pad), which are cut off."""
+        if pad:
+            inner = elev[pad:-pad, pad:-pad]
+            if pad == ROCK_PAD:
+                inner = inner + self.geology.rock_relief(elev, i0 - pad, j0 - pad, self.spacing)
+            elev = inner
         out = elev.astype(np.float32, copy=True)
         if self.s.vertical_exaggeration != 1.0:
             out *= np.float32(self.s.vertical_exaggeration)

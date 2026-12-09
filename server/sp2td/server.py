@@ -432,12 +432,16 @@ class Server:
 
         i0, j0 = blocks.origin(bi, bj)
         n = blocks.SAMPLES
+        pad = w.layout.block_pad
         with torch.no_grad():
-            out = w.pipeline.get(i0, j0, i0 + n, j0 + n, with_climate=False)
+            out = w.pipeline.get(i0 - pad, j0 - pad, i0 + n + pad, j0 + n + pad, with_climate=False)
         elev = out["elev"].detach().float().cpu().numpy()
-        if elev.shape != (n, n):
-            raise RuntimeError(f"pipeline returned {elev.shape}, expected {(n, n)}")
-        return w.layout.finish_block(elev, i0, j0)
+        if elev.shape != (n + 2 * pad, n + 2 * pad):
+            raise RuntimeError(f"pipeline returned {elev.shape}, expected {(n + 2 * pad, n + 2 * pad)}")
+        t0 = time.perf_counter()
+        out = w.layout.finish_block(elev, i0, j0, pad)
+        self.stats["finishSeconds"] = round(self.stats.get("finishSeconds", 0.0) + time.perf_counter() - t0, 3)
+        return out
 
     def _finish(self, job: Job):
         w = self.world

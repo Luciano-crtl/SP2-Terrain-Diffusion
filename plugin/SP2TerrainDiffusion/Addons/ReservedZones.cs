@@ -104,6 +104,7 @@ namespace SP2TerrainDiffusion.Addons
                 { "climateGeography", w.ClimateGeography },
                 { "climateZonesKm", w.ClimateZonesKm },
                 { "startLatitudeDeg", w.StartLatitudeDeg },
+                { "rockRelief", w.RockRelief },
                 { "zones", zones.Select(z => (object)z.ToJson()).ToList() },
             };
         }

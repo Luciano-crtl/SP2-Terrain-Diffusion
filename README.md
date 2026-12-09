@@ -40,14 +40,26 @@ Work in progress. Done so far:
   plate border (`[Generator] ReliefFromTectonics`, 0 = off). `[Generator] ElevationConditioningNoise` sets how much
   noise the coarse model sees on the tectonic elevation (lower = it follows the plates more closely). Both regenerate
   the terrain when changed.
+- Geology (`server\sp2td\geology.py`): the rock at the surface, in the 13 rock classes of the Global Lithological Map
+  (GLiM, Hartmann & Moosdorf 2012): loose sediments, sandstone, limestone, evaporites, ash, lavas, granites, metamorphic
+  rock... Its mix follows the Earth's near the same kind of plate border, at the same height and with the same rain
+  (`earth_calibration.py geology`). Map units are nested from ~500 km down to ~500 m, so a granite massif holds smaller
+  bodies, as on a real geological map. Steep slopes show the bedrock under loose sediments. The rock changes the model's
+  relief channel (soft sediments smoother, granite and lavas rougher), and on steep ground it carves its own relief into
+  the 30 m terrain (world option Rock detail, 0 = off):
+  - layered rock (sandstone, limestone, lava flows): ledges and cliffs on folded strata;
+  - granite: jointed blocks and domes;
+  - metamorphic rock: ribs along the grain;
+  - soft ash: gullies.
 
 - World map in flight (key M, `[Map] Key`): satellite-style view of the generated world, sharper as you zoom in (30 m per
-  pixel at the closest level), a tectonic plates view (borders by kind, plate motion arrows), and a model input view (the elevation channel the
-  diffusion model is conditioned on, one colour per 7.68 km cell, with the value under the cursor). Drag to pan, wheel or
+  pixel at the closest level), a tectonic plates view (borders by kind, plate motion arrows), a model input view (the elevation channel the
+  diffusion model is conditioned on, one colour per 7.68 km cell, with the value under the cursor) and a geology view
+  (rock classes with a legend and the rock under the cursor). Drag to pan, wheel or
   double click to zoom. The server only generates what the view needs, at its lowest priority, into the world's normal
   cache, so the flight is not slowed down. Offline preview: `server\tools\preview_map.py`.
 
-Not yet: rivers and elevated lakes, weather, airports.
+Not yet: rivers and elevated lakes (how they can work with the game's water: `plugin\CREST.md`), weather, airports.
 
 ## Generator server
 Set up once with `server\setup.ps1` (venv, pinned Terrain Diffusion, ONNX export). The plugin starts

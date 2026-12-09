@@ -1,5 +1,6 @@
-"""Tiles of the in-game map (key M): a satellite-style picture of the world at any zoom, a tectonic plates view, and
-the model input view (the elevation channel the coarse model is conditioned on, one colour per coarse cell).
+"""Tiles of the in-game map (key M): a satellite-style picture of the world at any zoom, a tectonic plates view, the
+model input view (the elevation channel the coarse model is conditioned on, one colour per coarse cell) and a geological
+map (the rock classes of geology.py over the terrain's shading).
 
 Levels: at level L one map pixel is 2**L native pixels (30 m x horizontal scale at L 0); a tile is TILE x TILE map
 pixels, tile (tx, ty) starting at native pixel (ty * TILE * 2**L, tx * TILE * 2**L), rows going south.
@@ -29,7 +30,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 from scipy import ndimage
 
-from . import blocks
+from . import blocks, geology
 from .noise import fbm, smoothstep
 from .pipeline import CELL_PX
 
@@ -40,7 +41,7 @@ LOWRES_LEVELS = 3
 COARSE_LEVELS = 8
 UNIT = 48  # coarse cells per side of a "mapcoarse" job
 QUALITY = ("outline", "coarse", "lowres", "full")
-LAYERS = ("terrain", "plates", "input")
+LAYERS = ("terrain", "plates", "input", "geology")
 
 # "input" layer: colour bands of the conditioning elevation (m). The plugin's legend lists the same bands.
 INPUT_BANDS = (
@@ -246,6 +247,8 @@ def render(server, w, layer: str, level: int, tx: int, ty: int) -> dict:
     pixel_m = p * s
     if layer == "plates":
         img = _plates_image(w, level, tx, ty, elev, pixel_m)
+    elif layer == "geology":
+        img = geology_image(w, level, tx, ty, ii, jj, elev, pixel_m)
     else:
         img = satellite(elev, temp, prec, pixel_m, level)
 
@@ -445,12 +448,59 @@ def input_image(w, level: int, tx: int, ty: int) -> np.ndarray:
 
 
 def probe(w, x: float, z: float) -> dict:
-    """What the model input view shows at game position (x, z) metres: the cell and its conditioning elevation."""
+    """What the model input view shows at game position (x, z) metres: the cell and its conditioning elevation; and
+    the rock there (every unit level)."""
     cs = CELL_PX * w.spacing
     ci, cj = int(np.floor(-z / cs)), int(np.floor(x / cs))
     e = float(w.layout.conditioning_elevation(np.array([ci]), np.array([cj]))[0])
+    rock = int(w.layout.geology.classes(np.array([x / 1000.0]), np.array([z / 1000.0]))[0])
     return {"cell": [ci, cj], "cellKm": cs / 1000.0, "inputM": round(e, 1),
-            "modelValue": round(float(np.sign(e) * np.sqrt(abs(e))), 3)}
+            "modelValue": round(float(np.sign(e) * np.sqrt(abs(e))), 3), "rock": geology.NAMES[rock],
+            "rockIndex": rock}
+
+
+def geology_classes(w, level: int, tx: int, ty: int, ii: np.ndarray, jj: np.ndarray):
+    """Rock class of each map pixel (at its centre), leaving out units smaller than four pixels; computed every other
+    pixel at the two finest levels (units there are hundreds of metres at least), where the bedrock under the cover
+    comes too (the image takes the cover off steep ground, as the blocks do). Returns (class, bedrock or None)."""
+    key = ("geology", level, tx, ty)
+    cached = w.map._lru_get(w.map.fields, key)
+    if cached is not None:
+        return cached
+    geo = w.layout.geology
+    st = 2 if level <= 1 else 1
+    s = w.spacing / 1000.0
+    p = 2 ** level
+    pixel_km = p * s
+    logp = None
+    if 4 * p >= CELL_PX:  # zoomed out: the shares at the cells under every 4th pixel, interpolated (like _outline)
+        step = 4
+        n = TILE // step + 1
+        g = np.arange(n, dtype=np.float64) * step * p
+        gi = ty * TILE * p + g[:, None] * np.ones((1, n))
+        gj = tx * TILE * p + g[None, :] * np.ones((n, 1))
+        f = geo.fields_on_grid(gj * s, -gi * s)
+        logp = np.stack([_upsample(f[..., c], step) for c in range(geology.NK)], axis=-1)
+    got = geo.classes(jj[::st, ::st] * s, -ii[::st, ::st] * s, min_km=4.0 * pixel_km,
+                      logp=None if logp is None else logp[::st, ::st], bedrock=level <= 1)
+    out = tuple(np.repeat(np.repeat(c, st, axis=0), st, axis=1)[:TILE, :TILE] for c in got) if level <= 1 else (got, None)
+    w.map._lru_put(w.map.fields, key, out, 256)
+    return out
+
+
+def geology_image(w, level, tx, ty, ii, jj, elev, pixel_m) -> np.ndarray:
+    """The rock classes over the terrain's shading; the sea in blues by depth."""
+    cls, bed = geology_classes(w, level, tx, ty, ii, jj)
+    if bed is not None:
+        gy, gx = np.gradient(elev, pixel_m)
+        slope = ndimage.uniform_filter(np.hypot(gx, gy), 5, mode="nearest")
+        cls = np.where((cls == geology.COVER) & (slope > geology.COVER_SLOPE), bed, cls)
+    shade = hillshade(elev, pixel_m, level)[..., None]
+    img = geology.COLOURS[cls].astype(np.float64) * (0.5 + 0.6 * shade)
+    depth = smoothstep(0.0, 4000.0, -elev)
+    sea = _mix(np.array([70.0, 120.0, 170.0]), np.array([18.0, 40.0, 84.0]), depth) * (0.85 + 0.15 * shade)
+    img = np.where((elev <= 0.0)[..., None], sea, img)
+    return np.clip(img, 0, 255).astype(np.uint8)
 
 
 # --- colours -----------------------------------------------------------------------------------------------------------
