@@ -421,6 +421,162 @@ def run_relief(args):
     print("wrote", RELIEF_TABLE)
 
 
+# --- climate (the model's climate channels against the geography) --------------------------------------------------
+
+# The model's climate channels come from WorldClim 2.1 at 10' (the same files the pipeline downloaded into the pinned
+# clone): sea-level temperature (bio1 plus the model's lapse rate), temperature seasonality (bio4), annual rain (bio12)
+# and its coefficient of variation (bio15). Here, on land within 60 degrees of the equator (as in the training), each is
+# compared with the median of its 5-degree latitude band, by the distance to the coast and the land fetch upwind (the
+# Earth's prevailing winds: from the east below 30 degrees, from the west from 30 to 60), on cells with no high ground
+# upwind (rain shadows are a separate rule of ours). Also kept: the latitude bands' medians and spreads.
+WC = SERVER / "third_party" / "terrain-diffusion" / "data" / "global"
+CLIMATE_TABLE = SERVER / "sp2td" / "climate_table.json"
+CLIM_COAST = np.array([0, 50, 150, 400, 1000, 6000.0])
+CLIM_FETCH = np.array([0, 100, 300, 800, 2000, 10000.0])
+CLIM_VARS = ("temp", "seasonality", "rain", "rain_cv")  # temp additive (degrees C), the others as log ratios
+CLIM_MIN = 200
+CLIM_SHRINK = 2000
+
+
+def run_climate(args):
+    import rasterio
+    from scipy.ndimage import maximum_filter1d
+    from scipy.spatial import cKDTree
+
+    def read(name):
+        with rasterio.open(WC / name) as src:
+            a = src.read(1).astype(np.float64)
+        a[(a < -1e4) | ~np.isfinite(a)] = np.nan
+        return a
+
+    t1, t4, t12, t15 = (read(f"wc2.1_10m_bio_{i}.tif") for i in (1, 4, 12, 15))
+    elev = read("etopo_10m.tif")
+    nrow, ncol = t1.shape
+    res = 180.0 / nrow
+    lat = 90.0 - (np.arange(nrow) + 0.5) * res
+    lon = -180.0 + (np.arange(ncol) + 0.5) * res
+    land = np.isfinite(t1) & np.isfinite(t12)
+    water = ~land & (np.nan_to_num(elev, nan=-1.0) < 0.0)
+    # Sea-level temperature, as the model's stats make it.
+    lapse = np.clip(-6.5 + 0.0015 * np.nan_to_num(t12), -9.8, -4.0) / 1000.0
+    t0 = t1 - lapse * np.maximum(0.0, np.nan_to_num(elev))
+
+    # Distance to the coast (km): nearest water cell next to land.
+    LAT, LON = np.meshgrid(lat, lon, indexing="ij")
+    near_land = maximum_filter1d(maximum_filter1d(land.astype(np.uint8), 3, axis=0), 3, axis=1, mode="wrap") > 0
+    shore = water & near_land
+    tree = cKDTree(to_xyz(LAT[shore], LON[shore]))
+    rows = np.nonzero(np.abs(lat) <= 60.0)[0]
+    sel = land[rows]
+    li, lj = np.nonzero(sel)
+    li = rows[li]
+    chord, _ = tree.query(to_xyz(lat[li], lon[lj]), workers=-1)
+    coast = 2.0 * R_EARTH * np.arcsin(np.clip(chord / 2.0, 0, 1))
+
+    # Land fetch upwind (km) and the highest ground upwind within that fetch (up to 1500 km), row by row (wrapping).
+    fetch = np.empty(li.size)
+    barrier = np.empty(li.size)
+    cell_km = res * np.pi / 180.0 * R_EARTH * np.cos(np.radians(lat))
+    order = np.argsort(li, kind="stable")
+    li_s, lj_s = li[order], lj[order]
+    starts = np.searchsorted(li_s, rows)
+    ends = np.searchsorted(li_s, rows, side="right")
+    e0 = np.nan_to_num(elev, nan=0.0)
+    for r, a, b in zip(rows, starts, ends):
+        if a == b:
+            continue
+        east = abs(lat[r]) < 30.0  # trade winds come from the east, westerlies from the west
+        wet = water[r] | ~land[r]
+        idx = np.arange(ncol)
+        wi = np.nonzero(wet)[0]
+        js = lj_s[a:b]
+        if wi.size == 0:
+            steps = np.full(js.size, ncol)
+        elif east:
+            ext = np.concatenate([wi, wi + ncol])
+            nxt = ext[np.searchsorted(ext, js)]
+            steps = nxt - js
+        else:
+            ext = np.concatenate([wi - ncol, wi])
+            prv = ext[np.searchsorted(ext, js, side="right") - 1]
+            steps = js - prv
+        km = steps * cell_km[r]
+        k = int(min(ncol - 1, max(1, round(1500.0 / max(cell_km[r], 1e-6)))))
+        row = np.concatenate([e0[r], e0[r], e0[r]])
+        if east:  # the max over the next k cells to the east
+            mx = maximum_filter1d(row, k, origin=-(k // 2))[ncol:2 * ncol]
+        else:
+            mx = maximum_filter1d(row, k, origin=(k - 1) // 2)[ncol:2 * ncol]
+        fetch[order[a:b]] = km
+        barrier[order[a:b]] = mx[js] - e0[r, js]
+
+    vals = {"temp": t0[li, lj], "seasonality": t4[li, lj], "rain": t12[li, lj], "rain_cv": t15[li, lj]}
+    ok = np.all([np.isfinite(v) for v in vals.values()], axis=0) & (vals["seasonality"] > 0) & (vals["rain"] > 0) \
+        & (vals["rain_cv"] > 0)
+    vals = {k: v[ok] for k, v in vals.items()}
+    alat, coast, fetch, barrier = np.abs(lat[li[ok]]), coast[ok], fetch[ok], barrier[ok]
+    band = np.minimum((alat // 5).astype(int), 11)
+    print(f"{alat.size} land cells within 60 degrees; coast distance p50/p90 {np.percentile(coast, 50):.0f}/"
+          f"{np.percentile(coast, 90):.0f} km, fetch p50/p90 {np.percentile(fetch, 50):.0f}/{np.percentile(fetch, 90):.0f} km")
+    out = {"about": "WorldClim 2.1 10' on land within 60 degrees (bio1 at sea level by the model's lapse rate, bio4, "
+                    "bio12, bio15): per 5-degree latitude band, medians and quartiles; and the median departure from "
+                    "the band median (temp: degrees C; others: log ratio) by distance to the coast (km) and land fetch "
+                    "upwind (km), on cells with less than 800 m of higher ground upwind; shrunk by n/(n+2000). "
+                    "Made by tools/earth_calibration.py climate.",
+           "coast_edges": CLIM_COAST.tolist(), "fetch_edges": CLIM_FETCH.tolist(), "bands_deg": 5, "vars": {}}
+    stats = json.loads((WC / "synthetic_map_stats.json").read_text(encoding="utf-8"))
+    out["a_temp_std"], out["b_temp_std"] = float(stats["a_temp_std"]), float(stats["b_temp_std"])  # the model's fit
+    open_air = barrier < 800.0
+    ci = np.clip(np.digitize(coast, CLIM_COAST) - 1, 0, CLIM_COAST.size - 2)
+    fi = np.clip(np.digitize(fetch, CLIM_FETCH) - 1, 0, CLIM_FETCH.size - 2)
+    # Interpolation nodes: the median distance inside each bin.
+    out["coast_nodes"] = [round(float(np.median(coast[open_air & (ci == a)])), 1) for a in range(CLIM_COAST.size - 1)]
+    out["fetch_nodes"] = [round(float(np.median(fetch[open_air & (fi == b)])), 1) for b in range(CLIM_FETCH.size - 1)]
+    # The distribution the model's climate noise follows (the population of its quantile maps: land within 60 degrees),
+    # to read a noise value as so many interquartile ranges from the median.
+    resid = t4[li[ok], lj[ok]] - (out["a_temp_std"] * t1[li[ok], lj[ok]] + out["b_temp_std"])
+    raw = {"temp": vals["temp"], "seasonality_residual": resid, "rain": np.log(np.maximum(vals["rain"], 1.0)),
+           "rain_cv": np.log(np.maximum(vals["rain_cv"], 1.0))}
+    out["raw"] = {k: {"median": round(float(np.median(v)), 4),
+                      "iqr": round(float(np.percentile(v, 75) - np.percentile(v, 25)), 4)} for k, v in raw.items()}
+    print("nodes: coast", out["coast_nodes"], "fetch", out["fetch_nodes"])
+    print("raw:", out["raw"])
+    for name in CLIM_VARS:
+        v = vals[name] if name == "temp" else np.log(vals[name])
+        med = np.array([np.median(v[band == b]) for b in range(12)])
+        q25 = np.array([np.percentile(v[band == b], 25) for b in range(12)])
+        q75 = np.array([np.percentile(v[band == b], 75) for b in range(12)])
+        dev = v - med[band]
+        tab = np.zeros((CLIM_COAST.size - 1, CLIM_FETCH.size - 1))
+        cnt = np.zeros_like(tab, dtype=np.int64)
+        for a in range(tab.shape[0]):
+            for b in range(tab.shape[1]):
+                m = open_air & (ci == a) & (fi == b)
+                cnt[a, b] = m.sum()
+                if cnt[a, b] >= CLIM_MIN:
+                    tab[a, b] = np.median(dev[m]) * cnt[a, b] / (cnt[a, b] + CLIM_SHRINK)
+        for a in range(tab.shape[0]):  # combinations that do not occur (a fetch shorter than the coast distance): the
+            good = np.nonzero(cnt[a] >= CLIM_MIN)[0]  # nearest one that does, in the same row
+            for b in range(tab.shape[1]):
+                if cnt[a, b] < CLIM_MIN and good.size:
+                    tab[a, b] = tab[a, good[np.argmin(np.abs(good - b) - 0.1 * (good > b))]]
+        g = np.median(v)
+        out["vars"][name] = {"log": name != "temp", "global_median": round(float(g), 4),
+                             "global_iqr": round(float(np.percentile(v, 75) - np.percentile(v, 25)), 4),
+                             "band_median": np.round(med, 4).tolist(), "band_iqr": np.round(q75 - q25, 4).tolist(),
+                             "coast_fetch": np.round(tab, 4).tolist()}
+        unit = "C" if name == "temp" else "x"
+        print(f"\n{name}: global median {np.exp(g) if name != 'temp' else g:.2f}; by latitude band (0-5 ... 55-60):")
+        print("  " + " ".join(f"{(np.exp(x) if name != 'temp' else x):6.1f}" for x in med))
+        print(f"  departure ({unit}) by coast distance (rows) and upwind land fetch (columns {CLIM_FETCH.tolist()}):")
+        for a in range(tab.shape[0]):
+            print(f"  {CLIM_COAST[a]:5.0f}-{CLIM_COAST[a + 1]:<5.0f}" + " ".join(
+                f"{(tab[a, b] if name == 'temp' else np.exp(tab[a, b])):6.2f}({cnt[a, b] // 1000:3d}k)"
+                for b in range(tab.shape[1])))
+    CLIMATE_TABLE.write_text(json.dumps(out, indent=1), encoding="utf-8")
+    print("wrote", CLIMATE_TABLE)
+
+
 # --- ours ----------------------------------------------------------------------------------------------------------
 
 def run_ours(args):
@@ -585,7 +741,7 @@ def run_compare(args):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("what", choices=["earth", "ours", "compare", "relief"])
+    p.add_argument("what", choices=["earth", "ours", "compare", "relief", "climate"])
     p.add_argument("--seed", type=int, default=12345)
     p.add_argument("--plate-km", type=float, default=5000.0)
     p.add_argument("--sub-km", type=float, default=1250.0, help="sub-plate size (capped by --plate-km)")
@@ -596,7 +752,7 @@ def main(argv=None):
     p.add_argument("--tag", default="current")
     p.add_argument("--out", default=str(OUT))
     a = p.parse_args(argv)
-    {"earth": run_earth, "ours": run_ours, "compare": run_compare, "relief": run_relief}[a.what](a)
+    {"earth": run_earth, "ours": run_ours, "compare": run_compare, "relief": run_relief, "climate": run_climate}[a.what](a)
 
 
 if __name__ == "__main__":

@@ -16,6 +16,7 @@ import functools
 
 import numpy as np
 
+from .climate import Climate
 from .lake import LakeField
 from . import relief
 from .noise import fbm, smoothstep
@@ -34,6 +35,7 @@ class Layout:
         self.tect = Tectonics(seed, settings)
         self.lake = LakeField(seed, settings, self.tect)
         self.spacing = settings.spacing
+        self.climate = Climate(self)
 
     # --- conditioning --------------------------------------------------------------------------------------------
 
@@ -43,32 +45,50 @@ class Layout:
         zk = -(ci0 + np.arange(ci1 - ci0, dtype=np.float64) + 0.5)[:, None] * cs
         return np.broadcast_arrays(xk, zk)
 
+    def conditioning(self, raw: np.ndarray, ci0: int, ci1: int, cj0: int, cj1: int, finalize) -> np.ndarray:
+        """The coarse model's conditioning stack (5, h, w), before the signed square root of the elevation: the raw
+        Perlin stack with the tectonic elevation and the world's climate, through terrain-diffusion's finalize."""
+        raw, state = self._conditioning_raw(raw, ci0, ci1, cj0, cj1)
+        cond = np.asarray(finalize(raw), dtype=np.float32)
+        return self.climate.adjust_final(cond, raw, state)
+
     def conditioning_raw(self, raw: np.ndarray, ci0: int, ci1: int, cj0: int, cj1: int) -> np.ndarray:
+        return self._conditioning_raw(raw, ci0, ci1, cj0, cj1)[0]
+
+    def _conditioning_raw(self, raw: np.ndarray, ci0: int, ci1: int, cj0: int, cj1: int):
         """Replaces the Perlin elevation of a raw conditioning stack (5, h, w) by the tectonic one and adjusts the
-        climate: temperature offset, humidity, orographic rain from the prevailing wind."""
+        climate: the geography and the latitude zones (climate.py), temperature offset, humidity, orographic rain from
+        the prevailing wind."""
         xk, zk = self.cell_centres_km(ci0, ci1, cj0, cj1)
         ci = (ci0 + np.arange(ci1 - ci0))[:, None] * np.ones((1, cj1 - cj0), dtype=np.int64)
         cj = (cj0 + np.arange(cj1 - cj0))[None, :] * np.ones((ci1 - ci0, 1), dtype=np.int64)
         elev = self.conditioning_elevation(ci, cj)
 
         P = self.s.plate_size_km
-        raw = raw.copy()
+        dtype = raw.dtype
+        raw = raw.astype(np.float64, copy=True)
         raw[0] = elev
+        state = self.climate.adjust_raw(raw, ci, cj, zk)
         raw[1] = raw[1] + self.s.temperature_offset_c + 4.0 * fbm(xk / P, zk / P, self.seed, 60, 3)
 
-        # Orographic rain: wind going up a slope rains, the lee of high ground is dry.
-        th = np.radians(self.s.prevailing_wind_deg)
-        ux, uz = np.sin(th), np.cos(th)  # toward where the wind comes from (km per km)
+        # Orographic rain: wind going up a slope rains, the lee of high ground is dry (each wind by its weight).
         here = np.maximum(elev, 0.0)
-        upwind30 = np.maximum(self.tect.elevation(xk + 30.0 * ux, zk + 30.0 * uz), 0.0)
-        rise = np.clip((here - upwind30) / 1500.0, -1.0, 1.0)
-        shadow = np.zeros_like(here)
-        for dist in (50.0, 100.0, 170.0, 260.0):
-            up = self.tect.elevation(xk + dist * ux, zk + dist * uz)
-            shadow = np.maximum(shadow, up - here - 300.0)
-        wet = np.clip(1.0 + 0.6 * rise, 0.4, 1.8) * np.exp(-np.maximum(shadow, 0.0) / 1800.0)
+        wet = np.zeros_like(here)
+        for ux, uz, weight in self.climate.winds(zk):
+            weight = np.broadcast_to(np.asarray(weight, dtype=np.float64), here.shape)
+            sel = weight > 1e-3
+            if not sel.any():
+                continue
+            x, z, h0 = xk[sel], zk[sel], here[sel]
+            upwind30 = np.maximum(self.tect.elevation(x + 30.0 * ux, z + 30.0 * uz), 0.0)
+            rise = np.clip((h0 - upwind30) / 1500.0, -1.0, 1.0)
+            shadow = np.zeros_like(h0)
+            for dist in (50.0, 100.0, 170.0, 260.0):
+                up = self.tect.elevation(x + dist * ux, z + dist * uz)
+                shadow = np.maximum(shadow, up - h0 - 300.0)
+            wet[sel] += weight[sel] * np.clip(1.0 + 0.6 * rise, 0.4, 1.8) * np.exp(-np.maximum(shadow, 0.0) / 1800.0)
         raw[3] = np.clip(raw[3] * self.s.humidity * wet, 0.0, 9000.0)
-        return raw
+        return raw.astype(dtype, copy=False), state
 
     def conditioning_elevation(self, ci: np.ndarray, cj: np.ndarray) -> np.ndarray:
         """Elevation channel the coarse model is conditioned on (m, before the signed square root and before the
@@ -145,8 +165,7 @@ def make_pipeline_class():
             if self.layout is None or self._has_custom_conditioning_imports():
                 return super()._conditioning_model_input(ci0, ci1, cj0, cj1)
             raw = self._sample_raw_conditioning(ci0, ci1, cj0, cj1)
-            raw = self.layout.conditioning_raw(raw, ci0, ci1, cj0, cj1)
-            cond = np.asarray(self.synthetic_map_factory.finalize(raw), dtype=np.float32)
+            cond = self.layout.conditioning(raw, ci0, ci1, cj0, cj1, self.synthetic_map_factory.finalize)
             cond[0] = np.sign(cond[0]) * np.sqrt(np.abs(cond[0]))
             return torch.from_numpy(cond).float()
 

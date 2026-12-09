@@ -50,6 +50,11 @@ namespace SP2TerrainDiffusion.Worlds
         public static readonly Range Humidity = new Range(0.25f, 2f, 1f, 35);
         // Where the prevailing wind comes FROM, degrees clockwise from north (270 = westerly).
         public static readonly Range PrevailingWindDeg = new Range(0f, 345f, 270f, 23);
+        // Climate from the land: coasts and the land the wind crosses change rain and seasons as on the Earth (0 = off).
+        public static readonly Range ClimateGeography = new Range(0f, 2f, 1f, 20);
+        // Latitude zones: km from the equator to 60 degrees; 0 = no zones.
+        public static readonly Range ClimateZonesKm = new Range(0f, 20000f, 0f, 40);
+        public static readonly Range StartLatitudeDeg = new Range(0f, 60f, 40f, 12);
         public static readonly Range AirportDensity = new Range(0f, 2f, 1f, 20);
         public static readonly Range RoadDensity = new Range(0f, 2f, 1f, 20);
         public static readonly Range VillageDensity = new Range(0f, 2f, 1f, 20);
@@ -79,6 +84,9 @@ namespace SP2TerrainDiffusion.Worlds
         public float TemperatureOffsetC = WorldLimits.TemperatureOffsetC.Default;
         public float Humidity = WorldLimits.Humidity.Default;
         public float PrevailingWindDeg = WorldLimits.PrevailingWindDeg.Default;
+        public float ClimateGeography = WorldLimits.ClimateGeography.Default;
+        public float ClimateZonesKm = WorldLimits.ClimateZonesKm.Default;
+        public float StartLatitudeDeg = WorldLimits.StartLatitudeDeg.Default;
 
         // Civilization
         public float AirportDensity = WorldLimits.AirportDensity.Default;
@@ -115,6 +123,7 @@ namespace SP2TerrainDiffusion.Worlds
                      {
                          HorizontalScale, VerticalExaggeration, WaterBias, LakeSizeKm, PlateSizeKm, SubPlateKm, TectonicActivity,
                          TemperatureOffsetC, Humidity, PrevailingWindDeg, AirportDensity, RoadDensity, VillageDensity,
+                         ClimateGeography, ClimateZonesKm, StartLatitudeDeg,
                      })
                 sb.Append('|').Append(v.ToString("R", CultureInfo.InvariantCulture));
             foreach (string a in Addons.OrderBy(x => x, StringComparer.Ordinal))
@@ -136,6 +145,9 @@ namespace SP2TerrainDiffusion.Worlds
             TemperatureOffsetC = WorldLimits.TemperatureOffsetC.Clamp(TemperatureOffsetC);
             Humidity = WorldLimits.Humidity.Clamp(Humidity);
             PrevailingWindDeg = WorldLimits.PrevailingWindDeg.Clamp(PrevailingWindDeg);
+            ClimateGeography = WorldLimits.ClimateGeography.Clamp(ClimateGeography);
+            ClimateZonesKm = WorldLimits.ClimateZonesKm.Clamp(ClimateZonesKm);
+            StartLatitudeDeg = WorldLimits.StartLatitudeDeg.Clamp(StartLatitudeDeg);
             AirportDensity = WorldLimits.AirportDensity.Clamp(AirportDensity);
             RoadDensity = WorldLimits.RoadDensity.Clamp(RoadDensity);
             VillageDensity = WorldLimits.VillageDensity.Clamp(VillageDensity);
@@ -170,6 +182,9 @@ namespace SP2TerrainDiffusion.Worlds
                         { "temperatureOffsetC", TemperatureOffsetC },
                         { "humidity", Humidity },
                         { "prevailingWindDeg", PrevailingWindDeg },
+                        { "climateGeography", ClimateGeography },
+                        { "climateZonesKm", ClimateZonesKm },
+                        { "startLatitudeDeg", StartLatitudeDeg },
                     }
                 },
                 { "civilization", new Dictionary<string, object>
@@ -209,6 +224,9 @@ namespace SP2TerrainDiffusion.Worlds
             w.TemperatureOffsetC = F(tc, "temperatureOffsetC", w.TemperatureOffsetC);
             w.Humidity = F(tc, "humidity", w.Humidity);
             w.PrevailingWindDeg = F(tc, "prevailingWindDeg", w.PrevailingWindDeg);
+            w.ClimateGeography = F(tc, "climateGeography", w.ClimateGeography);
+            w.ClimateZonesKm = F(tc, "climateZonesKm", w.ClimateZonesKm);
+            w.StartLatitudeDeg = F(tc, "startLatitudeDeg", w.StartLatitudeDeg);
 
             Dictionary<string, object> civ = MiniJson.Obj(json, "civilization");
             w.AirportDensity = F(civ, "airportDensity", w.AirportDensity);

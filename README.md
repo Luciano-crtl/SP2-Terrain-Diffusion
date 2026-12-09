@@ -16,10 +16,16 @@ Work in progress. Done so far:
   by height and slope. "Vanilla + procedural" puts it around the vanilla islands.
 - Island mods (East Island, Classic Islands) are switched on or off per world, in memory only.
 - World layout: plate tectonics (plate size, activity) and climate (temperature, humidity, prevailing wind with orographic
-  rain) drive the model's coarse map; % of water, horizontal scale and vertical exaggeration work. "Vanilla + procedural"
+  rain, climate from the land, optional latitude zones) drive the model's coarse map; % of water, horizontal scale and vertical exaggeration work. "Vanilla + procedural"
   keeps the vanilla islands in a lake of the chosen size, shaped by the relief and surrounded by generated land; add-on
   islands a world keeps get open sea around them. Previews: `server\tools\preview_layout.py` (examples in
   `server\tools\previews`).
+- Climate from the land (`server\sp2td\climate.py`): the model's four climate channels (sea-level temperature, its
+  seasonality, annual rain and its variability) follow the distance to the coast and the land the prevailing wind
+  crossed, by the Earth's medians (WorldClim 2.1 10', `earth_calibration.py climate`): coasts facing the wind are wetter
+  with mild seasons, interiors far downwind drier with strong seasons. Optional latitude zones (equator to 60 degrees
+  over a chosen distance, then back) give the Earth's bands per 5 degrees and its winds (easterly in the tropics,
+  westerly beyond 30 degrees).
 - The plates are calibrated against the real Earth (`server\tools\earth_calibration.py`, with ETOPO 2022, PB2002 plate
   boundaries and CRUST1.0): elevation across collisions, subduction zones, island arcs, ridges, rifts and transforms, the
   ocean age-depth curve, how high continents and how deep oceans are, the land fraction (Water slider at Natural =

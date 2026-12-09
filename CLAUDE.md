@@ -213,6 +213,21 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   140/401/667 (força 1); por fator: 2,5–4× (62 % dos px) 64/180 -> 161/423, 1,5–2,5× 48/163 -> 84/336, < 1× quase igual.
   Visual: vales e cristas no lugar de colinas lisas, costa ativa recortada (ilhas, rias); planície interior lisa.
   `ElevationConditioningNoise` não foi comparado com o modelo.
+- Clima pela geografia (09/12/2026, **só offline**): `sp2td/climate.py`. Os 4 canais de clima do modelo (temperatura ao
+  nível do mar, sazonalidade bio4, chuva bio12, CV da chuva bio15) seguem a distância à costa e o "fetch" (terra que o
+  vento cruzou até ali), pela tabela `sp2td/climate_table.json` (`earth_calibration.py climate`: WorldClim 2.1 10' do
+  clone em `third_party/terrain-diffusion/data/global`, terra a |lat| ≤ 60, desvio mediano em relação à mediana da
+  faixa de 5°, células sem serra > 800 m a barlavento; Terra: chuva ×1,78 na costa com fetch curto, ×0,74 a > 1000 km
+  da costa com fetch longo; sazonalidade ×0,56 a ×1,09; CV ×0,73 na costa). Geografia numa grade a cada 4 células
+  grossas (~31 km) da elevação de condicionamento (tectônica + lago), em chunks 32² com cache LRU; margens cobrem a
+  maior distância usada (costa 1380, fetch 3580 km da Terra), então tiles vizinhos batem (teste). Temperatura e chuva
+  mexidas no raw (antes do finalize: lapse e sazonalidade seguem), sazonalidade e CV no final. Zonas de latitude
+  opcionais: latitude virtual 0..60..0 (onda triangular em Z, `climateZonesKm` = equador até 60°, `startLatitudeDeg`
+  na origem); o ruído vira mediana + u × IQR da faixa (u = ruído normalizado pela distribuição global do raw); vento
+  de leste abaixo de 30°, de oeste acima (mistura 25–35°, também na chuva orográfica). Mapa: o contorno (L9+) usa a
+  mesma geografia/zonas. Custo: 1º tile ~1,8 s a mais, vizinho ~0,2 s, quente 4 ms. Opções do mundo "Climate from the
+  land" (0–2, padrão 1), "Latitude zones" (Off/500–20000 km, padrão Off), "Latitude at the start" (0–60, padrão 40).
+  `GENERATOR` = "p7.3", servidor 0.9.3. Testes 19/19 (`ClimateFromGeography`).
 
 ## Fatos do jogo usados (verificados no decompile)
 - Menu: `MainMenuUIScript.Start` carrega `Xml/MainMenu/MainMenuUI`; campo privado `_context` (WidgetContext);

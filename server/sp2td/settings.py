@@ -9,7 +9,7 @@ import hashlib
 import json
 from dataclasses import asdict, dataclass, field
 
-GENERATOR = "p7.2"  # bump when the layout code changes what a block looks like: the server then drops cached blocks
+GENERATOR = "p7.3"  # bump when the layout code changes what a block looks like: the server then drops cached blocks
 
 
 def _clamp(v, lo, hi, default):
@@ -67,6 +67,11 @@ class WorldSettings:
     temperature_offset_c: float = 0.0
     humidity: float = 1.0
     prevailing_wind_deg: float = 270.0
+    # Climate from the geography (climate.py): coasts and the land the wind crosses, as on the Earth (0 = off, 1 = Earth).
+    climate_geography: float = 1.0
+    # Latitude zones: game km from the equator to 60 degrees (0 = no zones); the latitude at the world's origin.
+    climate_zones_km: float = 0.0
+    start_latitude_deg: float = 40.0
     zones: list = field(default_factory=list)
 
     @property
@@ -91,7 +96,12 @@ class WorldSettings:
             temperature_offset_c=_clamp(o.get("temperatureOffsetC"), -30.0, 30.0, 0.0),
             humidity=_clamp(o.get("humidity"), 0.1, 3.0, 1.0),
             prevailing_wind_deg=_clamp(o.get("prevailingWindDeg"), 0.0, 360.0, 270.0) % 360.0,
+            climate_geography=_clamp(o.get("climateGeography"), 0.0, 2.0, 1.0),
+            climate_zones_km=_clamp(o.get("climateZonesKm"), 0.0, 40000.0, 0.0),
+            start_latitude_deg=_clamp(o.get("startLatitudeDeg"), 0.0, 60.0, 40.0),
         )
+        if 0.0 < s.climate_zones_km < 250.0:
+            s.climate_zones_km = 250.0
         s.zones = [Zone.from_json(z) for z in (o.get("zones") or []) if isinstance(z, dict)][:32]
         return s
 
@@ -110,4 +120,6 @@ class WorldSettings:
         return (f"{self.mode}, scale {self.horizontal_scale:g}x{self.vertical_exaggeration:g}, water {self.water_bias:+g}, "
                 f"plates {self.plate_size_km:g}/{self.sub_plate_km:g} km x{self.tectonic_activity:g}, relief x{self.relief_strength:g}, "
                 f"elevation noise {self.elevation_cond_noise:g}, {self.temperature_offset_c:+g} C, "
-                f"humidity {self.humidity:g}, wind from {self.prevailing_wind_deg:g}; zones: {z}")
+                f"humidity {self.humidity:g}, wind from {self.prevailing_wind_deg:g}, climate geography x{self.climate_geography:g}, "
+                f"latitude zones {f'{self.climate_zones_km:g} km from {self.start_latitude_deg:g} deg' if self.climate_zones_km > 0 else 'off'}; "
+                f"zones: {z}")

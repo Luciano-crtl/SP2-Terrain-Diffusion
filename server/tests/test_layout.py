@@ -215,3 +215,62 @@ class ModelInputView(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ClimateFromGeography(unittest.TestCase):
+    """climate.py: the geography and the latitude zones in the climate channels."""
+
+    @staticmethod
+    def stack(h, w):
+        raw = np.empty((5, h, w), np.float32)
+        raw[0], raw[1], raw[2], raw[3], raw[4] = 0.0, 22.24, -1.18, 589.0, 60.6  # the noise's medians
+        return raw
+
+    def test_tiles_agree(self):
+        # on the continent of this seed, in the band where the two winds blend
+        layout = Layout(SEED, WorldSettings(plate_size_km=5000.0, climate_zones_km=2000.0, start_latitude_deg=50.0))
+        a, sa = layout._conditioning_raw(self.stack(32, 32), 600, 632, 0, 32)
+        b, sb = layout._conditioning_raw(self.stack(32, 32), 616, 648, 16, 48)
+        self.assertGreater((a[0] > 0).mean(), 0.3)
+        self.assertTrue(((sa[0] > 25) & (sa[0] < 35)).any())
+        np.testing.assert_allclose(a[:, 16:, 16:], b[:, :16, :16], rtol=1e-5, atol=1e-3)
+        fa = layout.climate.adjust_final(a.copy(), a, sa)
+        fb = layout.climate.adjust_final(b.copy(), b, sb)
+        np.testing.assert_allclose(fa[:, 16:, 16:], fb[:, :16, :16], rtol=1e-5, atol=1e-3)
+
+    def test_off(self):
+        layout = Layout(SEED, WorldSettings(plate_size_km=5000.0, climate_geography=0.0))
+        self.assertFalse(layout.climate.active)
+        raw = self.stack(8, 8)
+        self.assertIsNone(layout.climate.adjust_raw(raw, None, None, None))
+        cond = raw.copy()
+        cond[2] = 1234.0
+        self.assertEqual(float(layout.climate.adjust_final(cond, raw, None)[2, 0, 0]), 1234.0)
+
+    def test_coasts_wetter_and_milder(self):
+        from sp2td import climate
+        t = climate.table()
+        near = t.departure("rain", np.array([0.0]), np.array([0.0]))[0]
+        far = t.departure("rain", np.array([2000.0]), np.array([4000.0]))[0]
+        self.assertGreater(near, 0.3)
+        self.assertLess(far, -0.1)
+        self.assertLess(t.departure("seasonality", np.array([0.0]), np.array([0.0]))[0], -0.2)
+
+    def test_zones(self):
+        layout = Layout(SEED, WorldSettings(climate_zones_km=6000.0, start_latitude_deg=40.0))
+        c = layout.climate
+        self.assertAlmostEqual(float(c.latitude(np.array([0.0]))[0]), 40.0)
+        self.assertAlmostEqual(float(c.latitude(np.array([3000.0]))[0]), 60.0 - 10.0)  # past 60, back down
+        lat = np.array([5.0, 55.0])
+        raw = np.zeros((5, 1, 2))
+        raw[1], raw[3] = 22.24, 589.0
+        c.strength = 0.0
+        c.adjust_raw(raw, None, None, np.array([[(5.0 - 40.0) / 60.0 * 6000.0, (55.0 - 40.0) / 60.0 * 6000.0]]))
+        self.assertGreater(raw[1, 0, 0], raw[1, 0, 1] + 15.0)  # the tropics warmer
+        self.assertGreater(raw[3, 0, 0], 2.0 * raw[3, 0, 1])  # and wetter
+        self.assertEqual(len(c.winds(np.array([0.0]))), 2)
+
+    def test_keyed(self):
+        a = WorldSettings().digest()
+        self.assertNotEqual(a, WorldSettings(climate_geography=0.5).digest())
+        self.assertNotEqual(a, WorldSettings(climate_zones_km=6000.0).digest())

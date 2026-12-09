@@ -156,8 +156,14 @@ namespace SP2TerrainDiffusion.Ui
                 WorldLimits.TemperatureOffsetC, draft.TemperatureOffsetC, x => (x >= 0 ? "+" : "") + x.ToString("0", Inv) + " °C", x => draft.TemperatureOffsetC = x);
             Slide("Humidity", "Rain overall: more rivers, lakes and green land, or drier land.",
                 WorldLimits.Humidity, draft.Humidity, x => "x" + x.ToString("0.00", Inv), x => draft.Humidity = x);
-            Slide("Prevailing wind from", "Where the main wind comes from. It brings rain to the windward side of mountains and leaves a dry rain shadow behind them.",
+            Slide("Prevailing wind from", "Where the main wind comes from. It brings rain to the windward side of mountains and leaves a dry rain shadow behind them. With latitude zones on, the wind follows the zones instead (from the east in the tropics, from the west further out).",
                 WorldLimits.PrevailingWindDeg, draft.PrevailingWindDeg, WindText, x => draft.PrevailingWindDeg = x);
+            Slide("Climate from the land", "How much the land shapes the climate, as on the Earth: coasts facing the wind get more rain and mild seasons; far inland, downwind of a lot of land, it is drier with hot summers and cold winters. 0 = climate as random patches.",
+                WorldLimits.ClimateGeography, draft.ClimateGeography, x => x <= 0f ? "Off" : "x" + x.ToString("0.0", Inv), x => draft.ClimateGeography = x);
+            Slide("Latitude zones", "Climate bands from north to south, like the Earth's: hot and wet near the equator, deserts around 25 degrees, temperate and then cold toward 60 degrees, and back. This is the distance from the equator to 60 degrees (the Earth's is about 6600 km). Off = no bands.",
+                WorldLimits.ClimateZonesKm, draft.ClimateZonesKm, x => x <= 0f ? "Off" : x.ToString("0", Inv) + " km", x => draft.ClimateZonesKm = x);
+            Slide("Latitude at the start", "With latitude zones: the latitude around the start (the vanilla islands). It grows toward the north.",
+                WorldLimits.StartLatitudeDeg, draft.StartLatitudeDeg, x => x.ToString("0", Inv) + "°" + (draft.ClimateZonesKm <= 0f ? " (zones off)" : ""), x => draft.StartLatitudeDeg = x);
         }
 
         private void BuildCivilization()
@@ -222,6 +228,9 @@ namespace SP2TerrainDiffusion.Ui
             draft.TemperatureOffsetC = d.TemperatureOffsetC;
             draft.Humidity = d.Humidity;
             draft.PrevailingWindDeg = d.PrevailingWindDeg;
+            draft.ClimateGeography = d.ClimateGeography;
+            draft.ClimateZonesKm = d.ClimateZonesKm;
+            draft.StartLatitudeDeg = d.StartLatitudeDeg;
             draft.AirportDensity = d.AirportDensity;
             draft.RoadDensity = d.RoadDensity;
             draft.VillageDensity = d.VillageDensity;

@@ -101,6 +101,9 @@ namespace SP2TerrainDiffusion.Addons
                 { "temperatureOffsetC", w.TemperatureOffsetC },
                 { "humidity", w.Humidity },
                 { "prevailingWindDeg", w.PrevailingWindDeg },
+                { "climateGeography", w.ClimateGeography },
+                { "climateZonesKm", w.ClimateZonesKm },
+                { "startLatitudeDeg", w.StartLatitudeDeg },
                 { "zones", zones.Select(z => (object)z.ToJson()).ToList() },
             };
         }

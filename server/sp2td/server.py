@@ -37,7 +37,7 @@ from . import backend_onnx, backend_torch, blocks, cpu, maptiles, models, profil
 from .pipeline import Layout, make_pipeline_class
 from .settings import WorldSettings
 
-VERSION = "0.9.2"
+VERSION = "0.9.3"
 API = 5
 log = logging.getLogger("sp2td")
 

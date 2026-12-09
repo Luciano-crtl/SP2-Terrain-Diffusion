@@ -81,6 +81,12 @@ def settings_from_args(a) -> tuple[int, WorldSettings]:
                           water_bias=a.water_bias, plate_size_km=a.plate_km, sub_plate_km=a.sub_km, tectonic_activity=a.activity,
                           horizontal_scale=a.hscale, vertical_exaggeration=a.vscale)
         area = dict(VANILLA)
+    if getattr(a, "climate_geo", None) is not None:
+        s.climate_geography = a.climate_geo
+    if getattr(a, "zones_km", None) is not None:
+        s.climate_zones_km = a.zones_km
+    if getattr(a, "start_lat", None) is not None:
+        s.start_latitude_deg = a.start_lat
     if getattr(a, "relief", None) is not None:
         s.relief_strength = a.relief
     if getattr(a, "elev_noise", None) is not None:
@@ -109,6 +115,9 @@ def main(argv=None):
     p.add_argument("--at-km", type=float, nargs=2, metavar=("X", "Z"), help="centre of the low-res preview (game km)")
     p.add_argument("--relief", type=float, help="ReliefFromTectonics (default: the world's / 1)")
     p.add_argument("--elev-noise", type=float, help="ElevationConditioningNoise (default: the world's / 0.5)")
+    p.add_argument("--climate-geo", type=float, help="climate from the geography, 0..2 (default: the world's / 1)")
+    p.add_argument("--zones-km", type=float, help="latitude zones: km from the equator to 60 degrees (0 = off)")
+    p.add_argument("--start-lat", type=float, help="latitude at the origin with --zones-km")
     p.add_argument("--out", default=".")
     a = p.parse_args(argv)
     out = Path(a.out)

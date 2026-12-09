@@ -338,8 +338,12 @@ def _outline(w, level, tx, ty):
     tect = w.layout.tect
     e = tect.elevation(xk, zk)
     st = w.settings
-    temp = 15.0 + st.temperature_offset_c + 9.0 * fbm(xk / 1500.0, zk / 1500.0, w.layout.seed, 70, 3)
-    prec = np.clip(900.0 * st.humidity * (1.0 + 0.8 * fbm(xk / 700.0, zk / 700.0, w.layout.seed, 71, 3)), 50.0, 4000.0)
+    temp = 15.0 + 9.0 * fbm(xk / 1500.0, zk / 1500.0, w.layout.seed, 70, 3)
+    prec = 900.0 * (1.0 + 0.8 * fbm(xk / 700.0, zk / 700.0, w.layout.seed, 71, 3))
+    if w.layout.climate.active:  # the zones' medians and the geography (climate.py), on cells
+        temp, prec = w.layout.climate.outline(gi / 256.0, gj / 256.0, zk, temp, prec)
+    temp = temp + st.temperature_offset_c
+    prec = np.clip(prec * st.humidity, 50.0, 4000.0)
     out = tuple(_upsample(a, step) for a in (e, temp - 0.0065 * np.maximum(e, 0.0), prec))
     w.map._lru_put(w.map.fields, key, out, 256)
     return out
