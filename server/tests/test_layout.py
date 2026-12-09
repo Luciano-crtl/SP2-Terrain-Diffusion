@@ -274,3 +274,25 @@ class ClimateFromGeography(unittest.TestCase):
         a = WorldSettings().digest()
         self.assertNotEqual(a, WorldSettings(climate_geography=0.5).digest())
         self.assertNotEqual(a, WorldSettings(climate_zones_km=6000.0).digest())
+
+
+class GpuGarbageGuard(unittest.TestCase):
+    """server._checked: a GPU that returns heights of thousands of km gets a fresh pipeline and one more try."""
+
+    def test_guard(self):
+        import types
+        from sp2td import server as S
+        self.assertIsNone(S.implausible(np.array([-9000.0, 8000.0]), 1.0))
+        self.assertIsNotNone(S.implausible(np.array([-1650279.0, 8724312.0]), 1.0))
+        self.assertIsNotNone(S.implausible(np.array([np.nan]), 1.0))
+        self.assertIsNone(S.implausible(np.array([24000.0]), 2.0))
+        reloads = []
+        fake = types.SimpleNamespace(stats={}, _load_networks=lambda: reloads.append(1),
+                                     _make_pipeline=lambda w: "fresh")
+        w = types.SimpleNamespace(settings=WorldSettings(), pipeline="old")
+        outs = iter([np.array([1e7]), np.array([500.0])])
+        got = S.Server._checked(fake, w, "test", lambda: next(outs))
+        self.assertEqual(float(got[0]), 500.0)
+        self.assertEqual((len(reloads), w.pipeline), (1, "fresh"))
+        with self.assertRaises(RuntimeError):
+            S.Server._checked(fake, w, "test", lambda: np.array([1e7]))

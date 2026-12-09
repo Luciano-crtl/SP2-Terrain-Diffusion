@@ -37,7 +37,7 @@ from . import backend_onnx, backend_torch, blocks, cpu, maptiles, models, profil
 from .pipeline import Layout, make_pipeline_class
 from .settings import WorldSettings
 
-VERSION = "0.9.3"
+VERSION = "0.9.4"
 API = 5
 log = logging.getLogger("sp2td")
 
@@ -48,6 +48,18 @@ MAP_QUEUE_CAP = 48  # queued map jobs kept (newest first); older ones are droppe
 MAP_JOB_TTL = 30.0
 DEVICE_LOST_MARKERS = ("887a0005", "887a0006", "887a0007", "device removed", "device_removed", "dxgi_error",
                        "device was removed", "device hung", "e_outofmemory")
+
+
+def implausible(elev: np.ndarray, vertical: float) -> str | None:
+    """Why a generated elevation (m) cannot be real, or None. A failing GPU (driver timeouts, unstable clocks) can return
+    garbage for a while before the driver resets: heights of thousands of km. Such output is never saved."""
+    if not np.isfinite(elev).all():
+        return "non-finite heights"
+    lim = 16000.0 * max(1.0, float(vertical))
+    lo, hi = float(elev.min()), float(elev.max())
+    if lo < -lim or hi > lim:
+        return f"heights {lo:.0f}..{hi:.0f} m"
+    return None
 
 
 class WorldClosed(RuntimeError):
@@ -261,15 +273,7 @@ class Server:
             w.pipeline = self._make_pipeline(w)
             w.state = "ready"
         t = time.perf_counter()
-        try:
-            low = self._lowres(w, job.bi, job.bj)
-        except Exception as e:
-            if not any(m in str(e).lower() for m in DEVICE_LOST_MARKERS):
-                raise
-            log.warning("[GPU] the GPU device was lost (%s): loading the networks again", e)
-            self._load_networks()
-            w.pipeline = self._make_pipeline(w)
-            low = self._lowres(w, job.bi, job.bj)
+        low = self._checked(w, f"lowres ({job.bi},{job.bj})", lambda: self._lowres(w, job.bi, job.bj))
         with self.cond:
             if self.world is not w:
                 raise WorldClosed("the world was closed while generating")
@@ -293,11 +297,14 @@ class Server:
 
         u, v, n = job.bi, job.bj, maptiles.UNIT
         t = time.perf_counter()
-        with torch.no_grad():
-            c = w.pipeline.coarse[:, u * n:(u + 1) * n, v * n:(v + 1) * n]
-        c = c.detach().float().cpu()
-        m = (c[:-1] / c[-1:]).numpy()
-        arr = np.stack([np.sign(m[0]) * m[0] * m[0], m[2], m[4]])
+        def make():
+            with torch.no_grad():
+                c = w.pipeline.coarse[:, u * n:(u + 1) * n, v * n:(v + 1) * n]
+            c = c.detach().float().cpu()
+            m = (c[:-1] / c[-1:]).numpy()
+            return np.stack([np.sign(m[0]) * m[0] * m[0], m[2], m[4]])
+
+        arr = self._checked(w, f"map unit ({u},{v})", make, lambda a: a[0])
         with self.cond:
             if self.world is not w:
                 raise WorldClosed("the world was closed while generating")
@@ -394,16 +401,31 @@ class Server:
         return w.layout.finish_grid((np.sign(sq) * sq * sq).astype(np.float32), i0, j0, blocks.LOW_STEP)
 
     def _generate(self, w: World, bi: int, bj: int) -> np.ndarray:
-        try:
-            return self._get(w, bi, bj)
-        except Exception as e:
-            text = str(e).lower()
-            if not any(m in text for m in DEVICE_LOST_MARKERS):
-                raise
-            log.warning("[GPU] the GPU device was lost (%s): loading the networks again", e)
+        return self._checked(w, f"block ({bi},{bj})", lambda: self._get(w, bi, bj))
+
+    def _checked(self, w: World, what: str, make, elev_of=lambda a: a):
+        """Runs a generation; if the GPU device was lost or the result cannot be real, loads the networks again and
+        makes a new pipeline (its cached coarse map and latents may be the GPU's garbage too), then tries once more.
+        A second bad result fails the job (nothing is saved; the game asks again later)."""
+        for attempt in (0, 1):
+            try:
+                out = make()
+            except Exception as e:
+                if attempt or not any(m in str(e).lower() for m in DEVICE_LOST_MARKERS):
+                    raise
+                log.warning("[GPU] the GPU device was lost during %s (%s): loading the networks again", what, e)
+            else:
+                bad = implausible(elev_of(out), w.settings.vertical_exaggeration)
+                if bad is None:
+                    return out
+                if attempt:
+                    raise RuntimeError(f"{what}: the GPU returned {bad} again; nothing saved")
+                log.warning("[GPU] %s: the GPU returned %s (a GPU fault?): dropping the pipeline's cache and loading "
+                            "the networks again", what, bad)
+            self.stats["gpuRecoveries"] = self.stats.get("gpuRecoveries", 0) + 1
             self._load_networks()
             w.pipeline = self._make_pipeline(w)
-            return self._get(w, bi, bj)
+        raise AssertionError("unreachable")
 
     def _get(self, w: World, bi: int, bj: int) -> np.ndarray:
         import torch

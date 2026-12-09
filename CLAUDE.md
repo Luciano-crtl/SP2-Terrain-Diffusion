@@ -228,6 +228,13 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   mesma geografia/zonas. Custo: 1º tile ~1,8 s a mais, vizinho ~0,2 s, quente 4 ms. Opções do mundo "Climate from the
   land" (0–2, padrão 1), "Latitude zones" (Off/500–20000 km, padrão Off), "Latitude at the start" (0–60, padrão 40).
   `GENERATOR` = "p7.3", servidor 0.9.3. Testes 19/19 (`ClimateFromGeography`).
+- Falha da GPU no jogo (09/12/2026): no 1º voo com o clima novo a GPU passou a devolver lixo (grades baixas de
+  −12 000..+14 000 km, vistas como "raios" na tela) e 30 s depois o driver resetou (evento 4101). Não era a entrada:
+  as mesmas grades refeitas fora do jogo saem normais e a (5,0) bate bit a bit com a do jogo. Jogo a 9 FPS, Armor
+  Fragments também usa a GPU (OpenCL). O lixo ficou no cache do pipeline (latentes) e em disco (8 `l_*.f32`, apagados).
+  Servidor 0.9.4: `implausible()` (não finito ou |h| > 16 km × exagero) em blocos, grades baixas e unidades do mapa;
+  `_checked` recarrega as redes e refaz o pipeline (descarta o cache) e tenta de novo uma vez; nada inválido é gravado.
+  Log: `[GPU] ... the GPU returned heights ...`. Teste `GpuGarbageGuard` (20/20).
 
 ## Fatos do jogo usados (verificados no decompile)
 - Menu: `MainMenuUIScript.Start` carrega `Xml/MainMenu/MainMenuUI`; campo privado `_context` (WidgetContext);
