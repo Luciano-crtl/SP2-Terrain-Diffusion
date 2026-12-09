@@ -296,3 +296,29 @@ class GpuGarbageGuard(unittest.TestCase):
         self.assertEqual((len(reloads), w.pipeline), (1, "fresh"))
         with self.assertRaises(RuntimeError):
             S.Server._checked(fake, w, "test", lambda: np.array([1e7]))
+
+
+class DeviceLostText(unittest.TestCase):
+    """A DirectML error in the Windows code page (ORT cannot decode it) still reads as a lost device."""
+
+    def test_undecodable_error(self):
+        import types
+        from sp2td import backend_onnx, server as S
+
+        class Session:
+            def get_inputs(self):
+                return [types.SimpleNamespace(name="x", type="tensor(float)")]
+
+            def get_outputs(self):
+                return [types.SimpleNamespace(name="y")]
+
+            def run(self, names, feeds):
+                raw = "O dispositivo foi removido (887A0005)".encode("cp1252")
+                raise UnicodeDecodeError("utf-8", raw, 5, 6, "invalid continuation byte")
+
+        net = backend_onnx._ort_net_class()("base", Session())
+        with self.assertRaises(RuntimeError) as cm:
+            net._run([np.zeros(1, np.float32)])
+        text = str(cm.exception).lower()
+        self.assertIn("887a0005", text)
+        self.assertTrue(any(m in text for m in S.DEVICE_LOST_MARKERS))

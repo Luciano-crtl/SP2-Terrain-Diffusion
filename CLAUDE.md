@@ -235,6 +235,13 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   Servidor 0.9.4: `implausible()` (não finito ou |h| > 16 km × exagero) em blocos, grades baixas e unidades do mapa;
   `_checked` recarrega as redes e refaz o pipeline (descarta o cache) e tenta de novo uma vez; nada inválido é gravado.
   Log: `[GPU] ... the GPU returned heights ...`. Teste `GpuGarbageGuard` (20/20).
+  2º reset às 10:56:21 (servidor 0.9.4, mapa aberto): o erro do DirectML vem no código de página do Windows em
+  português e o ORT falha ao decodificar (UnicodeDecodeError), então não era reconhecido como perda do dispositivo e
+  o servidor falhou 54 pedidos seguidos. Servidor 0.9.5: `OrtNet._run` decodifica com `mbcs` e marca qualquer falha do
+  `session.run` com `RUN_FAILED` (em `DEVICE_LOST_MARKERS`) -> recarrega as redes. Teste `DeviceLostText` (21/21).
+  Medido (sem o jogo): o maior `session.run` dura 0,29 s (decoder 512 px; base em lote 4: 94 ms; lote 1: 39 ms),
+  longe dos 2 s do TDR, então os resets não vêm de despachos longos nossos. Usuário: GPU a 2600 MHz e potência 94 %
+  (sem undervolt); resets frequentes durante a geração, com o jogo e o Armor Fragments (OpenCL) na mesma GPU.
 
 ## Fatos do jogo usados (verificados no decompile)
 - Menu: `MainMenuUIScript.Start` carrega `Xml/MainMenu/MainMenuUI`; campo privado `_context` (WidgetContext);

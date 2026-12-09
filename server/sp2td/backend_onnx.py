@@ -14,7 +14,12 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
+import codecs
+
 import numpy as np
+
+# Marks an ONNX Runtime failure while running a network (on DirectML: usually the device was lost after a driver reset).
+RUN_FAILED = "onnx runtime run failed"
 
 from . import SERVER_ROOT, backend_torch, models
 from .backend_torch import World
@@ -127,7 +132,15 @@ def _ort_net_class():
 
         def _run(self, arrays):
             feeds = {name: np.ascontiguousarray(a, dtype=dt) for (name, dt), a in zip(self.inputs, arrays)}
-            return self.session.run(self.output_names, feeds)[0]
+            try:
+                return self.session.run(self.output_names, feeds)[0]
+            except UnicodeDecodeError as e:
+                # On a non-English Windows the DirectML error text (e.g. "device removed" after a driver reset) is in
+                # the ANSI code page and ORT's UTF-8 decoding of it fails: recover the text, and say what it is.
+                text = bytes(e.object).decode("mbcs" if hasattr(codecs, "mbcs_decode") else "cp1252", "replace")
+                raise RuntimeError(f"{self.name}: {RUN_FAILED}: {text}") from None
+            except Exception as e:
+                raise RuntimeError(f"{self.name}: {RUN_FAILED}: {e}") from e
 
         def forward(self, x, noise_labels, conditional_inputs=()):
             arrays = [t.detach().to("cpu").numpy() for t in (x, noise_labels, *conditional_inputs)]

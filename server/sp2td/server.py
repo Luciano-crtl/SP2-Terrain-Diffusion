@@ -37,7 +37,7 @@ from . import backend_onnx, backend_torch, blocks, cpu, maptiles, models, profil
 from .pipeline import Layout, make_pipeline_class
 from .settings import WorldSettings
 
-VERSION = "0.9.4"
+VERSION = "0.9.5"
 API = 5
 log = logging.getLogger("sp2td")
 
@@ -47,7 +47,7 @@ MAP_QUEUE_CAP = 48  # queued map jobs kept (newest first); older ones are droppe
 # on screen and not final): closing the map or leaving the world must not keep the GPU busy for minutes.
 MAP_JOB_TTL = 30.0
 DEVICE_LOST_MARKERS = ("887a0005", "887a0006", "887a0007", "device removed", "device_removed", "dxgi_error",
-                       "device was removed", "device hung", "e_outofmemory")
+                       "device was removed", "device hung", "e_outofmemory", backend_onnx.RUN_FAILED)
 
 
 def implausible(elev: np.ndarray, vertical: float) -> str | None:
