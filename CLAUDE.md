@@ -112,7 +112,12 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
 - P5 streaming: **testada no jogo em 07/12/2026** pelo usuário ("tudo funcionando", só o tamanho do lago errado). Servidor
   `/lowres` na linha de comando: do bloco 16 ms, de latentes 1,3–5,7 s. Simulação da seleção: 40–55 tiles (L0 4–16),
   até 8 tiles novos/s a 300 m/s. Logs: `[STREAM] start at ...`, `[STREAM] tiles L0 n / L1 n ... hitches>16ms`,
-  `[NET] block ... km away`. Não feito: costura entre níveis (frestas em T).
+  `[NET] block ... km away`. Costura entre níveis (09/12/2026, **só compilado**): o tile mais fino toma, no lado que
+  encosta num mais grosso, a borda do grosso (vértices a cada 4 << nível px nativos, calculados como o `Prepare` do grosso:
+  amostra da grade baixa, piso do mar, mask; interpolação linear). `StitchFor` usa o vizinho desejado só quando ele já
+  está desenhado (senão mantém o atual enquanto o antigo existir); `CheckSeams` (a cada seleção) marca `seamRebuild`;
+  redesenho só das bordas = 4 `SetHeights` de uma linha, sem splat, se a faixa vertical (agora com folga de 2 m + 10 %)
+  não mudou; grosso redesenhado com dados novos marca os finos costurados a ele. Log: `seams redrawn n` no `[STREAM]`.
   Bug achado depois: no Hybrid nosso tile disparava o 1º `TerrainProximityLoaded` e o `WindHeightmapSource` media a área
   dele (7,68 km) em vez das ilhas; o `vanilla_footprint.json` gravou essa área e o `HybridMask` a usava. Corrigido na P6.
 - P6 layout: **só compilado + testado offline** (07/12/2026). Servidor: `sp2td/settings.py` (`WorldSettings`, `Zone`,

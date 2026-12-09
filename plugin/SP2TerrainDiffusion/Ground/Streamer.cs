@@ -19,6 +19,9 @@ namespace SP2TerrainDiffusion.Ground
     // parent stays until all its wanted children are built, children stay until their wanted parent is), so there are no holes where
     // ground was. Heights and splat are computed on worker threads; the main thread only puts finished tiles in place, within a time
     // budget per frame, reusing pooled tiles. Data comes from disk or, when missing, from the server (/block, /lowres).
+    // Seams: a tile next to a coarser one takes, along that side, the coarser tile's own edge (its vertices linearly interpolated, as
+    // the coarser tile draws it), so the two meet without T-junction cracks. When the neighbour changes the tile is redrawn; when only
+    // its sides change, only its four edge lines are written (no splat, same vertical range).
     internal sealed class Streamer
     {
         public const int MaxLevel = 3;
@@ -74,6 +77,8 @@ namespace SP2TerrainDiffusion.Ground
             public List<long> MissingFull, MissingLow;
             public bool UsedLatent;
             public double Ms;
+            public int[] Stitch;     // per side (N, S, W, E): the coarser level stitched to, -1 = none
+            public bool SeamOnly;   // redrawn only because a side changed
         }
 
         private sealed class Tile
@@ -84,6 +89,8 @@ namespace SP2TerrainDiffusion.Ground
             public TerrainData Data;
             public bool UsedLatent;
             public bool Registered;
+            public int[] Stitch;
+            public float BaseY, SizeY;
         }
 
         private sealed class Request
@@ -108,6 +115,7 @@ namespace SP2TerrainDiffusion.Ground
         private readonly Dictionary<Node, Prepared> waiting = new Dictionary<Node, Prepared>();   // missing data
         private readonly List<Prepared> ready = new List<Prepared>();
         private readonly HashSet<Node> rebuild = new HashSet<Node>();
+        private readonly HashSet<Node> seamRebuild = new HashSet<Node>();   // only the sides changed
         private readonly Stack<Tile>[] pool = new Stack<Tile>[MaxLevel + 1];
         private readonly Dictionary<long, Request> fullRequests = new Dictionary<long, Request>();
         private readonly Dictionary<long, Request> lowRequests = new Dictionary<long, Request>();
@@ -117,7 +125,7 @@ namespace SP2TerrainDiffusion.Ground
         private bool started;
 
         // ---- stats ----
-        private int built, rebuilt, removed, created, fullGen, fullDisk, lowGen, lowFromFull, lowLatent, failedRequests;
+        private int built, rebuilt, removed, created, fullGen, fullDisk, lowGen, lowFromFull, lowLatent, failedRequests, seamRedraws;
         private double applyMs, applyMax, tickMax, prepMs;
         private int applyCount, prepCount, hitches;
 
@@ -161,7 +169,7 @@ namespace SP2TerrainDiffusion.Ground
             if (!sync) return;
             Stopwatch clock = Stopwatch.StartNew();
             List<Node> nodes = desired.OrderBy(n => n.Distance(pos)).ToList();
-            Task<Prepared>[] jobs = nodes.Select(n => Task.Run(() => Prepare(n))).ToArray();
+            Task<Prepared>[] jobs = nodes.Select(n => Task.Run(() => Prepare(n, null, false))).ToArray();
             Task.WaitAll(jobs);
             double prep = clock.Elapsed.TotalMilliseconds;
             int done = 0, missing = 0;
@@ -210,6 +218,7 @@ namespace SP2TerrainDiffusion.Ground
                 nextSelect = now + 0.2f;
                 Select();
                 Retire();
+                CheckSeams();
                 StartPrepares();
                 PlanRequests(now);
             }
@@ -305,14 +314,18 @@ namespace SP2TerrainDiffusion.Ground
             int max = Mathf.Max(1, TdConfig.MaxParallelPrepares.Value);
             if (preparing.Count >= max) return;
             // Nearest first; finer before coarser at the same distance.
-            IEnumerable<Node> todo = desired.Where(n => (!shown.ContainsKey(n) || rebuild.Contains(n)) && !preparing.ContainsKey(n) &&
+            IEnumerable<Node> todo = desired.Where(n => (!shown.ContainsKey(n) || rebuild.Contains(n) || seamRebuild.Contains(n)) && !preparing.ContainsKey(n) &&
                                                         !waiting.ContainsKey(n) && !ready.Any(r => r.Key.Equals(n)))
                 .OrderBy(n => n.Distance(pos) + n.L * 500f);
             foreach (Node n in todo)
             {
                 if (preparing.Count >= max) break;
                 Node key = n;
-                preparing[key] = Task.Run(() => Prepare(key));
+                Tile cur;
+                bool isShown = shown.TryGetValue(key, out cur);
+                int[] stitch = StitchFor(key, isShown ? cur.Stitch : null);
+                bool seamOnly = isShown && !rebuild.Contains(key) && seamRebuild.Contains(key);
+                preparing[key] = Task.Run(() => Prepare(key, stitch, seamOnly));
             }
         }
 
@@ -372,10 +385,10 @@ namespace SP2TerrainDiffusion.Ground
             bj = (int)(uint)key;
         }
 
-        private Prepared Prepare(Node n)
+        private Prepared Prepare(Node n, int[] stitch, bool seamOnly)
         {
             Stopwatch clock = Stopwatch.StartNew();
-            Prepared r = new Prepared { Key = n };
+            Prepared r = new Prepared { Key = n, SeamOnly = seamOnly };
             int res = n.Res;
             float[,] h = new float[res, res];
             float floor = TdConfig.SeaFloorClamp.Value;
@@ -432,7 +445,8 @@ namespace SP2TerrainDiffusion.Ground
                 }
             }
 
-            // Sea floor clamp, the hybrid mask, the vertical range.
+            // Sea floor clamp, the hybrid mask, the vertical range (from the tile's own heights, padded, so stitching its sides does not
+            // change it and a side-only redraw can keep the rest of the heightmap).
             float spacing = n.Size / (res - 1);
             float min = float.MaxValue, max = float.MinValue;
             for (int zr = 0; zr < res; zr++)
@@ -444,10 +458,21 @@ namespace SP2TerrainDiffusion.Ground
                 if (v < min) min = v;
                 if (v > max) max = v;
             }
-            if (splat != null)
+            float pad = 2f + 0.1f * (max - min);
+            r.BaseY = min - pad;
+            r.SizeY = max - min + 2f * pad;
+            r.Stitch = new[] { -1, -1, -1, -1 };
+            if (stitch != null)
+                for (int s = 0; s < 4; s++)
+                    if (stitch[s] > n.L && StitchSide(n, h, s, stitch[s], floor)) r.Stitch[s] = stitch[s];
+            for (int zr = 0; zr < res; zr += res - 1)   // stitched edges beyond the padded range widen it
+            for (int xc = 0; xc < res; xc++)
+            {
+                Widen(r, h[zr, xc]);
+                Widen(r, h[xc, zr]);
+            }
+            if (splat != null && !seamOnly)
                 r.Alpha = splat.Paint(h, n.Size, n.L == 0 ? Mathf.Clamp(TdConfig.AlphamapNear.Value, 16, 512) : Mathf.Clamp(TdConfig.AlphamapFar.Value, 16, 256));
-            r.BaseY = min - 1f;
-            r.SizeY = Mathf.Max(2f, max - min + 2f);
             r.Min = min;
             r.Max = max;
             for (int zr = 0; zr < res; zr++)
@@ -465,10 +490,21 @@ namespace SP2TerrainDiffusion.Ground
             Node n = r.Key;
             Tile t;
             bool replacing = shown.TryGetValue(n, out t);
+            if (replacing && r.SeamOnly && !rebuild.Contains(n) && t.BaseY == r.BaseY && t.SizeY == r.SizeY)
+            {
+                // Only the sides changed: write the four edge lines.
+                seamRebuild.Remove(n);
+                ApplyEdges(t.Data, r.Normalized);
+                t.Stitch = r.Stitch;
+                seamRedraws++;
+                return;
+            }
             if (replacing)
             {
-                rebuild.Remove(n);
+                if (!r.SeamOnly) rebuild.Remove(n);   // new data asked for meanwhile: that redraw still comes
+                seamRebuild.Remove(n);
                 rebuilt++;
+                if (n.L >= 1) MarkStitchedTo(n);
             }
             else
             {
@@ -487,6 +523,9 @@ namespace SP2TerrainDiffusion.Ground
             t.Go.name = "SP2TD " + n;
             t.Go.transform.localPosition = new Vector3(n.XMin, r.BaseY, n.ZMin);
             t.UsedLatent = r.UsedLatent;
+            t.Stitch = r.Stitch;
+            t.BaseY = r.BaseY;
+            t.SizeY = r.SizeY;
             if (!t.Go.activeSelf) t.Go.SetActive(true);
             // The game's terrain list: the tiles with collision and the next ring (the AI looks ahead several km). Not over the vanilla
             // islands, whose own terrain must answer "height above ground" there.
@@ -533,6 +572,7 @@ namespace SP2TerrainDiffusion.Ground
 
         private void Hide(Tile t)
         {
+            seamRebuild.Remove(t.Key);
             if (t.Registered)
             {
                 GameTerrainRegistry.Remove(t.Terrain);
@@ -546,6 +586,163 @@ namespace SP2TerrainDiffusion.Ground
             }
             UnityEngine.Object.Destroy(t.Go);
             UnityEngine.Object.Destroy(t.Data);
+        }
+
+        // ---- seams between levels -----------------------------------------------------------------------------------------------
+
+        private const int North = 0, South = 1, West = 2, East = 3;
+
+        // The level-l node holding native point (row, col).
+        private static Node NodeAt(int level, int row, int col)
+        {
+            int size = 256 << level;
+            return new Node(level, LowGridStore.FloorDiv(row + 256, size), LowGridStore.FloorDiv(col + 256, size));
+        }
+
+        // A native point just across side s of n, in the middle of that side.
+        private static void Across(Node n, int s, out int row, out int col)
+        {
+            int half = n.N / 2;
+            row = s == North ? n.Row0 - 1 : s == South ? n.Row0 + n.N + 1 : n.Row0 + half;
+            col = s == West ? n.Col0 - 1 : s == East ? n.Col0 + n.N + 1 : n.Col0 + half;
+        }
+
+        // Per side: the coarser level n is stitched to. A wanted coarser neighbour once it is drawn; until then the one already
+        // stitched to while it is still drawn (no crack while the neighbours change); else none.
+        private int[] StitchFor(Node n, int[] applied)
+        {
+            int[] st = { -1, -1, -1, -1 };
+            for (int s = 0; s < 4; s++)
+            {
+                int row, col;
+                Across(n, s, out row, out col);
+                for (int m = n.L + 1; m <= MaxLevel; m++)
+                    if (desired.Contains(NodeAt(m, row, col)))
+                    {
+                        if (shown.ContainsKey(NodeAt(m, row, col))) st[s] = m;
+                        break;
+                    }
+                if (st[s] < 0 && applied != null && applied[s] > n.L && shown.ContainsKey(NodeAt(applied[s], row, col))) st[s] = applied[s];
+            }
+            return st;
+        }
+
+        // Drawn tiles whose sides no longer match their neighbours are redrawn.
+        private void CheckSeams()
+        {
+            foreach (KeyValuePair<Node, Tile> kv in shown)
+            {
+                Node n = kv.Key;
+                if (!desired.Contains(n) || preparing.ContainsKey(n) || rebuild.Contains(n) || seamRebuild.Contains(n)) continue;
+                int[] want = StitchFor(n, kv.Value.Stitch);
+                int[] have = kv.Value.Stitch;
+                for (int s = 0; s < 4; s++)
+                    if (have == null || want[s] != have[s])
+                    {
+                        seamRebuild.Add(n);
+                        break;
+                    }
+            }
+        }
+
+        // A coarser tile was redrawn (new data): the finer tiles stitched to it follow.
+        private void MarkStitchedTo(Node c)
+        {
+            foreach (KeyValuePair<Node, Tile> kv in shown)
+            {
+                int[] st = kv.Value.Stitch;
+                if (kv.Key.L >= c.L || st == null || !desired.Contains(kv.Key)) continue;
+                for (int s = 0; s < 4; s++)
+                {
+                    if (st[s] != c.L) continue;
+                    int row, col;
+                    Across(kv.Key, s, out row, out col);
+                    if (NodeAt(c.L, row, col).Equals(c)) seamRebuild.Add(kv.Key);
+                }
+            }
+        }
+
+        // Side s of n (heights h, row 0 = south) set to the level-`level` tile's edge: its vertices every 4 << level native px,
+        // computed as that tile computes them (its low grid sample, sea floor clamp, hybrid mask), linearly interpolated. False when
+        // a low grid it needs is not loaded (the side stays as it is).
+        private bool StitchSide(Node n, float[,] h, int s, int level, float floor)
+        {
+            int row, col;
+            Across(n, s, out row, out col);
+            Node c = NodeAt(level, row, col);
+            int res = n.Res, step = n.Step, cs = 4 << level;
+            bool alongCols = s == North || s == South;
+            int fixedPos = s == North ? n.Row0 : s == South ? n.Row0 + n.N : s == West ? n.Col0 : n.Col0 + n.N;
+            int start = alongCols ? n.Col0 : n.Row0;
+            float[] line = new float[res];
+            int prevPos = int.MinValue;
+            float prevA = 0f, prevB = 0f;
+            for (int k = 0; k < res; k++)
+            {
+                int p = start + k * step;
+                int a = LowGridStore.FloorDiv(p + 256, cs) * cs - 256;
+                if (a != prevPos)
+                {
+                    float va, vb = 0f;
+                    if (!CoarseVertex(c, alongCols ? fixedPos : a, alongCols ? a : fixedPos, floor, out va)) return false;
+                    if (p != a && !CoarseVertex(c, alongCols ? fixedPos : a + cs, alongCols ? a + cs : fixedPos, floor, out vb)) return false;
+                    prevPos = a;
+                    prevA = va;
+                    prevB = vb;
+                }
+                float t = (p - a) / (float)cs;
+                line[k] = t == 0f ? prevA : prevA + (prevB - prevA) * t;
+            }
+            for (int k = 0; k < res; k++)
+            {
+                if (s == North) h[res - 1, k] = line[k];
+                else if (s == South) h[0, k] = line[k];
+                else if (s == West) h[res - 1 - k, 0] = line[k];
+                else h[res - 1 - k, res - 1] = line[k];
+            }
+            return true;
+        }
+
+        // The height of tile c (level >= 1) at its vertex on native (row, col), exactly as Prepare makes it.
+        private bool CoarseVertex(Node c, int row, int col, float floor, out float v)
+        {
+            v = 0f;
+            int nb = 1 << (c.L - 1);
+            int rr = row - c.Row0, cc = col - c.Col0;
+            if (rr < 0 || cc < 0 || rr > c.N || cc > c.N) return false;
+            int a = Math.Min(rr / Native, nb - 1), b = Math.Min(cc / Native, nb - 1);
+            LowGridStore.Grid g = lows.Load(c.I * nb + a, c.J * nb + b, full);
+            if (g == null) return false;
+            int li = (rr - a * Native) / LowGridStore.Step, lj = (cc - b * Native) / LowGridStore.Step;
+            v = Mathf.Max(g.Values[li * LowGridStore.Samples + lj], floor);
+            if (mask != null) v = mask.Apply(col * BlockTerrain.Spacing, -row * BlockTerrain.Spacing, v);
+            return true;
+        }
+
+        private static void Widen(Prepared r, float v)
+        {
+            if (v < r.BaseY)
+            {
+                r.SizeY += r.BaseY - v + 1f;
+                r.BaseY = v - 1f;
+            }
+            if (v > r.BaseY + r.SizeY) r.SizeY = v - r.BaseY + 1f;
+        }
+
+        // The four edge lines of a normalized heightmap (row 0 = south).
+        private static void ApplyEdges(TerrainData data, float[,] hn)
+        {
+            int res = hn.GetLength(0);
+            float[,] row = new float[1, res];
+            float[,] colm = new float[res, 1];
+            for (int k = 0; k < res; k++) row[0, k] = hn[0, k];
+            data.SetHeights(0, 0, row);
+            for (int k = 0; k < res; k++) row[0, k] = hn[res - 1, k];
+            data.SetHeights(0, res - 1, row);
+            for (int k = 0; k < res; k++) colm[k, 0] = hn[k, 0];
+            data.SetHeights(0, 0, colm);
+            for (int k = 0; k < res; k++) colm[k, 0] = hn[k, res - 1];
+            data.SetHeights(res - 1, 0, colm);
         }
 
         // ---- server requests ----------------------------------------------------------------------------------------------------
@@ -746,7 +943,7 @@ namespace SP2TerrainDiffusion.Ground
             nextStats = now + every;
             int pooled = pool.Sum(p => p.Count);
             Log.Info("[STREAM] " + LevelText() + " (wanted " + desired.Count + ", preparing " + preparing.Count + ", waiting for data " + waiting.Count +
-                     ", ready " + ready.Count + "); built " + built + ", redrawn " + rebuilt + ", removed " + removed + ", new objects " + created +
+                     ", ready " + ready.Count + "); built " + built + ", redrawn " + rebuilt + ", seams redrawn " + seamRedraws + ", removed " + removed + ", new objects " + created +
                      ", pooled " + pooled + "; main-thread apply avg " + (applyCount > 0 ? applyMs / applyCount : 0).ToString("0.0") + " ms, max " +
                      applyMax.ToString("0.0") + " ms; tick max " + tickMax.ToString("0.0") + " ms, hitches>16ms " + hitches + "; prepare avg " +
                      (prepCount > 0 ? prepMs / prepCount : 0).ToString("0") + " ms off-thread; data: blocks " + fullGen + " generated / " + fullDisk +
@@ -754,7 +951,7 @@ namespace SP2TerrainDiffusion.Ground
                      (failedRequests > 0 ? ", " + failedRequests + " failed" : "") + "; memory " + full.Loaded + " blocks, " + lows.Count +
                      " low grids; at (" + (pos.x / 1000f).ToString("0.0") + ", " + (pos.y / 1000f).ToString("0.0") + ") km, " +
                      velocity.magnitude.ToString("0") + " m/s");
-            built = rebuilt = removed = created = fullGen = fullDisk = lowGen = lowFromFull = lowLatent = failedRequests = 0;
+            built = rebuilt = removed = created = fullGen = fullDisk = lowGen = lowFromFull = lowLatent = failedRequests = seamRedraws = 0;
             applyMs = applyMax = tickMax = prepMs = 0;
             applyCount = prepCount = hitches = 0;
         }
