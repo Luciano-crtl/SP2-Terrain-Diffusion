@@ -13,6 +13,20 @@ namespace SP2TerrainDiffusion
         public static ConfigEntry<float> TestRidgeHeight;
         public static ConfigEntry<float> TestRidgeEastKm;
         public static ConfigEntry<float> TestRidgeWidth;
+        public static ConfigEntry<bool> TestForce;
+
+        // ---- Water (P7: raised lakes and rivers through Crest's "Water Level" inputs) ----
+        public static ConfigEntry<bool> WaterEnabled;
+        public static ConfigEntry<float> WaterRadiusKm;
+        public static ConfigEntry<float> WaterKeepKm;
+        public static ConfigEntry<string> WaterBlend;
+        public static ConfigEntry<int> WaterQueue;
+        public static ConfigEntry<int> WaterUploadsPerFrame;
+        public static ConfigEntry<float> WaterLogSeconds;
+        public static ConfigEntry<bool> TestLake;
+        public static ConfigEntry<float> TestLakeLevel;
+        public static ConfigEntry<float> TestLakeRadius;
+        public static ConfigEntry<float> TestLakeWestKm;
 
         // ---- Spawn ----
         public static ConfigEntry<float> SpawnGuardRadius;
@@ -111,6 +125,37 @@ namespace SP2TerrainDiffusion
                 "P3 test island: how far east of the spawn the ridge runs, in km.");
             TestRidgeWidth = config.Bind("Test terrain", "RidgeWidth", 300f,
                 "P3 test island: half-width of the ridge, in metres.");
+
+            TestForce = config.Bind("Test terrain", "Force", false,
+                "Procedural-only flights use the test island even when the generator found a start point (to test the mod's own pieces, " +
+                "such as the test lake, without the server).");
+            TestLake = config.Bind("Test terrain", "Lake", true,
+                "A raised lake on the test island: a mesa with a round lake on top whose water comes from a Crest level input. " +
+                "Land a seaplane on it to check that raised water floats (needs the game's \"Rivers and waves\" water setting).");
+            TestLakeLevel = config.Bind("Test terrain", "LakeLevel", 300f,
+                new ConfigDescription("Height of the test lake's water above sea level (m).", new AcceptableValueRange<float>(5f, 3000f)));
+            TestLakeRadius = config.Bind("Test terrain", "LakeRadius", 600f,
+                new ConfigDescription("Radius of the test lake (m).", new AcceptableValueRange<float>(100f, 1500f)));
+            TestLakeWestKm = config.Bind("Test terrain", "LakeWestKm", 1.6f,
+                "Distance of the test lake's centre west of the spawn (km).");
+
+            WaterEnabled = config.Bind("Water", "Enabled", true,
+                "Raised water: the world's lakes and rivers (and inland basins below sea level kept dry) near the aircraft go into Crest, " +
+                "the game's water, as \"Water Level\" inputs, so seaplanes float on them. Needs the game's \"Rivers and waves\" " +
+                "water setting and a world with \"Rivers and lakes\" on.");
+            WaterRadiusKm = config.Bind("Water", "RadiusKm", 12f,
+                new ConfigDescription("Generated blocks (15.4 km squares at scale 1) closer than this to the camera get their water.",
+                    new AcceptableValueRange<float>(1f, 60f)));
+            WaterKeepKm = config.Bind("Water", "KeepKm", 4f,
+                new ConfigDescription("A block's water is removed only this much farther away than RadiusKm.", new AcceptableValueRange<float>(0f, 30f)));
+            WaterBlend = config.Bind("Water", "Blend", "Off",
+                "How our water level goes into Crest's: Off (replaces it, the default), Additive (adds to it) or Maximum (keeps the higher).");
+            WaterQueue = config.Bind("Water", "Queue", -100,
+                "Order of our level inputs among Crest's (lower draws first, so the game's own rivers on the vanilla islands draw over ours).");
+            WaterUploadsPerFrame = config.Bind("Water", "UploadsPerFrame", 1,
+                new ConfigDescription("Water textures (1 MB each) sent to the GPU per frame.", new AcceptableValueRange<int>(1, 8)));
+            WaterLogSeconds = config.Bind("Water", "LogSeconds", 30f,
+                "How often the [WATER] line reports Crest's water state and our inputs (0 = only at the start).");
 
             SpawnGuardRadius = config.Bind("Spawn", "GuardRadius", 2600f,
                 "Before the aircraft is placed, terrain within this radius (metres) of the start location is built at once.");

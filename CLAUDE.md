@@ -53,17 +53,21 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   (`ProximityLoader.Terrains` + eventos Loaded/Unloaded por reflection), `SpawnGuard`.
 - `Wind/` `WindHeightmapFeeder` (janela móvel do slope wind, troca por reflection, libera 3 frames depois; `OursInstalled`),
   `ThermalSpawner`, `WindProbe`.
+- `Water/` `CrestWater` (`LevelLodInput` do Crest em modo Texture, por reflection), `WaterStreamer` (água elevada dos
+  blocos perto da câmera), `TestLakeWater` (lago de teste). Ver P7 abaixo.
 - `WorldMap/` `MapOverlay` (mapa na tecla M: canvas uGUI próprio por cima de tudo, fundo com `MapInput` que come
   arrastar/roda/duplo clique para a câmera do jogo não mexer; tiles `RawImage` de 256² RGB24, ancestral mais grosso
   desenhado por baixo enquanto o nível atual chega; nível = floor(log2(m/px ÷ espaçamento) + `DetailBias`); seta do
   avião = `LocalPlayer.GlobalPosition` + `Aircraft.OrientedCenterOfMassRigidBodies.forward`; config `[Map]`).
 - `server/` (Python): `run_server.py` (entrada; com `--log` manda stdout/stderr para `server.stderr.txt`),
   `sp2td/server.py` (ThreadingHTTPServer + 1 worker de GPU com fila de prioridade; `/health`, `/world/open|close`, `/pregen`,
-  `/spawn`, `/block`, `/lowres`, `/map/tile`, `/map/info`, `/map/probe`, `/shutdown`; API 5), `sp2td/blocks.py` (formato, cache em disco, busca do spawn). Bloco (bi,bj): pixel inicial
+  `/spawn`, `/block`, `/lowres`, `/water`, `/map/tile`, `/map/info`, `/map/probe`, `/shutdown`; API 6), `sp2td/blocks.py` (formato, cache em disco, busca do spawn). Bloco (bi,bj): pixel inicial
   (bi*512-256, bj*512-256), X = j*s, Z = -i*s (s = 30 m × escala horizontal), linha 0 = norte, bordas compartilhadas. Grade baixa = amostras a cada 8 px
   (do bloco, ou do canal 4 dos latentes: pixel latente p centrado no nativo 8p+3,5; RMS 30–46 m contra o bloco).
   Layout (P6): `settings.py`, `noise.py`, `tectonics.py`, `lake.py`, `pipeline.py`; célula grossa = 256 px nativos.
   `tools/preview_layout.py` (PNGs; `--model` roda a rede), `tests/` (unittest, sem pytest no venv).
+  Hidrologia (P7): `sp2td/hydrology.py` (mapa grosso; tiles `worlds/<id>/hydro/<digest>/h_u_v.npz` e `gates.txt` ao
+  lado), `sp2td/rivers.py` (rios e lagos escavados nos blocos; `blocks/v_bi_bj.f32` ou `.none` = níveis para o Crest).
   Mapa: `sp2td/maptiles.py`. Nível L: 1 px do mapa = 2^L px nativos, tile (tx,ty) começa no pixel nativo
   (ty·256·2^L, tx·256·2^L), RGB cru com linhas sul→norte. Fonte por nível: L0 blocos, L1–3 grades baixas, L4–8 mapa grosso
   em unidades de 48² células (job `mapcoarse`, `worlds/<id>/map/<digest>/c_u_v.npy`: elevação, temperatura, chuva), L9+
@@ -275,8 +279,63 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
 
   Unidades a 30 m ficam a cada 2 amostras (`CLASS_STRIDE`). Não visto no jogo: o slider, a camada Geology, a legenda,
   a leitura `rock:` sob o cursor e o relevo de rocha no voo.
-- Crest para a P7: estudo em `plugin/CREST.md` (lago elevado = `LevelLodInput` Geometry; a flutuação já consulta o
-  Crest; exige "Rivers and waves" ligada; plano do teste em jogo).
+- Crest para a P7: estudo em `plugin/CREST.md` (lago elevado = `LevelLodInput`; a flutuação já consulta o Crest;
+  exige "Rivers and waves" ligada; plano do teste em jogo). A P7 usou o modo Texture (um input por bloco), não Geometry.
+
+- P7 hidrologia e água (09/12/2026): **servidor testado offline e com o modelo (sem o jogo); plugin só compilado** (DLL
+  copiada para o SP2_ALT, nada visto no jogo). Opção do mundo "Rivers and lakes" (`hydrology`, padrão ligada, entra na
+  chave de geração; desligada = sem escavação e o mar inunda toda bacia abaixo de 0). Servidor 0.10.1, API 6,
+  `GENERATOR` = "p7.6".
+  - Mapa grosso (`hydrology.py`; tiles de 48² células com 48 de margem, função só do mundo, `[HYDRO] tile`):
+    - evaporação potencial de Thornthwaite; escoamento pela curva de Budyko (forma de Fu, w pela rocha);
+    - rotas D8 por priority-flood sobre o p5;
+    - depressão vira lago no transbordo se a entrada cobre a evaporação (aberto); senão, nível de equilíbrio (fechado,
+      salgado), ou salina se < 4 km²;
+    - vazão acumulada, rio a partir de 2 m³/s; intermitente pela variabilidade da chuva e pela rocha; em calcário e
+      evaporitos rios < 15 m³/s somem (carste);
+    - área abaixo do mar < 20 000 km² sem ligação = bacia interior (não é mar).
+  - Blocos (`rivers.py`, ~0,2 s de CPU por bloco):
+    - as ligações grossas viram portões nas bordas das células;
+    - nível do portão = fundo do terreno fino − 1 m (os valores grossos erram o fundo do vale por 40 m p50, 150 m p90);
+    - portão numa borda de bloco: o 1º bloco grava em `gates.txt` e o vizinho lê; rio reto por S px dos dois lados;
+    - dentro da célula, priority-flood pela altura (+3 m de ruído) dá a árvore; nível = chão − 1 m, nunca subindo rio
+      abaixo, soleira cortada até `CUT_MAX` 120 m (mais fundo, o rio some antes e volta como nascente depois);
+    - saída interna acima da água que chega é rebaixada; saída na borda do bloco fica, e a água represa (lagoa) ou some;
+    - canal parabólico (Leopold & Maddock); paredes a 29°, ou 19° onde o corte é fundo (vale, não canal); diques ≤ 3 m;
+      lagos pela pertença às células, fundo ≥ 0,5 m, borda +2 m; salina plana no nível.
+  - Medido em 16 blocos (P500/F100, lago vanilla):
+    - cortes p50/p99/máx 13/164/199 m; antes das correções havia degraus de canal nas bordas e aquedutos de até 414 m;
+    - terreno levantado > 5 m só 0,1 km² (borda de lago); 0–3 sumidouros por bloco;
+    - emendas: alturas ≤ 0,1 mm, água 0;
+    - bloco frio com o 1º tile de hidrologia ~32 s, vizinhos 2–4 s;
+    - testes 39/39 (`test_hydrology.py` 12: emendas e ordem, rio nunca sobe, mesma seed = mesmos rios, tiles vizinhos).
+  - Mapa: camada "Water" (escoamento + rios, intermitentes, carste, lagos, lagos salgados, salinas; legenda); rios e
+    lagos também no "Satellite"; `/map/probe` devolve `water` (escoamento, chuva, PET, vazão, lago e nível).
+    `/water?world&bi&bj` = níveis do bloco (204 = só o mar).
+  - Plugin `Water/`:
+    - `CrestWater`: `LevelLodInput` em modo Texture por reflection (`_Mode`, `_Data`, `_Input`; no `CompatibilityCheck`);
+    - `WaterStreamer`: um input por bloco a menos de `[Water] RadiusKm` (12) da câmera, textura 513² float32 de
+      `blocks\v_bi_bj.f32`; sai a `RadiusKm + KeepKm`; nada perto das ilhas vanilla;
+    - `TestLakeWater`: lago de teste numa mesa da ilha de teste.
+    - Config `[Water]` Enabled, RadiusKm, KeepKm, Blend (Off), Queue (−100), UploadsPerFrame, LogSeconds;
+      `[Test terrain]` Force (ilha de teste mesmo com spawn), Lake, LakeLevel 300, LakeRadius 600, LakeWestKm 1,6.
+    - Exige "Rivers and waves" ligada (senão avisa). Bacia abaixo do mar em terra recebe nível h − 2 (o mar do Crest
+      não aparece), só dentro do raio.
+  - Não feito:
+    - água longe: além do raio, lago elevado fica buraco seco e bacia abaixo do mar mostra o mar;
+    - correnteza (`FlowLodInput`) e espuma;
+    - respingo, som e IA no nível do lago (usam o mar global);
+    - calibração com HydroRIVERS/HydroLAKES (pede download).
+  - Logs esperados:
+    - `[WATER] Crest: ...`, `[WATER] raised water within 12 km ...`, `[WATER] block (bi,bj): water levels a..b`,
+      `[WATER] inputs n (...)`, `[WATER] test lake: ...`;
+    - aviso `[WATER] the game's "Rivers and waves" water setting is off ...`;
+    - no servidor `[HYDRO] tile (u,v) ...` e `[GEN] block ... water: n river tree(s) ...`.
+  - Teste no jogo:
+    1. `[Test terrain] Force=true`, voo procedural, hidroavião no lago de teste (+300 m, 1,6 km a oeste do spawn):
+       boia? a rampa da borda fica sob a margem?
+    2. mundo com rios: tecla M, camada Water, achar um lago elevado perto e pousar;
+    3. repetir com "Rivers and waves" desligada (deve avisar).
 
 ## Fatos do jogo usados (verificados no decompile)
 - Menu: `MainMenuUIScript.Start` carrega `Xml/MainMenu/MainMenuUI`; campo privado `_context` (WidgetContext);

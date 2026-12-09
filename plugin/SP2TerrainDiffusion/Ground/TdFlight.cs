@@ -6,6 +6,7 @@ using Assets.Scripts;
 using Assets.Scripts.Flight;
 using Assets.Scripts.Flight.Proximity;
 using SP2TerrainDiffusion.Maps;
+using SP2TerrainDiffusion.Water;
 using SP2TerrainDiffusion.Wind;
 using SP2TerrainDiffusion.Worlds;
 using UnityEngine;
@@ -29,6 +30,8 @@ namespace SP2TerrainDiffusion.Ground
         private static TestTerrain test;
         private static HybridMask mask;
         private static Streamer streamer;
+        private static WaterStreamer water;
+        private static bool testLake;
         private static GameObject root;
         private static readonly List<TerrainData> testDatas = new List<TerrainData>();
         private static bool built;
@@ -93,6 +96,30 @@ namespace SP2TerrainDiffusion.Ground
             Vector2 camera;
             bool haveCamera = CameraPosition(out camera);
             if (streamer != null && haveCamera) streamer.Tick(camera);
+            if (water != null && haveCamera)
+            {
+                try
+                {
+                    water.Tick(camera);
+                }
+                catch (Exception e)
+                {
+                    Log.Error("[WATER] raised water stopped: " + e);
+                    StopWater();
+                }
+            }
+            if (testLake)
+            {
+                try
+                {
+                    TestLakeWater.Tick();
+                }
+                catch (Exception e)
+                {
+                    Log.Error("[WATER] test lake stopped: " + e);
+                    testLake = false;
+                }
+            }
 
             if (kind == Kind.Hybrid)
             {
@@ -167,6 +194,7 @@ namespace SP2TerrainDiffusion.Ground
                 {
                     case Kind.Test:
                         BuildTestIsland(look, clock, lookMs);
+                        StartTestLake();
                         break;
                     case Kind.Generated:
                         streamer = new Streamer(world, root, null);
@@ -174,16 +202,71 @@ namespace SP2TerrainDiffusion.Ground
                         streamer.Start(new Vector2(start.x, start.z), true);
                         Log.Info("[GROUND] '" + world.Name + "' starts at " + map.Spawn.Text + "; look " + (look ? "SP2" : "plain") + " (" +
                                  lookMs.ToString("0") + " ms); game terrains: " + ProximityLoader.Instance.Terrains.Count);
+                        StartWater();
                         break;
                     case Kind.Hybrid:
                         GameTerrainRegistry.HoldForVanilla(TdConfig.HybridRegisterWaitSeconds.Value);
                         streamer = new Streamer(world, root, mask);   // starts at the camera on the first Tick
+                        StartWater();
                         break;
                 }
             }
             catch (Exception e)
             {
                 Log.Error("[GROUND] building the terrain failed: " + e);
+            }
+        }
+
+        // ---- P7: raised water (Crest level inputs) ---------------------------------------------------------------------------------
+        // Everything that touches Crest's types sits in Water/ and is called inside try/catch: a Crest that changed fails here, not the
+        // terrain.
+
+        private static void StartWater()
+        {
+            if (!TdConfig.WaterEnabled.Value || streamer == null) return;
+            if (!world.Hydrology)
+            {
+                Log.Info("[WATER] '" + world.Name + "' has no rivers and lakes (world option off): only the sea");
+                return;
+            }
+            try
+            {
+                if (!CrestWater.Usable) return;
+                water = new WaterStreamer(WorldStore.FolderOf(world.Id), streamer.Full, mask, root.transform);
+            }
+            catch (Exception e)
+            {
+                Log.Error("[WATER] raised water is off: " + e);
+                water = null;
+            }
+        }
+
+        private static int StopWater()
+        {
+            int n = 0;
+            try
+            {
+                if (water != null) n = water.Dispose();
+            }
+            catch (Exception e)
+            {
+                Log.Warn("[WATER] freeing the water inputs: " + e.Message);
+            }
+            water = null;
+            return n;
+        }
+
+        private static void StartTestLake()
+        {
+            if (!TdConfig.TestLake.Value) return;
+            try
+            {
+                TestLakeWater.Create(root.transform, test);
+                testLake = true;
+            }
+            catch (Exception e)
+            {
+                Log.Error("[WATER] the test lake can't be made: " + e);
             }
         }
 
@@ -285,6 +368,19 @@ namespace SP2TerrainDiffusion.Ground
             WindHeightmapFeeder.End();
             ThermalSpawner.End();
             int n = 0;
+            int waterInputs = StopWater();
+            if (testLake)
+            {
+                try
+                {
+                    TestLakeWater.Destroy();
+                }
+                catch (Exception e)
+                {
+                    Log.Warn("[WATER] freeing the test lake: " + e.Message);
+                }
+                testLake = false;
+            }
             if (streamer != null) n += streamer.Dispose();
             GameTerrainRegistry.Clear();
             foreach (TerrainData td in testDatas)
@@ -303,7 +399,7 @@ namespace SP2TerrainDiffusion.Ground
             world = null;
             test = null;
             mask = null;
-            Log.Info("[GROUND] " + what + " ended (" + why + "): " + n + " tiles freed");
+            Log.Info("[GROUND] " + what + " ended (" + why + "): " + n + " tiles freed" + (waterInputs > 0 ? ", " + waterInputs + " water inputs" : ""));
         }
     }
 }

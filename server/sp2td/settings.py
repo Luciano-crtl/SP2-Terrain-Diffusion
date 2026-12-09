@@ -9,7 +9,7 @@ import hashlib
 import json
 from dataclasses import asdict, dataclass, field
 
-GENERATOR = "p7.4"  # bump when the layout code changes what a block looks like: the server then drops cached blocks
+GENERATOR = "p7.6"  # bump when the layout code changes what a block looks like: the server then drops cached blocks
 
 
 def _clamp(v, lo, hi, default):
@@ -74,6 +74,8 @@ class WorldSettings:
     start_latitude_deg: float = 40.0
     # Rock relief the geology carves into the blocks (geology.py): ledges, joints, ribs, gullies (0 = off, 1 = normal).
     rock_relief: float = 1.0
+    # Rivers and lakes (hydrology.py, rivers.py): 0 = off (no carving, the sea floods every basin below sea level).
+    hydrology: float = 1.0
     zones: list = field(default_factory=list)
 
     @property
@@ -102,6 +104,7 @@ class WorldSettings:
             climate_zones_km=_clamp(o.get("climateZonesKm"), 0.0, 40000.0, 0.0),
             start_latitude_deg=_clamp(o.get("startLatitudeDeg"), 0.0, 60.0, 40.0),
             rock_relief=_clamp(o.get("rockRelief"), 0.0, 2.0, 1.0),
+            hydrology=1.0 if _clamp(o.get("hydrology"), 0.0, 1.0, 1.0) >= 0.5 else 0.0,
         )
         if 0.0 < s.climate_zones_km < 250.0:
             s.climate_zones_km = 250.0
@@ -125,5 +128,5 @@ class WorldSettings:
                 f"elevation noise {self.elevation_cond_noise:g}, {self.temperature_offset_c:+g} C, "
                 f"humidity {self.humidity:g}, wind from {self.prevailing_wind_deg:g}, climate geography x{self.climate_geography:g}, "
                 f"latitude zones {f'{self.climate_zones_km:g} km from {self.start_latitude_deg:g} deg' if self.climate_zones_km > 0 else 'off'}, "
-                f"rock relief x{self.rock_relief:g}; "
+                f"rock relief x{self.rock_relief:g}, rivers {'on' if self.hydrology > 0 else 'off'}; "
                 f"zones: {z}")

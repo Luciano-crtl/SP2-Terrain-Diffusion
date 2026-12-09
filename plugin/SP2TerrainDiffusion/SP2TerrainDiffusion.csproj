@@ -63,6 +63,9 @@
     <Reference Include="Unity.RenderPipelines.Universal.Runtime" Condition="Exists('$(ManagedDir)\Unity.RenderPipelines.Universal.Runtime.dll')"><HintPath>$(ManagedDir)\Unity.RenderPipelines.Universal.Runtime.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="JBooth.MicroSplat.Core" Condition="Exists('$(ManagedDir)\JBooth.MicroSplat.Core.dll')"><HintPath>$(ManagedDir)\JBooth.MicroSplat.Core.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="UniTask" Condition="Exists('$(ManagedDir)\UniTask.dll')"><HintPath>$(ManagedDir)\UniTask.dll</HintPath><Private>False</Private></Reference>
+    <!-- Crest, the game's water (P7: raised lakes through its "Water Level" inputs). -->
+    <Reference Include="WaveHarmonic.Crest"><HintPath>$(ManagedDir)\WaveHarmonic.Crest.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="WaveHarmonic.Crest.Shared"><HintPath>$(ManagedDir)\WaveHarmonic.Crest.Shared.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="FishNet.Runtime" Condition="Exists('$(ManagedDir)\FishNet.Runtime.dll')"><HintPath>$(ManagedDir)\FishNet.Runtime.dll</HintPath><Private>False</Private></Reference>
   </ItemGroup>
 

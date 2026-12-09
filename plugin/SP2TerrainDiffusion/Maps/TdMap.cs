@@ -25,6 +25,11 @@ namespace SP2TerrainDiffusion.Maps
         {
             World = world;
             string why;
+            if (TdConfig.TestForce.Value)
+            {
+                NoSpawnReason = "the test island is forced ([Test terrain] Force)";
+                return;
+            }
             Spawn = SpawnInfo.Read(world, out why);
             NoSpawnReason = why ?? "";
         }

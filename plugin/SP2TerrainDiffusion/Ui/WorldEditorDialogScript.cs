@@ -143,6 +143,8 @@ namespace SP2TerrainDiffusion.Ui
                 WorldLimits.LakeSizeKm, draft.LakeSizeKm, x => x.ToString("0", Inv) + " km", x => draft.LakeSizeKm = x);
             Slide("Rock detail", "Relief the rock carves on steep ground, by its kind: ledges and cliffs where layered rock (sandstone, limestone, lava flows) meets the slope, jointed blocks and domes in granite, ribs in metamorphic rock, gullies in soft ash. The rock follows the plates, as on the Earth (see the Geology layer of the map). Off = the slopes as the model drew them.",
                 WorldLimits.RockRelief, draft.RockRelief, x => x <= 0f ? "Off" : "x" + x.ToString("0.0", Inv), x => draft.RockRelief = x);
+            builder.Toggle("Rivers and lakes", "Rivers and lakes from the rain and the climate: water drains down the land, fills basins into lakes (salt lakes and salt flats in dry places), and the rivers are carved into the terrain. Lakes above sea level float a seaplane (needs the game's \"Rivers and waves\" water setting). Off = only the sea.",
+                draft.Hydrology, on => draft.Hydrology = on);
         }
 
         private void BuildTectonicsClimate()
@@ -225,6 +227,7 @@ namespace SP2TerrainDiffusion.Ui
             draft.WaterBias = d.WaterBias;
             draft.LakeSizeKm = d.LakeSizeKm;
             draft.RockRelief = d.RockRelief;
+            draft.Hydrology = d.Hydrology;
             draft.PlateSizeKm = d.PlateSizeKm;
             draft.SubPlateKm = d.SubPlateKm;
             draft.TectonicActivity = d.TectonicActivity;

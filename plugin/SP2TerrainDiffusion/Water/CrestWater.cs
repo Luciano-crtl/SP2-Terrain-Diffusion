@@ -1,0 +1,146 @@
+using System;
+using System.Globalization;
+using System.Reflection;
+using UnityEngine;
+using WaveHarmonic.Crest;
+
+namespace SP2TerrainDiffusion.Water
+{
+    // Raised water through Crest, the game's water (study: plugin/CREST.md). A "Water Level" input (LevelLodInput) in Texture mode sets
+    // the water surface over its rectangle to its texture's values, in metres above sea level (Crest's level data is an offset from the
+    // sea, cleared to 0). The game's parts and boats ask Crest for the water height every frame, so they float on it with no patch.
+    //
+    // Crest picks an input's mode only in the editor: LodInput._Mode and _Data (and LodInputData._Input) are internal. They are set here
+    // by reflection on a new component of an inactive object; Crest reads them in Start (Initialize: Data.OnEnable, then Attach to the
+    // level LOD's input list). Nothing else at run time changes the mode or the blend (InferBlend is editor-only).
+    //
+    // Needs the game's "Rivers and waves" water setting: without it LevelLod is off and there is no raised water at all.
+    internal static class CrestWater
+    {
+        private const BindingFlags Inst = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+
+        private static FieldInfo modeField, dataField, inputField;
+        private static bool resolved, usable;
+
+        // The reflection this needs is there (logged once when not).
+        public static bool Usable
+        {
+            get
+            {
+                if (resolved) return usable;
+                resolved = true;
+                try
+                {
+                    modeField = typeof(LodInput).GetField("_Mode", Inst);
+                    dataField = typeof(LodInput).GetField("_Data", Inst);
+                    inputField = typeof(LodInputData).GetField("_Input", Inst);
+                    usable = modeField != null && dataField != null && inputField != null;
+                    if (!usable)
+                        Log.Warn("[WATER] this version of Crest has no " + (modeField == null ? "LodInput._Mode " : "") + (dataField == null ? "LodInput._Data " : "") +
+                                 (inputField == null ? "LodInputData._Input" : "") + ": no raised water");
+                }
+                catch (Exception e)
+                {
+                    usable = false;
+                    Log.Warn("[WATER] Crest's level input can't be set up: " + e.Message);
+                }
+                return usable;
+            }
+        }
+
+        public static bool HasWater => WaterRenderer.Instance != null;
+
+        // The game's "Rivers and waves" setting is on (Crest's water level data exists).
+        public static bool LevelsOn
+        {
+            get
+            {
+                WaterRenderer w = WaterRenderer.Instance;
+                return w != null && w.LevelLod != null && w.LevelLod.Enabled;
+            }
+        }
+
+        // Height of the sea in Unity coordinates (the floating origin can move it).
+        public static float SeaLevelY
+        {
+            get
+            {
+                WaterRenderer w = WaterRenderer.Instance;
+                return w != null ? w.SeaLevel : 0f;
+            }
+        }
+
+        public static LodInputBlend ParseBlend(string text)
+        {
+            LodInputBlend blend;
+            return Enum.TryParse(text ?? "", true, out blend) ? blend : LodInputBlend.Off;
+        }
+
+        // A level input whose texture covers the rectangle centred at (x, z) of sx by sz metres, in the parent's coordinates (our terrain
+        // root: absolute coordinates under the floating origin, so the input moves with it). The texture's u runs east, v north.
+        // heightMin/Max: the levels it holds (m above sea level), for Crest's culling of the water's chunks (Texture inputs have no
+        // bounds of their own; UpdateHeights keeps them in Unity coordinates).
+        public static LevelLodInput Create(Transform parent, string name, Texture texture, float x, float z, float sx, float sz,
+                                           float heightMin, float heightMax, LodInputBlend blend, int queue)
+        {
+            if (!Usable) return null;
+            GameObject go = new GameObject(name);
+            go.SetActive(false);
+            go.transform.SetParent(parent, false);
+            go.transform.localPosition = new Vector3(x, 0f, z);
+            go.transform.localRotation = Quaternion.identity;
+            go.transform.localScale = new Vector3(sx, 1f, sz);
+            LevelLodInput input = go.AddComponent<LevelLodInput>();
+            LevelTextureLodInputData data = new LevelTextureLodInputData();
+            inputField.SetValue(data, input);
+            data.Texture = texture;
+            modeField.SetValue(input, LodInputMode.Texture);
+            dataField.SetValue(input, data);
+            input.Blend = blend;
+            input.FeatherWidth = 0f;
+            input.Weight = 1f;
+            input.Queue = queue;
+            input.OverrideHeight = true;
+            UpdateHeights(input, heightMin, heightMax);
+            go.SetActive(true);
+            return input;
+        }
+
+        public static void UpdateHeights(LevelLodInput input, float heightMin, float heightMax)
+        {
+            if (input == null) return;
+            float sea = SeaLevelY;
+            Vector2 range = new Vector2(sea + heightMin - 1f, sea + heightMax + 1f);
+            if (input.HeightRange != range) input.HeightRange = range;
+        }
+
+        // A 32-bit float texture of n x n values (rows south to north, as raw little-endian bytes), clamped, bilinear.
+        public static Texture2D LevelTexture(int n, byte[] rawRows, string name)
+        {
+            Texture2D t = new Texture2D(n, n, TextureFormat.RFloat, false, true);
+            t.name = name;
+            t.wrapMode = TextureWrapMode.Clamp;
+            t.filterMode = FilterMode.Bilinear;
+            t.anisoLevel = 0;
+            t.SetPixelData(rawRows, 0);
+            t.Apply(false, true);
+            return t;
+        }
+
+        // One line about Crest's water as it is now.
+        public static string Describe()
+        {
+            WaterRenderer w = WaterRenderer.Instance;
+            if (w == null) return "no Crest water in this scene";
+            CultureInfo inv = CultureInfo.InvariantCulture;
+            LevelLod level = w.LevelLod;
+            AnimatedWavesLod waves = w.AnimatedWavesLod;
+            string levels = level == null ? "none"
+                : level.Enabled ? "on (" + level.Resolution + "², " + level.TextureFormatMode + ", " + level.TextureFormat + ")"
+                : "OFF (the game's \"Rivers and waves\" water setting)";
+            return "sea level y " + w.SeaLevel.ToString("0.0", inv) + ", scale " + w.Scale.ToString("0.#", inv) + " (range " +
+                   w.ScaleRange.x.ToString("0.#", inv) + ".." + w.ScaleRange.y.ToString("0.#", inv) + "), " + w.LodLevels + " LODs, water levels " +
+                   levels + ", waves " + (waves == null ? "none" : waves.Enabled ? waves.TextureFormatMode.ToString() : "off");
+        }
+    }
+}

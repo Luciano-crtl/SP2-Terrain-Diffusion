@@ -115,3 +115,20 @@ menos rios de superfície).
 
 O cliente transforma isso em malhas de nível (Geometry), entradas de fluxo e espuma, por perto do avião, com a
 mesma árvore de LOD do `Streamer`. De longe basta a cascata mais grossa do Crest ou uma malha simples só visual.
+
+## O que a P7 fez (09/12/2026, só compilado: nada disto foi visto no jogo)
+
+- **Modo Texture em vez de Geometry.** O servidor grava por bloco o nível que o Crest deve usar em cada amostra
+  (`blocks\v_bi_bj.f32`, 513² float32, m acima do mar; `.none` quando é só o mar): o nível da água onde há água, 0 no
+  mar e, em terra seca, um pouco abaixo do chão (perto da água, quase o nível dela, para a interpolação não puxar a
+  margem de rios estreitos para baixo). Um `LevelLodInput` por bloco, textura bilinear com os centros dos texels nas
+  amostras: blocos vizinhos se sobrepõem em um texel e concordam na borda. Rios e lagos saem do mesmo input, sem
+  polígonos nem linhas.
+- O modo e os dados são internos no Crest (`LodInput._Mode`, `_Data`, `LodInputData._Input`): setados por reflection
+  num componente novo de objeto inativo, antes do `Start`. Um input em modo Texture não tem faixa de altura própria
+  para o recorte dos chunks da água: o input liga `OverrideHeight` e o `WaterStreamer` mantém o `HeightRange` em
+  coordenadas Unity (segue a altura do mar com a origem flutuante).
+- "Rivers and waves" desligada: só a saída (a), aviso no log. (b) e (c) não foram feitos.
+- Bacias abaixo do mar: nível abaixado (h − 2) no mesmo input, sem `ClipLodInput`, e só dentro de `[Water] RadiusKm`.
+- Lago de teste: uma mesa na ilha de teste com o lago a +300 m (`[Test terrain] Lake`), um input próprio.
+- Falta: correnteza e espuma, água além do raio, e o que ainda usa o nível do mar global (seção acima).

@@ -100,6 +100,20 @@ namespace SP2TerrainDiffusion.Compat
                 Field(zone, "_shape", "Assets.Scripts.Environment.Wind.WindZoneShape");
                 Field(zone, "_thermalCoreStrength", "System.Single");
                 Method(Find(game, "Assets.Scripts.Environment.Wind.WindQueryManager"), "QueryWindVelocity", typeof(UnityEngine.Vector3));
+
+                // P7 water: Crest's level input is given its mode and data by reflection (the rest is its public API, compiled against).
+                Type lodInput = Find(game, "WaveHarmonic.Crest.LodInput");
+                Field(lodInput, "_Mode", "WaveHarmonic.Crest.LodInputMode");
+                Field(lodInput, "_Data", "WaveHarmonic.Crest.LodInputData");
+                Field(Find(game, "WaveHarmonic.Crest.LodInputData"), "_Input", "WaveHarmonic.Crest.LodInput");
+                Type levelInput = Find(game, "WaveHarmonic.Crest.LevelLodInput");
+                Property(levelInput, "OverrideHeight");
+                Property(levelInput, "HeightRange");
+                Property(Find(game, "WaveHarmonic.Crest.LevelTextureLodInputData"), "Texture");
+                Type waterRenderer = Find(game, "WaveHarmonic.Crest.WaterRenderer");
+                Property(waterRenderer, "Instance");
+                Property(waterRenderer, "LevelLod");
+                Property(waterRenderer, "SeaLevel");
             }
             catch (Exception e)
             {

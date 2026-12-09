@@ -1,6 +1,9 @@
 """Tiles of the in-game map (key M): a satellite-style picture of the world at any zoom, a tectonic plates view, the
-model input view (the elevation channel the coarse model is conditioned on, one colour per coarse cell) and a geological
-map (the rock classes of geology.py over the terrain's shading).
+model input view (the elevation channel the coarse model is conditioned on, one colour per coarse cell), a geological
+map (the rock classes of geology.py over the terrain's shading) and a water map (runoff, rivers, lakes).
+
+Rivers and lakes are drawn on the terrain and water layers: from the blocks' own water where a block is generated,
+else from the coarse hydrology (hydrology.py tiles, made at the lowest priority for levels up to WATER_LEVELS).
 
 Levels: at level L one map pixel is 2**L native pixels (30 m x horizontal scale at L 0); a tile is TILE x TILE map
 pixels, tile (tx, ty) starting at native pixel (ty * TILE * 2**L, tx * TILE * 2**L), rows going south.
@@ -30,7 +33,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 from scipy import ndimage
 
-from . import blocks, geology
+from . import blocks, geology, hydrology
 from .noise import fbm, smoothstep
 from .pipeline import CELL_PX
 
@@ -41,7 +44,18 @@ LOWRES_LEVELS = 3
 COARSE_LEVELS = 8
 UNIT = 48  # coarse cells per side of a "mapcoarse" job
 QUALITY = ("outline", "coarse", "lowres", "full")
-LAYERS = ("terrain", "plates", "input", "geology")
+LAYERS = ("terrain", "plates", "input", "geology", "water")
+WATER_LEVELS = 6  # the map asks for hydrology tiles up to this level (one tile = 48 x 48 coarse cells)
+RIVER_DRAW_Q = 10.0  # m3/s: smallest coarse river drawn at level 4, x3 per level above (cell-to-cell lines of small rivers
+                     # run in parallel down smooth slopes and hide the network)
+RIVER_RGB = np.array([38.0, 92.0, 200.0])
+INTERMITTENT_RGB = np.array([125.0, 168.0, 222.0])
+KARST_RGB = np.array([150.0, 120.0, 190.0])
+LAKE_RGB = {hydrology.OPEN: (44.0, 98.0, 192.0), hydrology.CLOSED: (58.0, 150.0, 168.0),
+            hydrology.DRY: (226.0, 224.0, 206.0)}
+# "water" layer: runoff (mm/yr) colour stops; the plugin's legend lists the same.
+RUNOFF_STOPS = ((0.0, (214, 196, 150)), (20.0, (206, 190, 128)), (100.0, (172, 186, 112)), (300.0, (112, 168, 104)),
+                (700.0, (74, 150, 132)), (1500.0, (64, 118, 172)), (3000.0, (52, 80, 160)))
 
 # "input" layer: colour bands of the conditioning elevation (m). The plugin's legend lists the same bands.
 INPUT_BANDS = (
@@ -149,6 +163,8 @@ class MapState:
             return arr
         if kind == "full":
             arr = store.read(bi, bj)
+        elif kind == "water":
+            arr = store.read_water(bi, bj)
         else:
             try:
                 data = store.lowres_path(bi, bj).read_bytes()
@@ -249,11 +265,17 @@ def render(server, w, layer: str, level: int, tx: int, ty: int) -> dict:
         img = _plates_image(w, level, tx, ty, elev, pixel_m)
     elif layer == "geology":
         img = geology_image(w, level, tx, ty, ii, jj, elev, pixel_m)
+    elif layer == "water":
+        img = satellite(elev, temp, prec, pixel_m, level)  # replaced below where the hydrology is known
     else:
         img = satellite(elev, temp, prec, pixel_m, level)
+    water_q = 0
+    if layer in ("terrain", "water") and getattr(w, "hydro", None) is not None and level <= COARSE_LEVELS:
+        img, water_q = water_overlay(server, w, layer, level, tx, ty, ii, jj, img, elev, quality, pixel_m)
+        queued += water_q
 
     worst = int(quality.min())
-    final = worst >= target_quality(level) or (queued == 0 and level > COARSE_LEVELS)
+    final = (worst >= target_quality(level) or (queued == 0 and level > COARSE_LEVELS)) and water_q == 0
     out = {"rgb": np.ascontiguousarray(img[::-1]).tobytes(), "quality": QUALITY[worst], "final": bool(final),
            "queued": queued}
     if final:
@@ -314,7 +336,7 @@ def _from_coarse(server, w, level, ii, jj):
                     queued += server.map_job(w, "mapcoarse", u, v)
                 continue
             any_unit = True
-            mosaic[:, (u - u0) * UNIT:(u - u0 + 1) * UNIT, (v - v0) * UNIT:(v - v0 + 1) * UNIT] = arr
+            mosaic[:, (u - u0) * UNIT:(u - u0 + 1) * UNIT, (v - v0) * UNIT:(v - v0 + 1) * UNIT] = arr[:3]
     if not any_unit:
         return nan, nan, nan, queued
     ri = fi - u0 * UNIT
@@ -448,15 +470,30 @@ def input_image(w, level: int, tx: int, ty: int) -> np.ndarray:
 
 
 def probe(w, x: float, z: float) -> dict:
-    """What the model input view shows at game position (x, z) metres: the cell and its conditioning elevation; and
-    the rock there (every unit level)."""
+    """What the model input view shows at game position (x, z) metres: the cell and its conditioning elevation; the
+    rock there (every unit level); and the cell's hydrology when its tile is computed."""
     cs = CELL_PX * w.spacing
     ci, cj = int(np.floor(-z / cs)), int(np.floor(x / cs))
     e = float(w.layout.conditioning_elevation(np.array([ci]), np.array([cj]))[0])
     rock = int(w.layout.geology.classes(np.array([x / 1000.0]), np.array([z / 1000.0]))[0])
-    return {"cell": [ci, cj], "cellKm": cs / 1000.0, "inputM": round(e, 1),
-            "modelValue": round(float(np.sign(e) * np.sqrt(abs(e))), 3), "rock": geology.NAMES[rock],
-            "rockIndex": rock}
+    out = {"cell": [ci, cj], "cellKm": cs / 1000.0, "inputM": round(e, 1),
+           "modelValue": round(float(np.sign(e) * np.sqrt(abs(e))), 3), "rock": geology.NAMES[rock],
+           "rockIndex": rock}
+    if getattr(w, "hydro", None) is not None:
+        t = w.hydro.tile(hydrology.tile_of(ci), hydrology.tile_of(cj))
+        if t is not None:
+            a, b = ci - hydrology.core_start(t["u"]), cj - hydrology.core_start(t["v"])
+            kind = int(t["kind"][a, b])
+            lk = int(t["lkind"][a, b])
+            out["water"] = {
+                "runoffMm": round(float(t["runoff"][a, b]), 1), "rainMm": round(float(t["rain"][a, b]), 1),
+                "petMm": round(float(t["pet"][a, b]), 1), "dischargeM3s": round(float(t["q"][a, b]), 2),
+                "river": bool(kind & hydrology.RIVER), "intermittent": bool(kind & hydrology.INTERMITTENT),
+                "karst": bool(kind & hydrology.KARST), "sea": bool(kind & hydrology.SEA),
+                "lake": ("", "open", "salt", "dry")[lk] if lk in (0, 1, 2, 3) else "",
+                "lakeLevelM": None if lk == 0 else round(float(t["level"][a, b]) * w.settings.vertical_exaggeration, 1),
+            }
+    return out
 
 
 def geology_classes(w, level: int, tx: int, ty: int, ii: np.ndarray, jj: np.ndarray):
@@ -501,6 +538,126 @@ def geology_image(w, level, tx, ty, ii, jj, elev, pixel_m) -> np.ndarray:
     sea = _mix(np.array([70.0, 120.0, 170.0]), np.array([18.0, 40.0, 84.0]), depth) * (0.85 + 0.15 * shade)
     img = np.where((elev <= 0.0)[..., None], sea, img)
     return np.clip(img, 0, 255).astype(np.uint8)
+
+
+# --- water -------------------------------------------------------------------------------------------------------------
+
+def water_overlay(server, w, layer, level, tx, ty, ii, jj, img, elev, quality, pixel_m):
+    """Rivers and lakes over a terrain or water image: the blocks' own water where the pixel comes from a block, the
+    coarse hydrology elsewhere (lakes by their share of each cell, rivers from cell centre to cell centre). The water
+    layer's ground shows the runoff. Returns (image, jobs queued)."""
+    p = 2 ** level
+    i0, j0 = ty * TILE * p, tx * TILE * p
+    ci0 = int(np.floor(i0 / CELL_PX)) - 1
+    ci1 = int(np.floor((i0 + TILE * p - 1) / CELL_PX)) + 2
+    cj0 = int(np.floor(j0 / CELL_PX)) - 1
+    cj1 = int(np.floor((j0 + TILE * p - 1) / CELL_PX)) + 2
+    names = ["q", "rcv", "kind", "lkind", "frac", "level", "runoff"]
+    f, have, missing = w.hydro.cells_partial(ci0, ci1, cj0, cj1, names)
+    queued = 0
+    if level <= WATER_LEVELS:
+        for u, v in missing:
+            queued += server.map_job(w, "hydro", u, v)
+    img = img.astype(np.float64)
+    fi = ii / CELL_PX - 0.5 - ci0
+    fj = jj / CELL_PX - 0.5 - cj0
+    if layer == "water":
+        run = np.where(have, f["runoff"], np.nan).astype(np.float64)
+        r = ndimage.map_coordinates(np.nan_to_num(run, nan=-1.0), [fi, fj], order=1, mode="nearest")
+        known = ndimage.map_coordinates(have.astype(np.float64), [fi, fj], order=1, mode="nearest") > 0.5
+        base = _ramp(np.maximum(r, 0.0), RUNOFF_STOPS)
+        shade = hillshade(elev, pixel_m, level)[..., None]
+        ground = base * (0.55 + 0.55 * shade)
+        grey = np.full_like(ground, 150.0) * (0.55 + 0.55 * shade)
+        land = (elev > 0.0)[..., None]
+        img = np.where(land, np.where(known[..., None], ground, grey), img)
+    fine = quality >= 3
+    # lakes from the coarse cells
+    lk = f["lkind"]
+    share = np.where((lk > 0) & np.isfinite(f["level"]), np.nan_to_num(f["frac"]), 0.0)
+    if share.any():
+        sh = ndimage.map_coordinates(share.astype(np.float64), [fi, fj], order=1, mode="nearest")
+        near = ndimage.map_coordinates(lk.astype(np.float64), [np.round(fi), np.round(fj)], order=0, mode="nearest")
+        wet = (sh > 0.5) & ~fine
+        for k, rgb in LAKE_RGB.items():
+            m = wet & (near == k)
+            img[m] = rgb
+    # rivers from the coarse cells
+    kind = f["kind"]
+    q_draw = RIVER_DRAW_Q * 3.0 ** max(level - 4, 0)  # zoomed out, only the larger rivers
+    sel = (((kind & hydrology.RIVER) > 0) & ((kind & hydrology.SEA) == 0) & (f["rcv"] >= 0) & have
+           & (np.nan_to_num(f["q"]) >= q_draw))
+    if level <= LOWRES_LEVELS:
+        sel[:] = False  # cell-to-cell lines are too coarse this close: only the blocks' own rivers
+    if sel.any():
+        a, b = np.nonzero(sel)
+        code = f["rcv"][a, b].astype(np.int64)
+        di = np.array([d[0] for d in hydrology.D8])[code]
+        dj = np.array([d[1] for d in hydrology.D8])[code]
+        q = f["q"][a, b].astype(np.float64)
+        y0 = ((ci0 + a + 0.5) * CELL_PX - i0) / p - 0.5
+        x0 = ((cj0 + b + 0.5) * CELL_PX - j0) / p - 0.5
+        y1 = y0 + di * CELL_PX / p
+        x1 = x0 + dj * CELL_PX / p
+        cell_px = CELL_PX / p
+        width = np.where(q >= 1000.0, 2, np.where(q >= 50.0, 1, 0)) if cell_px >= 8 else np.where(q >= 1000.0, 1, 0)
+        k = kind[a, b]
+        karst = KARST_RGB if layer == "water" else INTERMITTENT_RGB
+        rgb = np.where(((k & hydrology.KARST) > 0)[:, None], karst,
+                       np.where(((k & hydrology.INTERMITTENT) > 0)[:, None], INTERMITTENT_RGB, RIVER_RGB))
+        dashed = (k & (hydrology.INTERMITTENT | hydrology.KARST)) > 0
+        steps = int(np.ceil(cell_px * 1.5)) * 2 + 2
+        t = np.linspace(0.0, 1.0, steps)
+        py = y0[:, None] + (y1 - y0)[:, None] * t[None, :]
+        px = x0[:, None] + (x1 - x0)[:, None] * t[None, :]
+        keep = ~(dashed[:, None] & ((np.floor(t * cell_px * 1.5 / 3.0) % 2) == 1)[None, :])
+        for r in (0, 1, 2):
+            m = (width >= r)[:, None] & keep
+            for dy in range(-r, r + 1):
+                for dx in range(-r, r + 1):
+                    if max(abs(dy), abs(dx)) != r:
+                        continue
+                    yy = np.round(py + dy).astype(np.int64)
+                    xx = np.round(px + dx).astype(np.int64)
+                    ok = m & (yy >= 0) & (yy < TILE) & (xx >= 0) & (xx < TILE)
+                    if not ok.any():
+                        continue
+                    seg = np.broadcast_to(np.arange(len(a))[:, None], ok.shape)[ok]
+                    Y, X = yy[ok], xx[ok]
+                    on = ~fine[Y, X] & (elev[Y, X] > 0.0)
+                    img[Y[on], X[on]] = rgb[seg[on]]
+    # the blocks' own water
+    if fine.any() and level <= LOWRES_LEVELS:
+        _block_water(w, ii, jj, elev, fine, img)
+    return np.clip(img, 0, 255).astype(np.uint8), queued
+
+
+def _block_water(w, ii, jj, elev, fine, img):
+    bi_px = np.floor((ii + blocks.BLOCK // 2) / blocks.BLOCK).astype(np.int64)
+    bj_px = np.floor((jj + blocks.BLOCK // 2) / blocks.BLOCK).astype(np.int64)
+    for bi in np.unique(bi_px[fine]):
+        for bj in np.unique(bj_px[fine]):
+            sel = fine & (bi_px == bi) & (bj_px == bj)
+            if not sel.any():
+                continue
+            lv = w.map.block(w.store, "water", int(bi), int(bj))
+            if lv is None:
+                continue
+            oi, oj = blocks.origin(int(bi), int(bj))
+            v = ndimage.map_coordinates(lv, [ii[sel] - oi, jj[sel] - oj], order=0, mode="nearest")
+            wet = v > elev[sel] + 0.05
+            if wet.any():
+                Y, X = np.nonzero(sel)
+                img[Y[wet], X[wet]] = LAKE_RGB[hydrology.OPEN]
+
+
+def _ramp(x, stops):
+    xs = np.array([s[0] for s in stops])
+    cs = np.array([s[1] for s in stops], dtype=np.float64)
+    lx = np.log1p(np.maximum(x, 0.0))
+    lxs = np.log1p(xs)
+    out = np.stack([np.interp(lx, lxs, cs[:, c]) for c in range(3)], axis=-1)
+    return out
 
 
 # --- colours -----------------------------------------------------------------------------------------------------------

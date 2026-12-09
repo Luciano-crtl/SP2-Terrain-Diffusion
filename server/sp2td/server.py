@@ -10,6 +10,7 @@ on disk are served by the HTTP threads directly, also while the networks are sti
     POST /pregen        {world, radius}          generate the blocks within `radius` of the spawn block, nearest first
     GET  /pregen?world=ID                        progress
     GET  /block?world=ID&bi=&bj=[&wait=0]        one block, raw float32 (see blocks.py); generated first if needed
+    GET  /water?world=ID&bi=&bj=                 the block's Crest water levels, raw float32 (204: sea level everywhere)
     GET  /spawn?world=ID                         the start point picked on land (404 until known)
     POST /shutdown
 
@@ -33,12 +34,12 @@ from urllib.parse import parse_qs, urlparse
 
 import numpy as np
 
-from . import backend_onnx, backend_torch, blocks, cpu, maptiles, models, profiles
+from . import backend_onnx, backend_torch, blocks, cpu, hydrology, maptiles, models, profiles
 from .pipeline import Layout, make_pipeline_class
 from .settings import WorldSettings
 
-VERSION = "0.9.5"
-API = 5
+VERSION = "0.10.1"
+API = 6
 log = logging.getLogger("sp2td")
 
 PRIO_WORLD, PRIO_INTERACTIVE, PRIO_PREGEN, PRIO_MAP = 0, 1, 2, 3
@@ -96,6 +97,8 @@ class World:
         self.no_land: set = set()  # blocks searched for a spawn without land
         self.spawn = self.store.spawn()
         self.map = maptiles.MapState(Path(folder), self.digest)
+        self.hydro = hydrology.HydroStore(Path(folder), self.digest) if settings.hydrology > 0 else None
+        self.gates = hydrology.GateStore(self.hydro.folder) if self.hydro is not None else None
 
 
 class Server:
@@ -239,39 +242,110 @@ class Server:
             return self._run_lowres(w, job)
         if job.kind == "mapcoarse":
             return self._run_mapcoarse(w, job)
+        if job.kind == "hydro":
+            return self._run_hydro(w, job)
         if job.kind != "block":
             raise RuntimeError(f"unknown job {job.kind}")
         if w.store.has(job.bi, job.bj):
             job.source = "disk"
             return
-        if w.pipeline is None:
-            if self.nets is None:
-                raise RuntimeError(self.error or "the networks are not loaded")
-            w.pipeline = self._make_pipeline(w)
-            w.state = "ready"
+        self._ensure_pipeline(w)
         t = time.perf_counter()
-        elev = self._generate(w, job.bi, job.bj)
+        elev, levels, info = self._generate(w, job.bi, job.bj)
         with self.cond:
             if self.world is not w:
                 raise WorldClosed("the world was closed while generating")
+            if w.hydro is not None:
+                w.store.write_water(job.bi, job.bj, levels)
             w.store.write(job.bi, job.bj, elev)
         dt = time.perf_counter() - t
         self.stats["generated"] += 1
         self.stats["generateSeconds"] += dt
         d = blocks.describe(elev)
-        log.info("[GEN] block (%d,%d) of %s in %.2fs: %.0f..%.0f m, %.0f%% land", job.bi, job.bj, w.id, dt, d["min"],
-                 d["max"], d["land"] * 100)
+        water = ""
+        if w.hydro is not None:
+            water = (f"; water: {info.get('rivers', 0)} river tree(s), {info.get('riverPx', 0)} river px, "
+                     f"{info.get('lakePx', 0)} lake px, {info.get('gates', 0)} gate(s); {info.get('repaired', 0)} lowered "
+                     f"to the water coming in (up to {info.get('repairedM', 0)} m), {info.get('ponds', 0)} pond(s) "
+                     f"({info.get('pondPx', 0)} px), {info.get('sinks', 0)} sink(s) before a higher exit (up to "
+                     f"{info.get('sinkM', 0)} m), {info.get('ridges', 0)} under a ridge"
+                     f"{'' if levels is not None else '; sea level only'}")
+        log.info("[GEN] block (%d,%d) of %s in %.2fs: %.0f..%.0f m, %.0f%% land%s", job.bi, job.bj, w.id, dt, d["min"],
+                 d["max"], d["land"] * 100, water)
         job.source = "generated"
 
-    def _run_lowres(self, w: World, job: Job):
-        if w.store.has(job.bi, job.bj) or w.store.has_lowres(job.bi, job.bj):
-            job.source = "disk"
-            return
+    def _ensure_pipeline(self, w: World):
         if w.pipeline is None:
             if self.nets is None:
                 raise RuntimeError(self.error or "the networks are not loaded")
             w.pipeline = self._make_pipeline(w)
             w.state = "ready"
+
+    def _run_hydro(self, w: World, job: Job):
+        if w.hydro is None or w.hydro.has(job.bi, job.bj):
+            job.source = "disk"
+            return
+        self._ensure_pipeline(w)
+        self._hydro_tile(w, job.bi, job.bj)
+        job.source = "generated"
+
+    def _hydro_tile(self, w: World, u: int, v: int):
+        """Computes hydrology tile (u, v) from the coarse map of its window (and keeps the map units the window holds)."""
+        import torch
+
+        a0, a1, b0, b1 = hydrology.window_of(u, v)
+        t = time.perf_counter()
+
+        def make():
+            with torch.no_grad():
+                c = w.pipeline.coarse[:, a0:a1, b0:b1]
+            c = c.detach().float().cpu()
+            m = (c[:-1] / c[-1:]).numpy().astype(np.float64)
+            return np.stack([np.sign(m[0]) * m[0] * m[0], np.sign(m[1]) * m[1] * m[1], m[2], m[3], m[4], m[5]])
+
+        win = self._checked(w, f"hydrology window ({u},{v})", make, lambda a: a[0])
+        t1 = time.perf_counter()
+        tile = hydrology.compute_tile(w.layout, u, v, win)
+        with self.cond:
+            if self.world is not w:
+                raise WorldClosed("the world was closed while generating")
+        w.hydro.put(u, v, tile)
+        n = maptiles.UNIT
+        units = 0
+        for uu in range(-(-a0 // n), a1 // n):
+            for vv in range(-(-b0 // n), b1 // n):
+                if w.map.unit(uu, vv) is None:
+                    r, c = uu * n - a0, vv * n - b0
+                    sub = win[:, r:r + n, c:c + n]
+                    w.map.put_unit(uu, vv, np.stack([sub[0], sub[2], sub[4], sub[1], sub[3], sub[5]]))
+                    units += 1
+        kinds = tile["kind"]
+        lakes = [lk for lk in tile["lakes"] if lk["owner"]]
+        log.info("[HYDRO] tile (%d,%d) of %s: coarse map %.1fs, drainage %.1fs; %d river cell(s) (%d intermittent), "
+                 "%d lake(s) (%d closed, %d dry), largest %.0f m3/s%s", u, v, w.id, t1 - t, time.perf_counter() - t1,
+                 int(((kinds & hydrology.RIVER) > 0).sum()), int(((kinds & hydrology.INTERMITTENT) > 0).sum()),
+                 len(lakes), sum(lk["kind"] == "closed" for lk in lakes), sum(lk["kind"] == "playa" for lk in lakes),
+                 float(np.nanmax(np.where((kinds & hydrology.SEA) > 0, 0.0, tile["q"]))),
+                 f"; {units} map unit(s) kept" if units else "")
+        self.stats["hydroTiles"] = self.stats.get("hydroTiles", 0) + 1
+
+    def _hydro_cells(self, w: World, bi: int, bj: int):
+        """The hydrology cells around a block (rivers.WIN^2 from cell (2 bi - 4, 2 bj - 4)), computing missing tiles."""
+        if w.hydro is None:
+            return None
+        from . import rivers
+
+        ci0, cj0 = 2 * bi - 4, 2 * bj - 4
+        for u, v in w.hydro.missing(ci0, ci0 + rivers.WIN, cj0, cj0 + rivers.WIN):
+            self._ensure_pipeline(w)
+            self._hydro_tile(w, u, v)
+        return w.hydro.cells(ci0, ci0 + rivers.WIN, cj0, cj0 + rivers.WIN)
+
+    def _run_lowres(self, w: World, job: Job):
+        if w.store.has(job.bi, job.bj) or w.store.has_lowres(job.bi, job.bj):
+            job.source = "disk"
+            return
+        self._ensure_pipeline(w)
         t = time.perf_counter()
         low = self._checked(w, f"lowres ({job.bi},{job.bj})", lambda: self._lowres(w, job.bi, job.bj))
         with self.cond:
@@ -284,15 +358,11 @@ class Server:
         job.source = "latent"
 
     def _run_mapcoarse(self, w: World, job: Job):
-        """48 x 48 coarse cells for the map: elevation (m), temperature, rain."""
+        """48 x 48 coarse cells for the map: elevation (m), temperature, rain, p5 (m), seasonality, rain variability."""
         if w.map.unit(job.bi, job.bj) is not None:
             job.source = "disk"
             return
-        if w.pipeline is None:
-            if self.nets is None:
-                raise RuntimeError(self.error or "the networks are not loaded")
-            w.pipeline = self._make_pipeline(w)
-            w.state = "ready"
+        self._ensure_pipeline(w)
         import torch
 
         u, v, n = job.bi, job.bj, maptiles.UNIT
@@ -302,7 +372,7 @@ class Server:
                 c = w.pipeline.coarse[:, u * n:(u + 1) * n, v * n:(v + 1) * n]
             c = c.detach().float().cpu()
             m = (c[:-1] / c[-1:]).numpy()
-            return np.stack([np.sign(m[0]) * m[0] * m[0], m[2], m[4]])
+            return np.stack([np.sign(m[0]) * m[0] * m[0], m[2], m[4], np.sign(m[1]) * m[1] * m[1], m[3], m[5]])
 
         arr = self._checked(w, f"map unit ({u},{v})", make, lambda a: a[0])
         with self.cond:
@@ -398,10 +468,12 @@ class Server:
         cols = (j0 + k * blocks.LOW_STEP - (lc - 1) / 2.0) / lc - c0
         rr, cc = np.meshgrid(rows, cols, indexing="ij")
         sq = ndimage.map_coordinates(lowfreq.astype(np.float64), [rr, cc], order=1, mode="nearest")
-        return w.layout.finish_grid((np.sign(sq) * sq * sq).astype(np.float32), i0, j0, blocks.LOW_STEP)
+        cells = self._hydro_cells(w, bi, bj)
+        return w.layout.finish_grid((np.sign(sq) * sq * sq).astype(np.float32), i0, j0, blocks.LOW_STEP, cells)
 
-    def _generate(self, w: World, bi: int, bj: int) -> np.ndarray:
-        return self._checked(w, f"block ({bi},{bj})", lambda: self._get(w, bi, bj))
+    def _generate(self, w: World, bi: int, bj: int):
+        """(heights, water levels or None, carving info) of a block."""
+        return self._checked(w, f"block ({bi},{bj})", lambda: self._get(w, bi, bj), lambda a: a[0])
 
     def _checked(self, w: World, what: str, make, elev_of=lambda a: a):
         """Runs a generation; if the GPU device was lost or the result cannot be real, loads the networks again and
@@ -427,9 +499,10 @@ class Server:
             w.pipeline = self._make_pipeline(w)
         raise AssertionError("unreachable")
 
-    def _get(self, w: World, bi: int, bj: int) -> np.ndarray:
+    def _get(self, w: World, bi: int, bj: int):
         import torch
 
+        cells = self._hydro_cells(w, bi, bj)
         i0, j0 = blocks.origin(bi, bj)
         n = blocks.SAMPLES
         pad = w.layout.block_pad
@@ -439,13 +512,13 @@ class Server:
         if elev.shape != (n + 2 * pad, n + 2 * pad):
             raise RuntimeError(f"pipeline returned {elev.shape}, expected {(n + 2 * pad, n + 2 * pad)}")
         t0 = time.perf_counter()
-        out = w.layout.finish_block(elev, i0, j0, pad)
+        out = w.layout.finish_block_water(elev, i0, j0, pad, cells, w.gates, bi, bj)
         self.stats["finishSeconds"] = round(self.stats.get("finishSeconds", 0.0) + time.perf_counter() - t0, 3)
         return out
 
     def _finish(self, job: Job):
         w = self.world
-        if job.kind in ("block", "lowres", "mapcoarse"):
+        if job.kind in ("block", "lowres", "mapcoarse", "hydro"):
             key = (job.world_id, job.kind, job.bi, job.bj)
             with self.cond:
                 if self.pending.get(key) is job:
@@ -669,6 +742,8 @@ def make_handler(server: Server):
                     return self._block(q)
                 if url.path == "/lowres":
                     return self._lowres(q)
+                if url.path == "/water":
+                    return self._water(q)
                 if url.path == "/map/tile":
                     return self._map_tile(q)
                 if url.path == "/map/probe":
@@ -719,6 +794,30 @@ def make_handler(server: Server):
             self.send_header("Content-Length", str(len(data)))
             self.send_header("X-Block-Samples", str(blocks.SAMPLES))
             self.send_header("X-Source", source)
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _water(self, q: dict):
+            """A block's Crest water levels (raw float32, SAMPLES^2, final metres): 204 when they are the plain sea level
+            everywhere (or the world has no rivers), 404 while the block is not generated."""
+            w = self._world(q.get("world"))
+            if w is None:
+                return
+            bi, bj = int(q["bi"]), int(q["bj"])
+            if not w.store.has(bi, bj):
+                return self._json(404, {"error": "block not generated"})
+            data, state = w.store.read_water_bytes(bi, bj)
+            if data is None:
+                self.send_response(204)
+                self.send_header("Content-Length", "0")
+                self.send_header("X-Water", state if w.hydro is not None else "off")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("X-Block-Samples", str(blocks.SAMPLES))
+            self.send_header("X-Water", state)
             self.end_headers()
             self.wfile.write(data)
 

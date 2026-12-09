@@ -19,7 +19,7 @@ import numpy as np
 from .climate import Climate
 from .geology import PAD as ROCK_PAD, Geology
 from .lake import LakeField
-from . import relief
+from . import blocks, relief
 from .noise import fbm, smoothstep
 from .settings import WorldSettings
 from .tectonics import Tectonics
@@ -158,14 +158,48 @@ class Layout:
             out = self.lake.apply_block(out, i0, j0)
         return out
 
-    def finish_grid(self, elev: np.ndarray, i0: int, j0: int, step: int) -> np.ndarray:
-        """Same for a grid of samples every `step` native px (the low-resolution grids)."""
+    def finish_grid(self, elev: np.ndarray, i0: int, j0: int, step: int, cells: dict | None = None) -> np.ndarray:
+        """Same for a grid of samples every `step` native px (the low-resolution grids); with the hydrology of the cells
+        around it (rivers.WIN x WIN from cell (2 bi - 4, 2 bj - 4)), its lakes too (rivers are not carved here)."""
         out = elev.astype(np.float32, copy=True)
+        if cells is not None:
+            from . import rivers
+
+            k = np.arange(out.shape[0])
+            bi = (i0 + blocks.BLOCK // 2) // blocks.BLOCK
+            bj = (j0 + blocks.BLOCK // 2) // blocks.BLOCK
+            rivers.shape_lakes(out, cells, 2 * bi - 4, 2 * bj - 4, i0 + k * step, j0 + k * step)
         if self.s.vertical_exaggeration != 1.0:
             out *= np.float32(self.s.vertical_exaggeration)
         if not self.lake.empty:
             out = self.lake.apply_grid(out, i0, j0, step)
         return out
+
+    def finish_block_water(self, elev: np.ndarray, i0: int, j0: int, pad: int, cells: dict | None, gates, bi: int,
+                           bj: int):
+        """finish_block with the rivers and lakes of the hydrology cells around the block (rivers.BlockRivers) carved in
+        after the rock relief. Returns (heights, Crest water levels or None, carving info)."""
+        from . import rivers
+
+        if pad:
+            inner = elev[pad:-pad, pad:-pad]
+            if pad == ROCK_PAD:
+                inner = inner + self.geology.rock_relief(elev, i0 - pad, j0 - pad, self.spacing)
+            elev = inner
+        h = elev.astype(np.float32, copy=True)
+        info = {}
+        water = inland = None
+        if cells is not None:
+            r = rivers.BlockRivers(cells, gates, bi, bj, self.spacing, self.seed, self.s.vertical_exaggeration)
+            h, water, inland = r.apply(h)
+            info = r.info
+        out = h
+        if self.s.vertical_exaggeration != 1.0:
+            out = out * np.float32(self.s.vertical_exaggeration)
+        if not self.lake.empty:
+            out = self.lake.apply_block(out, i0, j0)
+        levels = None if water is None else rivers.level_map(out, water, inland, self.s.vertical_exaggeration)
+        return out.astype(np.float32), levels, info
 
 
 @functools.lru_cache(maxsize=None)

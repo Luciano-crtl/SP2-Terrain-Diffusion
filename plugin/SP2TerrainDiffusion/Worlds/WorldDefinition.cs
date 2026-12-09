@@ -79,6 +79,8 @@ namespace SP2TerrainDiffusion.Worlds
         public float WaterBias = WorldLimits.WaterBias.Default;
         public float LakeSizeKm = WorldLimits.LakeSizeKm.Default;
         public float RockRelief = WorldLimits.RockRelief.Default;
+        // Rivers and lakes from the rain (drainage on the coarse map, carved into the blocks, raised water in Crest).
+        public bool Hydrology = true;
 
         // Tectonics and climate
         public float PlateSizeKm = WorldLimits.PlateSizeKm.Default;
@@ -129,6 +131,7 @@ namespace SP2TerrainDiffusion.Worlds
                          ClimateGeography, ClimateZonesKm, StartLatitudeDeg, RockRelief,
                      })
                 sb.Append('|').Append(v.ToString("R", CultureInfo.InvariantCulture));
+            sb.Append("|h:").Append(Hydrology ? 1 : 0);
             foreach (string a in Addons.OrderBy(x => x, StringComparer.Ordinal))
                 sb.Append("|a:").Append(a);
             return sb.ToString();
@@ -177,6 +180,7 @@ namespace SP2TerrainDiffusion.Worlds
                         { "waterBias", WaterBias },
                         { "lakeSizeKm", LakeSizeKm },
                         { "rockRelief", RockRelief },
+                        { "hydrology", Hydrology },
                     }
                 },
                 { "tectonicsClimate", new Dictionary<string, object>
@@ -222,6 +226,7 @@ namespace SP2TerrainDiffusion.Worlds
             w.WaterBias = F(shape, "waterBias", w.WaterBias);
             w.LakeSizeKm = F(shape, "lakeSizeKm", w.LakeSizeKm);
             w.RockRelief = F(shape, "rockRelief", w.RockRelief);
+            w.Hydrology = MiniJson.Bool(shape, "hydrology", w.Hydrology);
 
             Dictionary<string, object> tc = MiniJson.Obj(json, "tectonicsClimate");
             w.PlateSizeKm = F(tc, "plateSizeKm", w.PlateSizeKm);
