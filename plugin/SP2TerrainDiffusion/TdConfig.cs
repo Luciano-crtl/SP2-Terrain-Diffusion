@@ -65,6 +65,10 @@ namespace SP2TerrainDiffusion
         public static ConfigEntry<string> ServerProfile;
         public static ConfigEntry<string> ServerCpuPriority;
         public static ConfigEntry<int> ServerCpuThreads;
+        public static ConfigEntry<int> ServerFinishJobs;
+        public static ConfigEntry<string> ServerPrecision;
+        // What the server understands, whatever was typed.
+        public static string Precision => ServerPrecision.Value.Trim().ToLowerInvariant() == "fp16" ? "fp16" : "fp32";
         public static ConfigEntry<int> ServerMapJobs;
         public static ConfigEntry<int> PregenRadius;
         public static ConfigEntry<float> ServerStartTimeout;
@@ -224,6 +228,12 @@ namespace SP2TerrainDiffusion
                 "main thread, but it shares the CPU cores with it; below normal, the game always wins a busy core. Read when the server starts.");
             ServerCpuThreads = config.Bind("Server", "CpuThreads", 2,
                 "Most CPU threads the generator's numeric libraries (NumPy, PyTorch, ONNX Runtime) use at once. 1..16. Read when the server starts.");
+            ServerFinishJobs = config.Bind("Server", "FinishJobs", 2,
+                "Blocks the server finishes on the CPU (rock relief, rivers, files) at the same time, beside the thread that feeds the GPU, so the GPU " +
+                "does not wait for them. 1..8. Read when the server starts.");
+            ServerPrecision = config.Bind("Server", "Precision", "fp32",
+                "Number format of the terrain networks: fp32 or fp16. fp16 is faster and draws less GPU power, without the highest power peaks; the " +
+                "ground moves by a few metres, so worlds are generated again when this changes. Read when a world is opened.");
             ServerMapJobs = config.Bind("Server", "MapCpuJobs", 1,
                 "Map tiles (key M) the server draws on the CPU at the same time, on its lowest-priority threads. 1..8. Read when the server starts.");
             PregenRadius = config.Bind("Server", "PregenRadius", 2,

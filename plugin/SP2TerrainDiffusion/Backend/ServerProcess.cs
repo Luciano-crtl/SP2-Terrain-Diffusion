@@ -207,6 +207,7 @@ namespace SP2TerrainDiffusion.Backend
             string args = "-I \"" + script + "\" --port " + TdConfig.ServerPort.Value + " --parent-pid " + pid + " --profile " +
                           TdConfig.ServerProfile.Value.Trim() + " --cpu-priority " + TdConfig.ServerCpuPriority.Value.Trim() +
                           " --cpu-threads " + Mathf.Clamp(TdConfig.ServerCpuThreads.Value, 1, 16) +
+                          " --finish-jobs " + Mathf.Clamp(TdConfig.ServerFinishJobs.Value, 1, 8) + " --precision " + TdConfig.Precision +
                           " --map-jobs " + Mathf.Clamp(TdConfig.ServerMapJobs.Value, 1, 8) + " --block-timeout " + TdConfig.BlockRequestTimeout.Value.ToString("0",
                               System.Globalization.CultureInfo.InvariantCulture) + " --log \"" + log + "\"";
             try

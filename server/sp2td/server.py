@@ -1,7 +1,8 @@
 """The tile server the game talks to (localhost HTTP, JSON + raw blocks).
 
 One process, one GPU worker thread: the ONNX networks are loaded once at start (VRAM profile picked from the GPU) and
-reused for every world. Only the worker touches the pipeline; HTTP threads queue work and wait for it. Blocks already
+reused for every world. Only the worker touches the pipeline; a block's CPU finish (rock relief, rivers, files) runs on
+`--finish-jobs` other threads, so the GPU goes on with the next block meanwhile. HTTP threads queue work and wait for it. Blocks already
 on disk are served by the HTTP threads directly, also while the networks are still loading.
 
     GET  /health                                 state, profile, open world, queue
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import heapq
+import functools
 import itertools
 import json
 import logging
@@ -28,6 +30,7 @@ import sys
 import threading
 import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -38,7 +41,7 @@ from . import backend_onnx, backend_torch, blocks, cpu, drainage, hydrology, map
 from .pipeline import Layout, make_pipeline_class
 from .settings import WorldSettings
 
-VERSION = "0.12.0"
+VERSION = "0.13.0"
 API = 8
 log = logging.getLogger("sp2td")
 
@@ -118,6 +121,13 @@ class Server:
         self.started = time.time()
         self.stats = {"generated": 0, "generateSeconds": 0.0, "servedFromDisk": 0}
 
+        # Blocks whose heights are there, on their way to the disk. The slots bound how many wait in memory.
+        jobs = max(1, int(getattr(args, "finish_jobs", 2)))
+        self.finishers = ThreadPoolExecutor(jobs, thread_name_prefix="finish")
+        self.finish_slots = threading.BoundedSemaphore(jobs + 1)
+        self.done_lock = threading.RLock()  # the bookkeeping of finished jobs (pre-generation, spawn); taken before cond
+        self.precision = getattr(args, "precision", "fp32")
+
         self.profile = profiles.pick() if args.profile == "auto" else profiles.PROFILES[args.profile]
         self.settings = dict(self.profile.settings)
         folder = models.onnx_model_dir(download=False)
@@ -149,8 +159,9 @@ class Server:
         while True:
             job = self._next_job()
             t = time.perf_counter()
+            finish = None
             try:
-                self._run(job)
+                finish = self._run(job)
             except WorldClosed as e:
                 job.error = str(e)
                 log.info("[GEN] %s %s (%d,%d) dropped: %s", job.kind, job.world_id, job.bi, job.bj, e)
@@ -158,9 +169,35 @@ class Server:
                 job.error = str(e) or type(e).__name__
                 log.error("[GEN] %s %s (%d,%d) failed: %s\n%s", job.kind, job.world_id, job.bi, job.bj, job.error,
                           traceback.format_exc())
-            finally:
+            if finish is None:
                 job.seconds = time.perf_counter() - t
                 self._finish(job)
+            else:
+                waited = time.perf_counter()
+                self.finish_slots.acquire()
+                self.stats["finishWaitSeconds"] = round(self.stats.get("finishWaitSeconds", 0.0)
+                                                        + time.perf_counter() - waited, 3)
+                self.finishers.submit(self._run_finish, job, finish, t)
+
+    def _run_finish(self, job: Job, finish, t: float):
+        """The CPU half of a job, on a finisher thread."""
+        try:
+            finish()
+        except WorldClosed as e:
+            job.error = str(e)
+            log.info("[GEN] %s %s (%d,%d) dropped: %s", job.kind, job.world_id, job.bi, job.bj, e)
+        except Exception as e:
+            job.error = str(e) or type(e).__name__
+            log.error("[GEN] %s %s (%d,%d) failed: %s\n%s", job.kind, job.world_id, job.bi, job.bj, job.error,
+                      traceback.format_exc())
+        finally:
+            self.finish_slots.release()
+            job.seconds = time.perf_counter() - t
+            try:
+                self._finish(job)
+            except Exception:
+                log.error("[GEN] %s\n%s", "finishing a job failed", traceback.format_exc())
+                job.done.set()
 
     def _next_job(self) -> Job:
         dropped = 0
@@ -204,14 +241,18 @@ class Server:
         }
         nets = {}
         for name in backend_onnx.NETS:
-            path = backend_onnx.prepared_model(name, s.get("variant", "folded"))
+            variant = s.get("variant", "folded")
+            # The coarse network takes 2 ms and decides the continents: it stays fp32. The CPU has no fast fp16.
+            if self.precision == "fp16" and name != "coarse_model" and s.get("provider", "dml") == "dml":
+                variant = "fp16"
+            path = backend_onnx.prepared_model(name, variant)
             dims = fixed[name] if s.get("fixed_shapes") else None
             sess = backend_onnx.make_session(path, s.get("provider", "dml"), dims)
             nets[name] = OrtNet(name, sess, dims["batch"] if dims else None)
         self.nets = nets
         self.load_seconds = time.perf_counter() - t0
-        log.info("[PY] pipeline ready in %.1fs on %s (profile %s: %s)", self.load_seconds, s.get("provider", "dml"),
-                 self.profile.name, self.profile.about)
+        log.info("[PY] pipeline ready in %.1fs on %s, %s (profile %s: %s)", self.load_seconds, s.get("provider", "dml"),
+                 self.precision, self.profile.name, self.profile.about)
 
     def _make_pipeline(self, w: "World"):
         t = time.perf_counter()
@@ -231,12 +272,16 @@ class Server:
         return pipe
 
     def _run(self, job: Job):
+        """The GPU half of a job. Returns its CPU half (a function for _run_finish), or None when the job is done."""
         w = self.world
         if w is None or w.id != job.world_id:
             raise WorldClosed("the world was closed")
         if job.kind == "open":
             if self.nets is None:
                 raise RuntimeError(self.error or "the networks are not loaded")
+            if w.settings.precision != self.precision:
+                self.precision = w.settings.precision
+                self._load_networks()
             w.pipeline = self._make_pipeline(w)
             w.state = "ready"
             return
@@ -255,7 +300,23 @@ class Server:
             return
         self._ensure_pipeline(w)
         t = time.perf_counter()
-        elev, levels, every, lines, info = self._generate(w, job.bi, job.bj)
+        bp, raw = self._generate(w, job.bi, job.bj)
+        if w.hydro is not None:
+            self._prefetch_regions(w, job.bi, job.bj)
+        return functools.partial(self._finish_block, w, job, bp, raw, t, time.perf_counter() - t)
+
+    def _finish_block(self, w: World, job: Job, bp: dict | None, raw: np.ndarray, t: float, gpu: float):
+        """Rock relief, rivers and lakes on a block's heights, then its files. Runs beside the GPU worker: everything here
+        is a function of the block and the world (the layout's caches have locks)."""
+        if self.world is not w:
+            raise WorldClosed("the world was closed while generating")
+        t0 = time.perf_counter()
+        i0, j0 = blocks.origin(job.bi, job.bj)
+        pad = w.layout.block_pad
+        if bp is None:
+            elev, levels, every, lines, info = w.layout.finish_block(raw, i0, j0, pad), None, None, None, {}
+        else:
+            elev, levels, every, lines, info = w.layout.finish_block_water(raw, i0, j0, pad, bp, w.gates)
         with self.cond:
             if self.world is not w:
                 raise WorldClosed("the world was closed while generating")
@@ -265,16 +326,17 @@ class Server:
                 w.store.write_rivers(job.bi, job.bj, lines)
             w.store.write(job.bi, job.bj, elev)
         dt = time.perf_counter() - t
-        self.stats["generated"] += 1
-        self.stats["generateSeconds"] += dt
+        with self.done_lock:
+            self.stats["generated"] += 1
+            self.stats["generateSeconds"] += gpu
+            self.stats["finishSeconds"] = round(self.stats.get("finishSeconds", 0.0) + time.perf_counter() - t0, 3)
         d = blocks.describe(elev)
         water = ""
         if w.hydro is not None:
             water = (f"; water: {info.get('rivers', 0)} river(s), {info.get('riverPx', 0)} river px, "
                      f"{info.get('lakePx', 0)} lake px, {info.get('gates', 0)} gate(s), cut up to {info.get('cutM', 0)} m"
                      f"{'' if levels is not None else '; sea level only'}")
-            self._prefetch_regions(w, job.bi, job.bj)
-        log.info("[GEN] block (%d,%d) of %s in %.2fs: %.0f..%.0f m, %.0f%% land%s", job.bi, job.bj, w.id, dt, d["min"],
+        log.info("[GEN] block (%d,%d) of %s in %.2fs (%.2f on the GPU thread): %.0f..%.0f m, %.0f%% land%s", job.bi, job.bj, w.id, dt, gpu, d["min"],
                  d["max"], d["land"] * 100, water)
         job.source = "generated"
 
@@ -553,8 +615,8 @@ class Server:
         return w.layout.finish_grid((np.sign(sq) * sq * sq).astype(np.float32), i0, j0, blocks.LOW_STEP, bp)
 
     def _generate(self, w: World, bi: int, bj: int):
-        """(heights, water levels or None, rivers or None, carving info) of a block."""
-        return self._checked(w, f"block ({bi},{bj})", lambda: self._get(w, bi, bj), lambda a: a[0])
+        """(region plan around the block or None, the model's heights with block_pad samples around) of a block."""
+        return self._checked(w, f"block ({bi},{bj})", lambda: self._get(w, bi, bj), lambda a: a[1])
 
     def _checked(self, w: World, what: str, make, elev_of=lambda a: a):
         """Runs a generation; if the GPU device was lost or the result cannot be real, loads the networks again and
@@ -592,15 +654,13 @@ class Server:
         elev = out["elev"].detach().float().cpu().numpy()
         if elev.shape != (n + 2 * pad, n + 2 * pad):
             raise RuntimeError(f"pipeline returned {elev.shape}, expected {(n + 2 * pad, n + 2 * pad)}")
-        t0 = time.perf_counter()
-        if bp is None:
-            out = w.layout.finish_block(elev, i0, j0, pad), None, None, None, {}
-        else:
-            out = w.layout.finish_block_water(elev, i0, j0, pad, bp, w.gates)
-        self.stats["finishSeconds"] = round(self.stats.get("finishSeconds", 0.0) + time.perf_counter() - t0, 3)
-        return out
+        return bp, elev
 
     def _finish(self, job: Job):
+        with self.done_lock:
+            self._account(job)
+
+    def _account(self, job: Job):
         w = self.world
         if job.kind in ("block", "lowres", "mapcoarse", "hydro", "region"):
             key = (job.world_id, job.kind, job.bi, job.bj)
@@ -636,7 +696,7 @@ class Server:
     def _try_spawn(self, w: World):
         """Nearest block first: the first one with good land (1 km of land around a flat point) gives the spawn. Once
         the pre-generation is done without one, the best small patch of land anywhere in it is taken, else water."""
-        radius = w.pregen["radius"] if w.pregen else 0
+        radius = w.pregen["radius"] if w.pregen else 0  # under done_lock: the finishers and /pregen all come here
         for bi, bj in blocks.ring_order(radius):
             if (bi, bj) in w.no_land:
                 continue
@@ -737,6 +797,10 @@ class Server:
         return job
 
     def start_pregen(self, w: World, radius: int) -> dict:
+        with self.done_lock:
+            return self._start_pregen(w, radius)
+
+    def _start_pregen(self, w: World, radius: int) -> dict:
         radius = max(0, min(int(radius), 16))
         order = blocks.ring_order(radius)
         waiting = set()
@@ -771,7 +835,7 @@ class Server:
         return {
             "ok": True, "version": VERSION, "api": API, "pid": os.getpid(), "parentPid": self.args.parent_pid,
             "state": self.state, "error": self.error,
-            "profile": self.profile.name, "device": self.settings.get("provider", "dml"),
+            "profile": self.profile.name, "precision": self.precision, "device": self.settings.get("provider", "dml"),
             "loadSeconds": self.load_seconds, "uptime": round(time.time() - self.started, 1), "queue": queued,
             "block": blocks.BLOCK, "spacing": self.spacing,
             "world": None if w is None else {"id": w.id, "seed": w.seed, "state": w.state, "spawn": w.spawn is not None,
@@ -1051,6 +1115,10 @@ def main(argv=None):
     ap.add_argument("--cpu-threads", type=int, default=2,
                     help="most threads of NumPy / PyTorch / ONNX Runtime (read by run_server.py; 0 = their defaults)")
     ap.add_argument("--map-jobs", type=int, default=1, help="map tiles drawn on the CPU at the same time")
+    ap.add_argument("--finish-jobs", type=int, default=2,
+                    help="blocks finished on the CPU (rock relief, rivers, files) at the same time, beside the GPU thread")
+    ap.add_argument("--precision", default="fp32", choices=["fp32", "fp16"],
+                    help="number format of the networks loaded at start (each world then asks for its own)")
     args = ap.parse_args(argv)
 
     handlers = []

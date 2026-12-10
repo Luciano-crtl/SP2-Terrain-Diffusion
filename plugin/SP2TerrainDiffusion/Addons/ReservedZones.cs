@@ -68,6 +68,7 @@ namespace SP2TerrainDiffusion.Addons
             // The generator options of the config shape every world's terrain too.
             sb.Append("|g:").Append(TdConfig.ReliefFromTectonics.Value.ToString("R", CultureInfo.InvariantCulture))
               .Append('|').Append(TdConfig.ElevationConditioningNoise.Value.ToString("R", CultureInfo.InvariantCulture));
+            if (TdConfig.Precision != "fp32") sb.Append("|p:").Append(TdConfig.Precision); // fp32 keeps the keys from before the option
             foreach (Zone z in zones) sb.Append("|z:").Append(Json.Write(z.ToJson()));
             using (SHA1 sha = SHA1.Create())
             {
@@ -97,6 +98,7 @@ namespace SP2TerrainDiffusion.Addons
                 { "subPlateKm", w.SubPlateKm },
                 { "reliefStrength", TdConfig.ReliefFromTectonics.Value },
                 { "elevationCondNoise", TdConfig.ElevationConditioningNoise.Value },
+                { "precision", TdConfig.Precision },
                 { "tectonicActivity", w.TectonicActivity },
                 { "temperatureOffsetC", w.TemperatureOffsetC },
                 { "humidity", w.Humidity },

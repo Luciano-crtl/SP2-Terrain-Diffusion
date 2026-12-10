@@ -76,6 +76,8 @@ class WorldSettings:
     rock_relief: float = 1.0
     # Rivers and lakes (hydrology.py, drainage.py, valleys.py): 0 = off (no carving, the sea floods every basin below sea level).
     hydrology: float = 1.0
+    # Number format of the base and decoder networks: fp32, or fp16 (faster, less power; the ground moves by metres).
+    precision: str = "fp32"
     zones: list = field(default_factory=list)
 
     @property
@@ -105,6 +107,7 @@ class WorldSettings:
             start_latitude_deg=_clamp(o.get("startLatitudeDeg"), 0.0, 60.0, 40.0),
             rock_relief=_clamp(o.get("rockRelief"), 0.0, 2.0, 1.0),
             hydrology=1.0 if _clamp(o.get("hydrology"), 0.0, 1.0, 1.0) >= 0.5 else 0.0,
+            precision="fp16" if str(o.get("precision", "")).lower() == "fp16" else "fp32",
         )
         if 0.0 < s.climate_zones_km < 250.0:
             s.climate_zones_km = 250.0
@@ -114,6 +117,8 @@ class WorldSettings:
     def to_json(self) -> dict:
         d = asdict(self)
         d["zones"] = [z.to_json() for z in self.zones]
+        if self.precision == "fp32":
+            del d["precision"]  # keeps the cache keys of the worlds made before the option
         return d
 
     def digest(self) -> str:
@@ -128,5 +133,5 @@ class WorldSettings:
                 f"elevation noise {self.elevation_cond_noise:g}, {self.temperature_offset_c:+g} C, "
                 f"humidity {self.humidity:g}, wind from {self.prevailing_wind_deg:g}, climate geography x{self.climate_geography:g}, "
                 f"latitude zones {f'{self.climate_zones_km:g} km from {self.start_latitude_deg:g} deg' if self.climate_zones_km > 0 else 'off'}, "
-                f"rock relief x{self.rock_relief:g}, rivers {'on' if self.hydrology > 0 else 'off'}; "
+                f"rock relief x{self.rock_relief:g}, rivers {'on' if self.hydrology > 0 else 'off'}, {self.precision}; "
                 f"zones: {z}")
