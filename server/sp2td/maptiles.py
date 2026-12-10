@@ -2,8 +2,9 @@
 model input view (the elevation channel the coarse model is conditioned on, one colour per coarse cell), a geological
 map (the rock classes of geology.py over the terrain's shading) and a water map (runoff, rivers, lakes).
 
-Rivers and lakes are drawn on the terrain and water layers: from the blocks' own water where a block is generated,
-else from the coarse hydrology (hydrology.py tiles, made at the lowest priority for levels up to WATER_LEVELS).
+Rivers and lakes are drawn on the terrain and water layers: from the blocks' own water where a block is generated, else
+from the region's plan (drainage.py, 240 m; made at the lowest priority for levels up to PLAN_LEVELS), else, zoomed out,
+the large rivers of the coarse hydrology (hydrology.py tiles, for levels up to WATER_LEVELS).
 
 Levels: at level L one map pixel is 2**L native pixels (30 m x horizontal scale at L 0); a tile is TILE x TILE map
 pixels, tile (tx, ty) starting at native pixel (ty * TILE * 2**L, tx * TILE * 2**L), rows going south.
@@ -33,7 +34,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 from scipy import ndimage
 
-from . import blocks, geology, hydrology
+from . import blocks, drainage, geology, hydrology, valleys
 from .noise import fbm, smoothstep
 from .pipeline import CELL_PX
 
@@ -46,6 +47,8 @@ UNIT = 48  # coarse cells per side of a "mapcoarse" job
 QUALITY = ("outline", "coarse", "lowres", "full")
 LAYERS = ("terrain", "plates", "input", "geology", "water")
 WATER_LEVELS = 6  # the map asks for hydrology tiles up to this level (one tile = 48 x 48 coarse cells)
+PLAN_LEVELS = 3  # the map asks for the regions' plans up to this level (a region is 123 km and costs ~10 s of GPU)
+PLAN_DRAW = 8  # and draws those there are up to this one
 RIVER_DRAW_Q = 10.0  # m3/s: smallest coarse river drawn at level 4, x3 per level above (cell-to-cell lines of small rivers
                      # run in parallel down smooth slopes and hide the network)
 RIVER_RGB = np.array([38.0, 92.0, 200.0])
@@ -173,6 +176,17 @@ class MapState:
             arr = None if data is None or len(data) != blocks.LOWRES * blocks.LOWRES * 4 else \
                 np.frombuffer(data, "<f4").reshape(blocks.LOWRES, blocks.LOWRES)
         if arr is not None:
+            self._lru_put(self.blocks, key, arr, 40)
+        return arr
+
+    def rivers(self, store, bi: int, bj: int) -> np.ndarray | None:
+        """The segments of a block's rivers: (row0, col0, row1, col1 in block px, width m), n x 5."""
+        key = ("rivers", bi, bj)
+        arr = self._lru_get(self.blocks, key)
+        if arr is None and store.has(bi, bj):
+            data = store.read_rivers_bytes(bi, bj)
+            seg = [np.column_stack([a[:-1, :2], a[1:, :2], a[:-1, 3]]) for a in valleys.unpack_lines(data)] if data else []
+            arr = np.concatenate(seg) if seg else np.zeros((0, 5), np.float32)
             self._lru_put(self.blocks, key, arr, 40)
         return arr
 
@@ -493,7 +507,26 @@ def probe(w, x: float, z: float) -> dict:
                 "lake": ("", "open", "salt", "dry")[lk] if lk in (0, 1, 2, 3) else "",
                 "lakeLevelM": None if lk == 0 else round(float(t["level"][a, b]) * w.settings.vertical_exaggeration, 1),
             }
+            _probe_plan(w, x, z, out["water"])
     return out
+
+
+def _probe_plan(w, x: float, z: float, water: dict):
+    """The river (the largest within 500 m) or lake of the region's plan at a position, in place of the coarse cell's."""
+    if getattr(w, "plans", None) is None:
+        return
+    r, c = int(np.floor(-z / w.spacing / drainage.CELL)), int(np.floor(x / w.spacing / drainage.CELL))
+    u, v = (r - drainage.region_start(0)) // drainage.N, (c - drainage.region_start(0)) // drainage.N
+    plan = w.plans.region(u, v)
+    if plan is None:
+        return
+    a, b = r - drainage.region_start(u), c - drainage.region_start(v)
+    near = (slice(max(a - 2, 0), a + 3), slice(max(b - 2, 0), b + 3))
+    q = float(np.where(plan["sea"][near], 0.0, plan["q"][near]).max())
+    kind = int(plan["kind"][a, b])
+    water.update(river=q >= drainage.Q_MIN and kind == 0, intermittent=False, karst=False, sea=bool(plan["sea"][a, b]),
+                 dischargeM3s=round(q, 2), lake=("", "open", "salt", "frozen")[kind],
+                 lakeLevelM=None if kind == 0 else round(float(plan["level"][a, b]) * w.settings.vertical_exaggeration, 1))
 
 
 def geology_classes(w, level: int, tx: int, ty: int, ii: np.ndarray, jj: np.ndarray):
@@ -544,7 +577,7 @@ def geology_image(w, level, tx, ty, ii, jj, elev, pixel_m) -> np.ndarray:
 
 def water_overlay(server, w, layer, level, tx, ty, ii, jj, img, elev, quality, pixel_m):
     """Rivers and lakes over a terrain or water image: the blocks' own water where the pixel comes from a block, the
-    coarse hydrology elsewhere (lakes by their share of each cell, rivers from cell centre to cell centre). The water
+    region's plan where there is one, the coarse hydrology's large rivers elsewhere (from cell centre to cell centre). The water
     layer's ground shows the runoff. Returns (image, jobs queued)."""
     p = 2 ** level
     i0, j0 = ty * TILE * p, tx * TILE * p
@@ -572,16 +605,8 @@ def water_overlay(server, w, layer, level, tx, ty, ii, jj, img, elev, quality, p
         land = (elev > 0.0)[..., None]
         img = np.where(land, np.where(known[..., None], ground, grey), img)
     fine = quality >= 3
-    # lakes from the coarse cells
-    lk = f["lkind"]
-    share = np.where((lk > 0) & np.isfinite(f["level"]), np.nan_to_num(f["frac"]), 0.0)
-    if share.any():
-        sh = ndimage.map_coordinates(share.astype(np.float64), [fi, fj], order=1, mode="nearest")
-        near = ndimage.map_coordinates(lk.astype(np.float64), [np.round(fi), np.round(fj)], order=0, mode="nearest")
-        wet = (sh > 0.5) & ~fine
-        for k, rgb in LAKE_RGB.items():
-            m = wet & (near == k)
-            img[m] = rgb
+    planned, q_jobs = _plan_water(server, w, level, i0, j0, p, ii, jj, elev, fine, img)
+    queued += q_jobs
     # rivers from the coarse cells
     kind = f["kind"]
     q_draw = RIVER_DRAW_Q * 3.0 ** max(level - 4, 0)  # zoomed out, only the larger rivers
@@ -624,12 +649,72 @@ def water_overlay(server, w, layer, level, tx, ty, ii, jj, img, elev, quality, p
                         continue
                     seg = np.broadcast_to(np.arange(len(a))[:, None], ok.shape)[ok]
                     Y, X = yy[ok], xx[ok]
-                    on = ~fine[Y, X] & (elev[Y, X] > 0.0)
+                    on = ~fine[Y, X] & ~planned[Y, X] & (elev[Y, X] > 0.0)
                     img[Y[on], X[on]] = rgb[seg[on]]
     # the blocks' own water
     if fine.any() and level <= LOWRES_LEVELS:
         _block_water(w, ii, jj, elev, fine, img)
     return np.clip(img, 0, 255).astype(np.uint8), queued
+
+
+PLAN_LAKE_RGB = {drainage.OPEN: LAKE_RGB[hydrology.OPEN], drainage.CLOSED: LAKE_RGB[hydrology.CLOSED],
+                 drainage.FROZEN: (206.0, 224.0, 238.0)}
+
+
+def _draw_rivers(img, mask, y0, x0, y1, x1, q, width_px, rgb=RIVER_RGB):
+    """River segments (tile px) over the image where mask allows: lines of their own width, at least one pixel."""
+    layer = Image.new("L", (TILE, TILE), 0)
+    d = ImageDraw.Draw(layer)
+    wd = np.clip(np.round(width_px), 1, 40).astype(int)
+    for a, b, c, e, t in zip(x0.tolist(), y0.tolist(), x1.tolist(), y1.tolist(), wd.tolist()):
+        d.line((a, b, c, e), fill=255, width=t)
+    m = (np.asarray(layer) > 0) & mask
+    img[m] = rgb
+
+
+def _plan_water(server, w, level, i0, j0, p, ii, jj, elev, fine, img):
+    """Lakes and rivers of the regions' plans where the pixels do not come from a block. Returns (pixels of the tile with
+    a plan, jobs queued)."""
+    planned = np.zeros((TILE, TILE), dtype=bool)
+    if getattr(w, "plans", None) is None or level > PLAN_DRAW:
+        return planned, 0
+    C, N = drainage.CELL, drainage.N
+    r0, r1 = i0 // C, (i0 + TILE * p - 1) // C
+    c0, c1 = j0 // C, (j0 + TILE * p - 1) // C
+    s0, queued = drainage.region_start(0), 0
+    for u in range((r0 - s0) // N, (r1 - s0) // N + 1):
+        for v in range((c0 - s0) // N, (c1 - s0) // N + 1):
+            plan = w.plans.region(u, v)
+            if plan is None:
+                if level <= PLAN_LEVELS:
+                    queued += server.map_job(w, "region", u, v)
+                continue
+            ro, co = drainage.region_start(u), drainage.region_start(v)
+            a = np.floor(ii / C).astype(np.int64) - ro
+            b = np.floor(jj / C).astype(np.int64) - co
+            here = (a >= 0) & (a < N) & (b >= 0) & (b < N)
+            planned |= here
+            free = here & ~fine
+            kind = np.zeros((TILE, TILE), dtype=np.uint8)
+            kind[free] = plan["kind"][a[free], b[free]]
+            for k, rgb in PLAN_LAKE_RGB.items():
+                img[kind == k] = rgb
+            q = plan["q"]
+            q_min = 0.0 if level <= 1 else 2.0 * 2.5 ** (level - 2)
+            x, y = np.nonzero((q >= max(q_min, drainage.Q_MIN)) & (plan["rcv"] >= 0) & ~plan["sea"] & (plan["kind"] == 0))
+            near = (x + ro >= r0 - 2) & (x + ro <= r1 + 2) & (y + co >= c0 - 2) & (y + co <= c1 + 2)
+            x, y = x[near], y[near]
+            if x.size == 0:
+                continue
+            code = plan["rcv"][x, y].astype(np.int64)
+            di = np.array([k[0] for k in hydrology.D8])[code]
+            dj = np.array([k[1] for k in hydrology.D8])[code]
+            Y = ((x + ro + 0.5) * C - i0) / p - 0.5
+            X = ((y + co + 0.5) * C - j0) / p - 0.5
+            qs = q[x, y]
+            wide = np.maximum(valleys.width_m(qs) / (p * w.spacing), np.log10(np.maximum(qs, 1.0)) * 0.8)
+            _draw_rivers(img, free & (elev > 0.0), Y, X, Y + di * C / p, X + dj * C / p, qs, wide)
+    return planned, queued
 
 
 def _block_water(w, ii, jj, elev, fine, img):
@@ -640,12 +725,18 @@ def _block_water(w, ii, jj, elev, fine, img):
             sel = fine & (bi_px == bi) & (bj_px == bj)
             if not sel.any():
                 continue
+            oi, oj = blocks.origin(int(bi), int(bj))
+            lines = w.map.rivers(w.store, int(bi), int(bj))
+            if lines is not None and len(lines):
+                p = float(ii[1, 0] - ii[0, 0])
+                _draw_rivers(img, sel, (lines[:, 0] + oi - ii[0, 0]) / p, (lines[:, 1] + oj - jj[0, 0]) / p,
+                             (lines[:, 2] + oi - ii[0, 0]) / p, (lines[:, 3] + oj - jj[0, 0]) / p, None,
+                             lines[:, 4] / (p * w.spacing))
             lv = w.map.block(w.store, "water", int(bi), int(bj))
             if lv is None:
                 continue
-            oi, oj = blocks.origin(int(bi), int(bj))
             v = ndimage.map_coordinates(lv, [ii[sel] - oi, jj[sel] - oj], order=0, mode="nearest")
-            wet = v > elev[sel] + 0.05
+            wet = (v > elev[sel] + 0.05) & (v != 0.0)  # 0: the sea, drawn by its depth
             if wet.any():
                 Y, X = np.nonzero(sel)
                 img[Y[wet], X[wet]] = LAKE_RGB[hydrology.OPEN]

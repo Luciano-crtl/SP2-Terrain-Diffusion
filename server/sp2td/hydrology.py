@@ -1,8 +1,9 @@
 """Hydrology on the coarse map (P7): runoff from the climate, routing, lakes by water balance, discharge.
 
 A long-term equilibrium, not a simulation: where the water runs and pools on average. Every value belongs to one tile
-(its core), computed from a fixed window, so it is a function of the world alone: the blocks the fine level carves
-(rivers.py) agree whatever order they are made in.
+(its core), computed from a fixed window, so it is a function of the world alone. Since 0.11 (P8) the rivers and lakes
+of the ground come from the regions (drainage.py), routed on the 240 m ground: this map gives them the runoff, the
+evaporation and the large rivers that enter a region, and draws the zoomed-out map.
 
 Per coarse cell (7.68 km x horizontal scale), from the coarse map (maptiles units: mean and p5 elevation, temperature,
 its seasonality, rain and its variability):
@@ -19,9 +20,8 @@ its seasonality, rain and its variability):
 - intermittent rivers: little runoff upstream for the rain's variability and the rock's baseflow; karst: smaller rivers
   on limestone and evaporites sink (dry valleys);
 - G: a water level per cell that never rises downstream: the p5 lowered toward the valley floor (FLOOR x (mean - p5)),
-  at least the level downstream; lakes at their level, the sea at 0. The fine rivers take their levels from the
-  block's own ground (rivers.py: the coarse values miss the fine valley floor by tens to hundreds of metres); G only
-  sets how fast a river drops where it crosses a block edge.
+  at least the level downstream; lakes at their level, the sea at 0. Only a rough level: it misses the fine valley
+  floor by tens to hundreds of metres.
 
 Tiles: a tile's core is UNIT x UNIT coarse cells, rows [UNIT u - HALF, UNIT u + HALF) (so the world's origin sits in
 the middle of tile (0, 0) and a new world needs one tile), computed on a window MARGIN cells wider on every side, of
@@ -52,7 +52,7 @@ EPS = 0.005               # m: slope given to filled flats, per cell step
 DEP_MIN = 3.0             # m: shallowest depression that can hold a lake
 SEA_MIN_KM2 = 20000.0     # a connected area below sea level at least this big is sea (smaller: an inland basin)
 PLAYA_KM2 = 4.0           # a closed lake smaller than this dries out (salt flat)
-Q_RIVER = 2.0             # m3/s: rivers (on the map, and carved into the blocks)
+Q_RIVER = 2.0             # m3/s: rivers on the coarse map
 Q_KARST = 15.0            # m3/s: smaller rivers sink on soluble rock
 FLOOR = 0.1               # G: the valley floor below p5, as a share of (mean - p5)
 FILLED = 1.0              # m: a cell filled less than this is a flat, not part of a depression

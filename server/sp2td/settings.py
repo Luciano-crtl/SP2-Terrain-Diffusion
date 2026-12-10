@@ -9,7 +9,7 @@ import hashlib
 import json
 from dataclasses import asdict, dataclass, field
 
-GENERATOR = "p7.6"  # bump when the layout code changes what a block looks like: the server then drops cached blocks
+GENERATOR = "p8.0"  # bump when the layout code changes what a block looks like: the server then drops cached blocks
 
 
 def _clamp(v, lo, hi, default):
@@ -74,7 +74,7 @@ class WorldSettings:
     start_latitude_deg: float = 40.0
     # Rock relief the geology carves into the blocks (geology.py): ledges, joints, ribs, gullies (0 = off, 1 = normal).
     rock_relief: float = 1.0
-    # Rivers and lakes (hydrology.py, rivers.py): 0 = off (no carving, the sea floods every basin below sea level).
+    # Rivers and lakes (hydrology.py, drainage.py, valleys.py): 0 = off (no carving, the sea floods every basin below sea level).
     hydrology: float = 1.0
     zones: list = field(default_factory=list)
 

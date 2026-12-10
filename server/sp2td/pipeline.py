@@ -19,7 +19,7 @@ import numpy as np
 from .climate import Climate
 from .geology import PAD as ROCK_PAD, Geology
 from .lake import LakeField
-from . import blocks, relief
+from . import blocks, relief, valleys
 from .noise import fbm, smoothstep
 from .settings import WorldSettings
 from .tectonics import Tectonics
@@ -158,48 +158,48 @@ class Layout:
             out = self.lake.apply_block(out, i0, j0)
         return out
 
-    def finish_grid(self, elev: np.ndarray, i0: int, j0: int, step: int, cells: dict | None = None) -> np.ndarray:
-        """Same for a grid of samples every `step` native px (the low-resolution grids); with the hydrology of the cells
-        around it (rivers.WIN x WIN from cell (2 bi - 4, 2 bj - 4)), its lakes too (rivers are not carved here)."""
+    def finish_grid(self, elev: np.ndarray, i0: int, j0: int, step: int, bp: dict | None = None) -> np.ndarray:
+        """Same for a grid of samples every `step` native px (the low-resolution grids); bp: the region's plan around the
+        block (valleys.block_plan), whose lakes get their beds (rivers are not carved here)."""
         out = elev.astype(np.float32, copy=True)
-        if cells is not None:
-            from . import rivers
-
-            k = np.arange(out.shape[0])
-            bi = (i0 + blocks.BLOCK // 2) // blocks.BLOCK
-            bj = (j0 + blocks.BLOCK // 2) // blocks.BLOCK
-            rivers.shape_lakes(out, cells, 2 * bi - 4, 2 * bj - 4, i0 + k * step, j0 + k * step)
+        if bp is not None:
+            valleys.lakes_on_grid(out, bp, step)
         if self.s.vertical_exaggeration != 1.0:
             out *= np.float32(self.s.vertical_exaggeration)
         if not self.lake.empty:
             out = self.lake.apply_grid(out, i0, j0, step)
         return out
 
-    def finish_block_water(self, elev: np.ndarray, i0: int, j0: int, pad: int, cells: dict | None, gates, bi: int,
-                           bj: int):
-        """finish_block with the rivers and lakes of the hydrology cells around the block (rivers.BlockRivers) carved in
-        after the rock relief. Returns (heights, Crest water levels or None, carving info)."""
-        from . import rivers
+    def plan_ground(self, low: np.ndarray, r0: int, c0: int) -> np.ndarray:
+        """The ground the rivers are planned on (drainage.py), before the vertical exaggeration: low = the latents'
+        elevation (m) of the 240 m cells from (r0, c0), capped by the reserved lakes."""
+        out = low.astype(np.float32, copy=True)
+        if not self.lake.empty:
+            v = np.float32(self.s.vertical_exaggeration)
+            out = self.lake.apply_grid(out * v, 8 * r0 + 4, 8 * c0 + 4, 8) / v
+        return out.astype(np.float32)
 
+    def finish_block_water(self, elev: np.ndarray, i0: int, j0: int, pad: int, bp: dict, gates):
+        """finish_block with the rivers and lakes of the region's plan (bp: valleys.block_plan) carved in after the rock
+        relief. Returns (heights, Crest water levels or None, rivers as bytes or None, carving info)."""
         if pad:
             inner = elev[pad:-pad, pad:-pad]
             if pad == ROCK_PAD:
                 inner = inner + self.geology.rock_relief(elev, i0 - pad, j0 - pad, self.spacing)
             elev = inner
+        v = np.float32(self.s.vertical_exaggeration)
         h = elev.astype(np.float32, copy=True)
-        info = {}
-        water = inland = None
-        if cells is not None:
-            r = rivers.BlockRivers(cells, gates, bi, bj, self.spacing, self.seed, self.s.vertical_exaggeration)
-            h, water, inland = r.apply(h)
-            info = r.info
-        out = h
-        if self.s.vertical_exaggeration != 1.0:
-            out = out * np.float32(self.s.vertical_exaggeration)
+        if not self.lake.empty:  # before the carving, as the plan's ground
+            h = (self.lake.apply_block(h * v, i0, j0) / v).astype(np.float32)
+        c = valleys.carve(h, bp, gates, self.spacing, self.seed)
+        out = c["height"] * v
         if not self.lake.empty:
             out = self.lake.apply_block(out, i0, j0)
-        levels = None if water is None else rivers.level_map(out, water, inland, self.s.vertical_exaggeration)
-        return out.astype(np.float32), levels, info
+        out = out.astype(np.float32)
+        water = np.where(np.isfinite(c["lakes"]), c["lakes"], c["river"]) * v
+        levels = valleys.level_map(out, water, c["inland"])
+        lines = valleys.pack_lines(c["lines"], float(v)) if c["lines"] else None
+        return out, levels, lines, c["info"]
 
 
 @functools.lru_cache(maxsize=None)

@@ -45,6 +45,10 @@ class ClimateTable:
         self.coast_nodes = np.asarray(d["coast_nodes"], dtype=np.float64)
         self.fetch_nodes = np.asarray(d["fetch_nodes"], dtype=np.float64)
         self.geo = {k: np.asarray(v["coast_fetch"], dtype=np.float64) for k, v in d["vars"].items()}
+        rt = d["rain_by_temp"]
+        self.rain_temps = np.array(rt["temp"], dtype=np.float64)
+        self.rain_ours = np.log(np.array(rt["ours"], dtype=np.float64))
+        self.rain_earth = np.log(np.array(rt["earth"], dtype=np.float64))
         self.band_median = {k: np.asarray(v["band_median"], dtype=np.float64) for k, v in d["vars"].items()}
         self.band_iqr = {k: np.asarray(v["band_iqr"], dtype=np.float64) for k, v in d["vars"].items()}
         self.raw = d["raw"]
@@ -69,6 +73,23 @@ class ClimateTable:
         """Median and interquartile range of the variable at these latitudes (linear between the bands' centres)."""
         centres = (np.arange(self.band_median[name].size) + 0.5) * self.band_deg
         return (np.interp(lat, centres, self.band_median[name]), np.interp(lat, centres, self.band_iqr[name]))
+
+    def rain_on_earth(self, temp: np.ndarray, rain: np.ndarray) -> np.ndarray:
+        """Rain (mm) moved to the amount as rare on the Earth at that mean annual temperature as it is in our own
+        conditioning ("rain_by_temp": the noise knows nothing of temperature, so cold places got tropical rain)."""
+        r = np.log(np.maximum(np.asarray(rain, dtype=np.float64), 0.1))
+        t = np.clip(np.interp(np.asarray(temp, dtype=np.float64), self.rain_temps, np.arange(self.rain_temps.size)),
+                    0, self.rain_temps.size - 1)
+        k0 = np.minimum(np.floor(t).astype(np.int64), self.rain_temps.size - 2)
+        out = np.zeros_like(r)
+        for k in range(self.rain_temps.size):
+            w = np.where(k0 == k, 1.0 - (t - k0), np.where(k0 + 1 == k, t - k0, 0.0))
+            if not (w > 0.0).any():
+                continue
+            a, b = self.rain_ours[k], self.rain_earth[k]
+            v = np.interp(r, a, b) + 0.3 * np.maximum(r - a[-1], 0.0) + np.minimum(r - a[0], 0.0)
+            out += w * v
+        return np.exp(out)
 
 
 def _node_index(nodes: np.ndarray, x: np.ndarray) -> np.ndarray:
@@ -273,6 +294,8 @@ class Climate:
             s = self.strength
             cond[2] = cond[2] * np.exp(s * t.departure("seasonality", coast, fetch))
             cond[4] = cond[4] * np.exp(s * t.departure("rain_cv", coast, fetch))
+            if lat is None:  # the zones' own rain already goes with the temperature
+                cond[3] = cond[3] * (self.tab.rain_on_earth(cond[1], cond[3]) / np.maximum(cond[3], 0.1)) ** min(s, 1.0)
         cond[1] = np.clip(cond[1], *TEMP_RANGE)
         cond[2] = np.clip(cond[2], *SEASONALITY_RANGE)
         cond[3] = np.clip(cond[3], *RAIN_RANGE)
@@ -296,6 +319,8 @@ class Climate:
             coast, fetch = self.geography_at_cells(ci, cj, m, GRID // 2 if m == GRID else 0)
             temp = temp + self.strength * self.tab.departure("temp", coast, fetch)
             rain = rain * np.exp(self.strength * self.tab.departure("rain", coast, fetch))
+            if not self.zones:
+                rain = rain * (self.tab.rain_on_earth(temp, rain) / np.maximum(rain, 0.1)) ** min(self.strength, 1.0)
         return temp, rain
 
 

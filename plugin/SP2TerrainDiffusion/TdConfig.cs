@@ -23,6 +23,17 @@ namespace SP2TerrainDiffusion
         public static ConfigEntry<int> WaterQueue;
         public static ConfigEntry<int> WaterUploadsPerFrame;
         public static ConfigEntry<float> WaterLogSeconds;
+        public static ConfigEntry<bool> WaterPrecise;
+
+        // ---- Rivers (the narrow ones, drawn as our own ribbons) ----
+        public static ConfigEntry<bool> RiversEnabled;
+        public static ConfigEntry<float> RiversRadiusKm;
+        public static ConfigEntry<float> RiversMaxWidth;
+        public static ConfigEntry<UnityEngine.Color> RiversColor;
+        public static ConfigEntry<float> RiversOpacity;
+        public static ConfigEntry<float> RiversSmoothness;
+        public static ConfigEntry<float> RiversLift;
+        public static ConfigEntry<float> RiversLiftPerKm;
         public static ConfigEntry<bool> TestLake;
         public static ConfigEntry<float> TestLakeLevel;
         public static ConfigEntry<float> TestLakeRadius;
@@ -156,6 +167,26 @@ namespace SP2TerrainDiffusion
                 new ConfigDescription("Water textures (1 MB each) sent to the GPU per frame.", new AcceptableValueRange<int>(1, 8)));
             WaterLogSeconds = config.Bind("Water", "LogSeconds", 30f,
                 "How often the [WATER] line reports Crest's water state and our inputs (0 = only at the start).");
+            WaterPrecise = config.Bind("Water", "PreciseHeights", true,
+                "Crest keeps water heights as 32-bit floats while our lakes are around. With its usual 16 bits a lake at 3000 m is off by up " +
+                "to a metre. Costs some video memory.");
+
+            RiversEnabled = config.Bind("Rivers", "Enabled", true,
+                "Draw the rivers too narrow for the game's water as ribbons in their channels. Nothing floats on them.");
+            RiversRadiusKm = config.Bind("Rivers", "RadiusKm", 8f,
+                new ConfigDescription("Blocks closer than this to the camera get their rivers (seen only on the 30 m ground tiles).",
+                    new AcceptableValueRange<float>(1f, 40f)));
+            RiversMaxWidth = config.Bind("Rivers", "MaxWidth", 90f,
+                new ConfigDescription("Rivers at least this wide (m) are left to the game's water (the server raises it from 90 m on). Raise it to " +
+                    "draw the wide ones too when \"Rivers and waves\" is off.", new AcceptableValueRange<float>(10f, 2000f)));
+            RiversColor = config.Bind("Rivers", "Color", new UnityEngine.Color(0.07f, 0.16f, 0.19f, 1f), "Colour of the narrow rivers.");
+            RiversOpacity = config.Bind("Rivers", "Opacity", 0.88f,
+                new ConfigDescription("1 = solid.", new AcceptableValueRange<float>(0.1f, 1f)));
+            RiversSmoothness = config.Bind("Rivers", "Smoothness", 0.9f,
+                new ConfigDescription("How sharply they reflect the sky.", new AcceptableValueRange<float>(0f, 1f)));
+            RiversLift = config.Bind("Rivers", "Lift", 0.05f, "Raises the ribbons this much over the water level (m).");
+            RiversLiftPerKm = config.Bind("Rivers", "LiftPerKm", 0.8f,
+                "Raises them this much more per km from the camera, so the simplified far ground does not hide them (m).");
 
             SpawnGuardRadius = config.Bind("Spawn", "GuardRadius", 2600f,
                 "Before the aircraft is placed, terrain within this radius (metres) of the start location is built at once.");

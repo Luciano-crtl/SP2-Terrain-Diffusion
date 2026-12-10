@@ -17,7 +17,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from sp2td import blocks, hydrology as H, rivers as R  # noqa: E402
+from sp2td import blocks, drainage as D, hydrology as H, valleys as V  # noqa: E402
 from sp2td.noise import fbm  # noqa: E402
 from sp2td.pipeline import Layout  # noqa: E402
 from sp2td.settings import WorldSettings  # noqa: E402
@@ -53,24 +53,44 @@ def window(u, v, rain_mm=900.0, temp_c=14.0):
 
 
 class World:
-    """A layout, a hydrology store with tile (0, 0) and the fine land."""
+    """A layout, a hydrology store with the tiles (0, 0) and (0, 1), and the fine land."""
 
-    def __init__(self, **kw):
+    def __init__(self, tiles=((0, 0),), **kw):
         self.layout = Layout(SEED, WorldSettings(mode="ProceduralOnly", **kw))
         self.folder = Path(tempfile.mkdtemp(prefix="sp2td_hydro_"))
         self.store = H.HydroStore(self.folder, "test")
-        self.tile = H.compute_tile(self.layout, 0, 0, window(0, 0))
-        self.store.put(0, 0, self.tile)
+        for u, v in tiles:
+            self.store.put(u, v, H.compute_tile(self.layout, u, v, window(u, v)))
+        self.tile = self.store.tile(0, 0)
 
-    def block(self, bi, bj, gates):
+    def plans(self):
+        """A fresh plan store with the 240 m ground of the regions (0, 0) and (0, 1) and around them."""
+        plans = D.PlanStore(Path(tempfile.mkdtemp(prefix="sp2td_plans_")))
+        n = np.arange(D.GROUND)
+        for a in range(-1, 3):
+            for b in range(-1, 5):
+                i = (D.ground_start(a) + n) * D.CELL + 3.5
+                j = (D.ground_start(b) + n) * D.CELL + 3.5
+                plans.put_ground(a, b, terrain(i[:, None], j[None, :]))
+        return plans
+
+    def region(self, plans, u, v):
+        return plans.region(u, v) if plans.has_region(u, v) else D.make_region(plans, self.store, self.layout, u, v)
+
+    def block(self, bi, bj, plans, gates):
+        u, v = D.region_of(bi), D.region_of(bj)
+        self.region(plans, u, v)
+        edges = {k: plans.edge(*e) for k, e in D.region_edges(u, v).items()}
+        r, c = D.block_start(bi), D.block_start(bj)
+        ground = plans.ground_window(r - V.M, r + D.SIDE + V.M, c - V.M, c + D.SIDE + V.M)
+        bp = V.block_plan(plans.region(u, v), edges, ground, bi, bj)
         pad = self.layout.block_pad
         i0, j0 = blocks.origin(bi, bj)
         n = blocks.SAMPLES
         ii = np.arange(i0 - pad, i0 + n + pad)
         jj = np.arange(j0 - pad, j0 + n + pad)
         elev = terrain(ii[:, None], jj[None, :]).astype(np.float32)
-        cells = self.store.cells(2 * bi - 4, 2 * bi + 4, 2 * bj - 4, 2 * bj + 4)
-        return self.layout.finish_block_water(elev, i0, j0, pad, cells, gates, bi, bj)
+        return self.layout.finish_block_water(elev, i0, j0, pad, bp, gates)
 
     def close(self):
         shutil.rmtree(self.folder, ignore_errors=True)
@@ -166,64 +186,109 @@ class CoarseDrainage(unittest.TestCase):
         self.assertLessEqual(bad, max(1, cross // 10), (bad, cross))
 
 
-class Blocks(unittest.TestCase):
+class Regions(unittest.TestCase):
+    """The regions' plans (drainage.py) and the blocks carved from them (valleys.py)."""
+
+    KEYS = [(0, 2), (0, 3), (0, 4), (1, 3), (1, 4)]  # the border between regions (0, 0) and (0, 1) runs between 3 and 4
+
     @classmethod
     def setUpClass(cls):
-        cls.w = World()
+        cls.w = World(tiles=((0, 0), (0, 1)))
+        cls.made = [cls.carve(cls.KEYS), cls.carve(cls.KEYS[::-1])]
 
     @classmethod
     def tearDownClass(cls):
         cls.w.close()
+        for plans, gates, _ in cls.made:
+            shutil.rmtree(plans.folder, ignore_errors=True)
+            shutil.rmtree(gates.path.parent, ignore_errors=True)
 
-    def carve(self, order):
+    @classmethod
+    def carve(cls, order):
+        plans = cls.w.plans()
         gates = H.GateStore(Path(tempfile.mkdtemp(prefix="sp2td_gates_")))
-        out = {}
-        for k in order:
-            out[k] = self.w.block(*k, gates)
-        shutil.rmtree(gates.path.parent, ignore_errors=True)
-        return out
+        return plans, gates, {k: cls.w.block(*k, plans, gates) for k in order}
+
+    def test_plans_do_not_depend_on_order(self):
+        for uv in ((0, 0), (0, 1)):
+            a, b = (m[0].region(*uv) for m in self.made)
+            for k in a:
+                np.testing.assert_array_equal(a[k], b[k], err_msg=f"{uv} {k}")
+
+    def test_plan_flows_down(self):
+        """The water follows the receivers down to an exit, a lake or the sea; the discharge is the sum of what comes in."""
+        p = self.made[0][0].region(0, 0)
+        i, j = np.nonzero((p["rcv"] >= 0) & (p["q"] >= D.Q_MIN))
+        d = np.array(H.D8)[p["rcv"][i, j]]
+        a, b = i + d[:, 0], j + d[:, 1]
+        river = (p["kind"][i, j] == 0) & (p["kind"][a, b] == 0)
+        rise = p["level"][a, b] - p["level"][i, j]
+        self.assertLessEqual(float(rise[river].max()), 0.01)
+        self.assertLessEqual(float(rise.max()), 2.0)  # a lake's level is rounded for Crest (half_level)
+        self.assertTrue(np.all(p["q"][a, b][river] >= p["q"][i, j][river] * 0.999))
+
+    def test_borders_agree(self):
+        """Both regions take the same crossings of their border, as the border's own plan has them."""
+        plans = self.made[0][0]
+        gates = plans.edge("v", 0, 1)["gates"]
+        self.assertGreater(len(gates), 3)
+        west, east = plans.region(0, 0), plans.region(0, 1)
+        for a, b, d, q, lo, hi, _ in gates:
+            self.assertLessEqual(lo, hi)
+            src, dst = ((west, D.N - 1, a), (east, 0, b)) if d > 0 else ((east, 0, a), (west, D.N - 1, b))
+            self.assertGreaterEqual(dst[0]["q"][int(dst[2]), dst[1]], q * 0.999)  # the water comes in
+            self.assertEqual(src[0]["rcv"][int(src[2]), src[1]], -1)  # and leaves the other region there
 
     def test_seams_and_order(self):
-        """Neighbouring blocks match exactly on their shared edges, whichever is made first, and give the same land."""
-        keys = [(0, 0), (0, 1), (1, 0), (1, 1)]
-        a = self.carve(keys)
-        b = self.carve(keys[::-1])
-        for k in keys:
+        """Neighbouring blocks match exactly on their shared edges, also across regions, whichever is made first."""
+        a, b = (m[2] for m in self.made)
+        for k in self.KEYS:
             np.testing.assert_array_equal(a[k][0], b[k][0], err_msg=str(k))
         for x in (a, b):
-            np.testing.assert_array_equal(x[(0, 0)][0][:, -1], x[(0, 1)][0][:, 0])
-            np.testing.assert_array_equal(x[(1, 0)][0][:, -1], x[(1, 1)][0][:, 0])
-            np.testing.assert_array_equal(x[(0, 0)][0][-1, :], x[(1, 0)][0][0, :])
-            np.testing.assert_array_equal(x[(0, 1)][0][-1, :], x[(1, 1)][0][0, :])
-        carved = sum(x[2].get("riverPx", 0) for x in a.values())
-        self.assertGreater(carved, 100)
+            for p, q in (((0, 2), (0, 3)), ((0, 3), (0, 4)), ((1, 3), (1, 4))):
+                np.testing.assert_array_equal(x[p][0][:, -1], x[q][0][:, 0], err_msg=f"{p} {q}")
+            for p, q in (((0, 3), (1, 3)), ((0, 4), (1, 4))):
+                np.testing.assert_array_equal(x[p][0][-1, :], x[q][0][0, :], err_msg=f"{p} {q}")
+        self.assertGreater(sum(x[3].get("riverPx", 0) for x in a.values()), 500)
 
-    def test_rivers_flow_down(self):
-        """Along every river tree in a block the water level never rises downstream."""
-        old = R.BlockRivers.apply
-        trees = []
+    def test_rivers_flow_down_and_have_banks(self):
+        """A river's level never rises downstream, and the ground beside it is above it."""
+        for k, (h, _, data, _) in self.made[0][2].items():
+            lines = V.unpack_lines(data)
+            self.assertTrue(lines)
+            wet = np.zeros(h.shape, dtype=bool)
+            for a in lines:
+                self.assertTrue(np.all(np.diff(a[:, 2]) <= 1e-3), k)
+                wet[a[:, 0].astype(int), a[:, 1].astype(int)] = True
+            level = np.full(h.shape, np.nan)
+            width = np.zeros(h.shape)
+            for a in lines:
+                level[a[:, 0].astype(int), a[:, 1].astype(int)] = a[:, 2]
+                width[a[:, 0].astype(int), a[:, 1].astype(int)] = a[:, 3]
+            from scipy import ndimage
+            d, (ii, jj) = ndimage.distance_transform_edt(~wet, return_indices=True)
+            half = np.maximum(width[ii, jj] / 60.0, 0.5)
+            beside = (d > half) & (d <= half + 0.55)  # the sample beside the bed is just under the water
+            beside[[0, -1]] = beside[:, [0, -1]] = False  # the edge lines only know their gates
+            self.assertLess(np.mean(h[beside] > level[ii, jj][beside]), 0.001, k)
+            ring = (d > half + 0.6) & (d <= half + 1.5)
+            self.assertLess(np.mean(h[ring] < level[ii, jj][ring] + 0.5), 0.02, k)
 
-        def spy(self_, h):
-            self_.debug = trees
-            return old(self_, h)
-
-        R.BlockRivers.apply = spy
-        try:
-            self.carve([(0, 0), (0, 1)])
-        finally:
-            R.BlockRivers.apply = old
-        self.assertTrue(trees)
-        for order, par, L, river in trees:
-            p = order[river[order]]
-            r = par[p]
-            ok = r >= 0
-            self.assertTrue(np.all(L[p[ok]] >= L[r[ok]] - 1e-6))
+    def test_lines_meet_at_the_edges(self):
+        """A river leaving a block by an edge enters the next one at the same point and level."""
+        ends = {}
+        for k in ((0, 3), (0, 4)):
+            col = 512 if k == (0, 3) else 0
+            ends[k] = {(int(p[0]), round(float(p[2]), 3)) for a in V.unpack_lines(self.made[0][2][k][2]) for p in a
+                       if int(p[1]) == col}
+        self.assertTrue(ends[(0, 3)])
+        self.assertEqual(ends[(0, 3)], ends[(0, 4)])
 
     def test_half_level(self):
         """Lake levels are rounded so Crest's half-float water level holds the exaggerated level exactly."""
         for v in (1.0, 1.37, 2.5):
             for L in (12.3, 611.7, 1500.2, 3333.3):
-                q = R.half_level(L, v)
+                q = float(D.half_level(L, v))
                 self.assertEqual(np.float32(q * v), np.float32(np.float16(q * v)))
                 self.assertLessEqual(abs(q - L) * v, 4.0)
 
@@ -233,13 +298,13 @@ class Blocks(unittest.TestCase):
         water[1, 2] = 2.0  # a pond at +2 m where the ground is -5 m (inland)
         inland = np.zeros(h.shape, dtype=bool)
         inland[0, 2] = inland[1, 2] = True
-        lv = R.level_map(h, water, inland, 1.0)
+        lv = V.level_map(h, water, inland)
         self.assertEqual(lv[0, 1], 0.0)  # sea
         self.assertLess(lv[0, 2], h[0, 2])  # dry inland basin stays dry
         self.assertEqual(lv[1, 2], 2.0)
         dry = np.isnan(water) & ~((h < 0) & ~inland)
-        self.assertTrue(np.all(lv[dry] <= h[dry] - R.LAND_MARGIN + 1e-6))
-        self.assertIsNone(R.level_map(h, np.full(h.shape, np.nan), np.zeros(h.shape, dtype=bool), 1.0))
+        self.assertTrue(np.all(lv[dry] <= h[dry] - V.LAND_MARGIN + 1e-6))
+        self.assertIsNone(V.level_map(h, np.full(h.shape, np.nan), np.zeros(h.shape, dtype=bool)))
 
 
 class MapWater(unittest.TestCase):
@@ -255,9 +320,11 @@ class MapWater(unittest.TestCase):
         store = blocks.BlockStore(cls.folder, {"k": 1})
         store.open()
         gates = H.GateStore(cls.folder)
+        cls.plans = cls.w0.plans()
         for bi, bj in [(0, 0), (0, 1), (1, 0), (1, 1)]:
-            h, lv, _ = cls.w0.block(bi, bj, gates)
+            h, lv, lines, _ = cls.w0.block(bi, bj, cls.plans, gates)
             store.write_water(bi, bj, lv)
+            store.write_rivers(bi, bj, lines)
             store.write(bi, bj, h)
         state = M.MapState(cls.folder, "d")
         win = window(0, 0)
@@ -270,7 +337,7 @@ class MapWater(unittest.TestCase):
         cls.jobs = []
         cls.server = types.SimpleNamespace(map_job=lambda w, kind, u, v: cls.jobs.append((kind, u, v)) or 1)
         cls.w = types.SimpleNamespace(layout=cls.w0.layout, spacing=cls.w0.layout.spacing, map=state,
-                                      hydro=cls.w0.store, store=store, settings=cls.w0.layout.s, id="t")
+                                      hydro=cls.w0.store, plans=cls.plans, store=store, settings=cls.w0.layout.s, id="t")
 
     @classmethod
     def tearDownClass(cls):
@@ -291,9 +358,10 @@ class MapWater(unittest.TestCase):
         water, _ = self.image("water", 5, -1, -1)
         self.assertGreater(self.count(water, self.M.RIVER_RGB), 50)
         self.assertFalse(np.array_equal(terrain, water))  # runoff colours the ground
-        close, _ = self.image("terrain", 2, 0, 0)  # the blocks' own water
-        self.assertGreater(self.count(close, self.M.LAKE_RGB[H.OPEN]), 0)
-        self.assertEqual(self.count(close, self.M.RIVER_RGB), 0)
+        close, _ = self.image("terrain", 2, 0, 0)  # the blocks' own rivers
+        self.assertGreater(self.count(close, self.M.RIVER_RGB), 50)
+        plan, _ = self.image("terrain", 3, -1, -1)  # no blocks there: the region's plan
+        self.assertGreater(self.count(plan, self.M.RIVER_RGB), 50)
 
     def test_missing_tiles_queue_jobs(self):
         before = len(self.jobs)

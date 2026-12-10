@@ -90,6 +90,7 @@ namespace SP2TerrainDiffusion.Water
                 nextSelect = now + 0.5f;
                 Select(camera, now);
                 KeepHeights();
+                if (TdConfig.WaterPrecise.Value && CrestWater.LevelsOn) CrestWater.UsePrecision();
                 Report(now);
             }
         }
@@ -99,7 +100,7 @@ namespace SP2TerrainDiffusion.Water
         private static long Key(int bi, int bj) => ((long)bi << 32) ^ (uint)bj;
 
         // Distance from p (absolute x/z) to block (bi, bj)'s square.
-        private static float Distance(int bi, int bj, Vector2 p)
+        internal static float Distance(int bi, int bj, Vector2 p)
         {
             float s = BlockTerrain.Spacing;
             float half = BlockTerrain.Block / 2 * s;
@@ -109,7 +110,7 @@ namespace SP2TerrainDiffusion.Water
             return Mathf.Sqrt(dx * dx + dz * dz);
         }
 
-        private bool NearVanilla(int bi, int bj)
+        internal static bool NearVanilla(HybridMask mask, int bi, int bj)
         {
             if (mask == null) return false;
             float s = BlockTerrain.Spacing, size = BlockTerrain.Block * s, margin = 2000f;
@@ -141,7 +142,7 @@ namespace SP2TerrainDiffusion.Water
                 Entry e;
                 if (!entries.TryGetValue(key, out e))
                 {
-                    if (NearVanilla(bi, bj)) continue;
+                    if (NearVanilla(mask, bi, bj)) continue;
                     entries[key] = e = new Entry { Bi = bi, Bj = bj };
                 }
                 if (e.Reading != null || e.Ready != null || e.Input != null || e.None || now < e.RetryAt) continue;
@@ -328,6 +329,7 @@ namespace SP2TerrainDiffusion.Water
             }
             entries.Clear();
             uploads.Clear();
+            CrestWater.RestorePrecision();
             return n;
         }
     }

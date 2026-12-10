@@ -10,8 +10,9 @@ Files, in <world folder>/blocks:
     key.json        what generated them (seed, model, decoder tiling); blocks of another key are deleted on open
     b_<bi>_<bj>.f32 raw little-endian float32, (BLOCK+1)^2 values, row-major (north row first)
     l_<bi>_<bj>.f32 the low-resolution grid (LOWRES^2, every LOW_STEP px) from the latents, for blocks not decoded yet
-    v_<bi>_<bj>.f32 the water level Crest should use at each sample of the block (rivers.level_map), written before the
+    v_<bi>_<bj>.f32 the water level Crest should use at each sample of the block (valleys.level_map), written before the
                     block; v_<bi>_<bj>.none instead when that is the plain sea level everywhere
+    r_<bi>_<bj>.bin the block's rivers as lines (valleys.pack_lines), written before the block; missing = none
 and <world folder>/spawn.json, the start point picked on land.
 """
 from __future__ import annotations
@@ -71,7 +72,8 @@ class BlockStore:
                 stored = None
         if stored != self.key:
             for f in (list(self.folder.glob("b_*.f32")) + list(self.folder.glob("l_*.f32"))
-                      + list(self.folder.glob("v_*.f32")) + list(self.folder.glob("v_*.none"))):
+                      + list(self.folder.glob("v_*.f32")) + list(self.folder.glob("v_*.none"))
+                      + list(self.folder.glob("r_*.bin"))):
                 f.unlink()
                 removed += 1
             if self.spawn_path.exists():
@@ -128,6 +130,21 @@ class BlockStore:
         if self.water_path(bi, bj, True).exists():
             return None, "none"
         return None, "missing"
+
+    def rivers_path(self, bi: int, bj: int) -> Path:
+        return self.folder / f"r_{bi}_{bj}.bin"
+
+    def write_rivers(self, bi: int, bj: int, data: bytes | None) -> None:
+        if data is None:
+            self.rivers_path(bi, bj).unlink(missing_ok=True)
+        else:
+            _write_atomic(self.rivers_path(bi, bj), data)
+
+    def read_rivers_bytes(self, bi: int, bj: int) -> bytes | None:
+        try:
+            return self.rivers_path(bi, bj).read_bytes()
+        except FileNotFoundError:
+            return None
 
     def read_water(self, bi: int, bj: int) -> np.ndarray | None:
         data, state = self.read_water_bytes(bi, bj)

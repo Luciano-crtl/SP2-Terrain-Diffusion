@@ -36,12 +36,12 @@ namespace SP2TerrainDiffusion.WorldMap
         private static readonly string[] WaterNames =
         {
             "Rivers", "Seasonal rivers (dry part of the year)", "Karst rivers (partly underground)", "Lakes", "Salt lakes (no outflow)",
-            "Salt flats (dry lakes)", "Not computed yet",
+            "Frozen lakes", "Not computed yet",
         };
         private static readonly Color32[] WaterColours =
         {
             new Color32(38, 92, 200, 255), new Color32(125, 168, 222, 255), new Color32(150, 120, 190, 255), new Color32(44, 98, 192, 255),
-            new Color32(58, 150, 168, 255), new Color32(226, 224, 206, 255), new Color32(150, 150, 150, 255),
+            new Color32(58, 150, 168, 255), new Color32(206, 224, 238, 255), new Color32(150, 150, 150, 255),
         };
         private static readonly int[] RunoffStops = { 0, 20, 100, 300, 700, 1500, 3000 };
         private static readonly Color32[] RunoffColours =
@@ -594,7 +594,7 @@ namespace SP2TerrainDiffusion.WorldMap
                         MiniJson.Num(w, "dischargeM3s").ToString("0.#", inv) + " m³/s";
             string lake = MiniJson.Str(w, "lake", "");
             if (lake.Length > 0)
-                text += "   " + (lake == "salt" ? "salt lake" : lake == "dry" ? "salt flat" : "lake") + " at " +
+                text += "   " + (lake == "salt" ? "salt lake" : lake == "dry" ? "salt flat" : lake == "frozen" ? "frozen lake" : "lake") + " at " +
                         MiniJson.Num(w, "lakeLevelM").ToString("0", inv) + " m";
             return text;
         }

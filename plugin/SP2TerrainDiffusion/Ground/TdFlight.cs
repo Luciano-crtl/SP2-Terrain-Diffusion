@@ -31,6 +31,7 @@ namespace SP2TerrainDiffusion.Ground
         private static HybridMask mask;
         private static Streamer streamer;
         private static WaterStreamer water;
+        private static RiverStreamer rivers;
         private static bool testLake;
         private static GameObject root;
         private static readonly List<TerrainData> testDatas = new List<TerrainData>();
@@ -106,6 +107,18 @@ namespace SP2TerrainDiffusion.Ground
                 {
                     Log.Error("[WATER] raised water stopped: " + e);
                     StopWater();
+                }
+            }
+            if (rivers != null && haveCamera)
+            {
+                try
+                {
+                    rivers.Tick(camera);
+                }
+                catch (Exception e)
+                {
+                    Log.Error("[RIVERS] stopped: " + e);
+                    StopRivers();
                 }
             }
             if (testLake)
@@ -223,12 +236,25 @@ namespace SP2TerrainDiffusion.Ground
 
         private static void StartWater()
         {
-            if (!TdConfig.WaterEnabled.Value || streamer == null) return;
+            if (streamer == null) return;
             if (!world.Hydrology)
             {
                 Log.Info("[WATER] '" + world.Name + "' has no rivers and lakes (world option off): only the sea");
                 return;
             }
+            if (TdConfig.RiversEnabled.Value)
+            {
+                try
+                {
+                    rivers = new RiverStreamer(WorldStore.FolderOf(world.Id), streamer, mask, root.transform);
+                }
+                catch (Exception e)
+                {
+                    Log.Error("[RIVERS] narrow rivers are off: " + e);
+                    rivers = null;
+                }
+            }
+            if (!TdConfig.WaterEnabled.Value) return;
             try
             {
                 if (!CrestWater.Usable) return;
@@ -239,6 +265,19 @@ namespace SP2TerrainDiffusion.Ground
                 Log.Error("[WATER] raised water is off: " + e);
                 water = null;
             }
+        }
+
+        private static void StopRivers()
+        {
+            try
+            {
+                if (rivers != null) rivers.Dispose();
+            }
+            catch (Exception e)
+            {
+                Log.Warn("[RIVERS] freeing the rivers: " + e.Message);
+            }
+            rivers = null;
         }
 
         private static int StopWater()
@@ -369,6 +408,7 @@ namespace SP2TerrainDiffusion.Ground
             ThermalSpawner.End();
             int n = 0;
             int waterInputs = StopWater();
+            StopRivers();
             if (testLake)
             {
                 try

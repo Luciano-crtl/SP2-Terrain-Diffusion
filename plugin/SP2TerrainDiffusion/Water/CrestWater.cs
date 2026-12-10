@@ -60,6 +60,44 @@ namespace SP2TerrainDiffusion.Water
             }
         }
 
+        // Crest keeps heights as 16-bit floats unless its waves are set to Precision: a lake at 1500 m is then off by up to half a metre, at
+        // 3000 m by a metre, so it floods or leaves its shore.
+        private static AnimatedWavesLod precise;
+        private static LodTextureFormatMode wasMode;
+
+        public static void UsePrecision()
+        {
+            WaterRenderer w = WaterRenderer.Instance;
+            AnimatedWavesLod waves = w != null ? w.AnimatedWavesLod : null;
+            if (waves == null || waves.TextureFormatMode == LodTextureFormatMode.Precision) return;
+            if (!ReferenceEquals(waves, precise)) wasMode = waves.TextureFormatMode;
+            precise = waves;
+            SetMode(w, LodTextureFormatMode.Precision);
+            Log.Info("[WATER] Crest's water heights set to 32-bit floats (were " + wasMode + ")");
+        }
+
+        public static void RestorePrecision()
+        {
+            WaterRenderer w = WaterRenderer.Instance;
+            if (precise != null && w != null && ReferenceEquals(w.AnimatedWavesLod, precise))
+                SetMode(w, wasMode);
+            precise = null;
+        }
+
+        // Off and on again, as the game's quality setting does: the waves keep two textures in turn and Crest would make only one of them
+        // again, so the water would jump between two heights every frame. The levels follow the waves' format (Automatic) when made.
+        private static void SetMode(WaterRenderer w, LodTextureFormatMode mode)
+        {
+            AnimatedWavesLod waves = w.AnimatedWavesLod;
+            LevelLod level = w.LevelLod;
+            bool wavesOn = waves.Enabled, levelOn = level != null && level.Enabled;
+            if (levelOn) level.Enabled = false;
+            if (wavesOn) waves.Enabled = false;
+            waves.TextureFormatMode = mode;
+            if (wavesOn) waves.Enabled = true;
+            if (levelOn) level.Enabled = true;
+        }
+
         // Height of the sea in Unity coordinates (the floating origin can move it).
         public static float SeaLevelY
         {

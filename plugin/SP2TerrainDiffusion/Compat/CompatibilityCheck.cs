@@ -114,6 +114,8 @@ namespace SP2TerrainDiffusion.Compat
                 Property(waterRenderer, "Instance");
                 Property(waterRenderer, "LevelLod");
                 Property(waterRenderer, "SeaLevel");
+                Property(waterRenderer, "AnimatedWavesLod");
+                Property(Find(game, "WaveHarmonic.Crest.Lod"), "TextureFormatMode");
             }
             catch (Exception e)
             {
@@ -160,7 +162,9 @@ namespace SP2TerrainDiffusion.Compat
         {
             if (type == null) return;
             checkedCount++;
-            if (type.GetProperty(name, Any) == null) Fail("property " + type.Name + "." + name);
+            for (Type t = type; t != null; t = t.BaseType)   // static ones of a base class are not found from the class itself
+                if (t.GetProperty(name, Any | BindingFlags.DeclaredOnly) != null) return;
+            Fail("property " + type.Name + "." + name);
         }
 
         private static void Field(Type type, string name, string fieldTypeName)

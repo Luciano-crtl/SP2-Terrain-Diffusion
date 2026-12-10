@@ -158,6 +158,9 @@ namespace SP2TerrainDiffusion.Ground
 
         public int Shown => shown.Count;
 
+        // The 30 m tile (i, j) (block (i / 2, j / 2)'s quadrant) is on screen.
+        public bool IsFinestShown(int i, int j) => shown.ContainsKey(new Node(0, i, j));
+
         // ---- start --------------------------------------------------------------------------------------------------------------
 
         // First selection around p (absolute x/z). sync: everything whose data is on disk is built now (the aircraft is about to be

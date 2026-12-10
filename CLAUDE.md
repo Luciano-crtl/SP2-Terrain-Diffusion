@@ -53,7 +53,7 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   (`ProximityLoader.Terrains` + eventos Loaded/Unloaded por reflection), `SpawnGuard`.
 - `Wind/` `WindHeightmapFeeder` (janela móvel do slope wind, troca por reflection, libera 3 frames depois; `OursInstalled`),
   `ThermalSpawner`, `WindProbe`.
-- `Water/` `CrestWater` (`LevelLodInput` do Crest em modo Texture, por reflection), `WaterStreamer` (água elevada dos
+- `Water/` `RiverStreamer` (fitas dos rios estreitos, P8), `CrestWater` (`LevelLodInput` do Crest em modo Texture, por reflection), `WaterStreamer` (água elevada dos
   blocos perto da câmera), `TestLakeWater` (lago de teste). Ver P7 abaixo.
 - `WorldMap/` `MapOverlay` (mapa na tecla M: canvas uGUI próprio por cima de tudo, fundo com `MapInput` que come
   arrastar/roda/duplo clique para a câmera do jogo não mexer; tiles `RawImage` de 256² RGB24, ancestral mais grosso
@@ -61,13 +61,15 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   avião = `LocalPlayer.GlobalPosition` + `Aircraft.OrientedCenterOfMassRigidBodies.forward`; config `[Map]`).
 - `server/` (Python): `run_server.py` (entrada; com `--log` manda stdout/stderr para `server.stderr.txt`),
   `sp2td/server.py` (ThreadingHTTPServer + 1 worker de GPU com fila de prioridade; `/health`, `/world/open|close`, `/pregen`,
-  `/spawn`, `/block`, `/lowres`, `/water`, `/map/tile`, `/map/info`, `/map/probe`, `/shutdown`; API 6), `sp2td/blocks.py` (formato, cache em disco, busca do spawn). Bloco (bi,bj): pixel inicial
+  `/spawn`, `/block`, `/lowres`, `/water`, `/rivers`, `/map/tile`, `/map/info`, `/map/probe`, `/shutdown`; API 7), `sp2td/blocks.py` (formato, cache em disco, busca do spawn). Bloco (bi,bj): pixel inicial
   (bi*512-256, bj*512-256), X = j*s, Z = -i*s (s = 30 m × escala horizontal), linha 0 = norte, bordas compartilhadas. Grade baixa = amostras a cada 8 px
   (do bloco, ou do canal 4 dos latentes: pixel latente p centrado no nativo 8p+3,5; RMS 30–46 m contra o bloco).
   Layout (P6): `settings.py`, `noise.py`, `tectonics.py`, `lake.py`, `pipeline.py`; célula grossa = 256 px nativos.
   `tools/preview_layout.py` (PNGs; `--model` roda a rede), `tests/` (unittest, sem pytest no venv).
   Hidrologia (P7): `sp2td/hydrology.py` (mapa grosso; tiles `worlds/<id>/hydro/<digest>/h_u_v.npz` e `gates.txt` ao
-  lado), `sp2td/rivers.py` (rios e lagos escavados nos blocos; `blocks/v_bi_bj.f32` ou `.none` = níveis para o Crest).
+  lado), `sp2td/drainage.py` (P8: plano de rios e lagos por região de 8×8 blocos no chão de 240 m; `g_a_b.npy`,
+  `e_*.npz`, `p_u_v.npz`), `sp2td/valleys.py` (P8: vales, leitos e lagos nos blocos; `blocks/v_bi_bj.f32` ou `.none` =
+  níveis para o Crest, `blocks/r_bi_bj.bin` = linhas dos rios). O `rivers.py` da P7 saiu.
   Mapa: `sp2td/maptiles.py`. Nível L: 1 px do mapa = 2^L px nativos, tile (tx,ty) começa no pixel nativo
   (ty·256·2^L, tx·256·2^L), RGB cru com linhas sul→norte. Fonte por nível: L0 blocos, L1–3 grades baixas, L4–8 mapa grosso
   em unidades de 48² células (job `mapcoarse`, `worlds/<id>/map/<digest>/c_u_v.npy`: elevação, temperatura, chuva), L9+
@@ -282,7 +284,7 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
 - Crest para a P7: estudo em `plugin/CREST.md` (lago elevado = `LevelLodInput`; a flutuação já consulta o Crest;
   exige "Rivers and waves" ligada; plano do teste em jogo). A P7 usou o modo Texture (um input por bloco), não Geometry.
 
-- P7 hidrologia e água (09/12/2026): **servidor testado offline e com o modelo (sem o jogo); plugin só compilado** (DLL
+- P7 hidrologia e água (09/12/2026; **a escavação dos blocos foi trocada pela P8, abaixo**): **servidor testado offline e com o modelo (sem o jogo); plugin só compilado** (DLL
   copiada para o SP2_ALT, nada visto no jogo). Opção do mundo "Rivers and lakes" (`hydrology`, padrão ligada, entra na
   chave de geração; desligada = sem escavação e o mar inunda toda bacia abaixo de 0). Servidor 0.10.1, API 6,
   `GENERATOR` = "p7.6".
@@ -336,6 +338,40 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
        boia? a rampa da borda fica sob a margem?
     2. mundo com rios: tecla M, camada Water, achar um lago elevado perto e pousar;
     3. repetir com "Rivers and waves" desligada (deve avisar).
+
+- P8 hidrologia por regiões, "o terreno decide" (10/12/2026): **servidor testado offline e com o modelo (sem o jogo);
+  plugin só compilado** (DLL no SP2_ALT, nada visto no jogo). Motivo: no jogo a P7 tinha água na altura errada, rios
+  artificiais e rios cortando o terreno. Servidor 0.11.0, API 7, `GENERATOR` = "p8.0" (blocos antigos são refeitos).
+  - Região (`drainage.py`): 8×8 blocos = 512² células de 240 m, sobre a grade baixa dos latentes (4×4 tiles de chão de
+    256 células). Priority-flood, incisão das saídas, lagos, lagos terminais; bordas resolvidas sozinhas antes
+    (`solve_edge`), então as regiões vizinhas batem em qualquer ordem. O mapa grosso só dá escoamento e grandes rios.
+  - Bloco (`valleys.py`, ~0,4 s de CPU):
+    - o chão de 30 m escolhe o curso entre os portões; rios só chegam a < 4 px da borda nos portões;
+    - leito com a amostra vizinha 0,15 m sob a água (`SHOAL`): com leito de 1 amostra, 25 % da fita ficava coberta;
+    - cabos e ilhas do próprio bloco nas margens dos lagos (`SHORE`);
+    - rios ≥ 90 m (`CREST_WIDTH`) são água do Crest; os mais estreitos vão só em `r_bi_bj.bin` (int32 n de linhas; por
+      linha int32 n e n × (linha px, coluna px, nível m, largura m) float32, rio abaixo).
+  - Chuva corrigida por temperatura com o WorldClim (`ClimateTable.rain_on_earth`, sem zonas de latitude).
+  - Medido: 100 blocos salvos em 2 áreas e 21 blocos novos com o modelo, no mundo do usuário:
+    - emendas ≤ 2 mm, 0 subidas reais de nível (máx. 1e-5 m), nenhum ponto da fita coberto, testes 43/43;
+    - **1º bloco de um mundo novo ~95 s** (25 blocos em ~185 s): ~25 s do mapa grosso + 16 tiles de chão a 4 s; região
+      vizinha ~10–30 s a mais, pedida antes (`_prefetch_regions`, a 2 blocos).
+  - Mapa: rios e lagos do plano até o nível 3 (pede as regiões); acima, só os grandes rios do mapa grosso.
+  - Plugin:
+    - `Water/RiverStreamer`: fitas dos rios < 90 m, sem física, por quadrante de bloco, visíveis só com o tile L0 do
+      mesmo lugar; sobem `LiftPerKm` com a distância. Config `[Rivers]`.
+    - `[Water] PreciseHeights`: ondas do Crest em `Precision` (o nível segue). Em meia precisão o nível erra até 0,5 m a
+      1–2 km de altitude e 1 m a 2–4 km: causa provável de parte da água errada. Troca desligando e ligando os LODs
+      (`CrestWater.SetMode`), porque o Crest alterna 2 texturas e só recriaria uma.
+    - `CompatibilityCheck.Property` procura nas classes base (o aviso de `WaterRenderer.Instance` era falso).
+  - Defeitos conhecidos: alguns trechos retos perto das bordas de bloco, fundos de vale planos onde houve aterro, cortes
+    de até ~600 m em serras muito altas (p99 ~220 m).
+  - Não feito: lagos além de `[Water] RadiusKm`, correnteza e espuma, boiar em rios estreitos.
+  - Logs: `[RIVERS] rivers under 90 m ...`, `[RIVERS] n river(s), ...`, `[WATER] Crest's water heights set to 32-bit ...`;
+    servidor `[REGION] (u,v) of ...`.
+  - Teste no jogo: ver no log se o COMPAT não falta nada; pousar num lago alto (nível na margem? treme?); voar baixo
+    sobre um rio estreito (contínuo? cor? reflexo?); subir e ver a fita sumir com o tile L0; FPS com `[Rivers] Enabled`
+    ligado e desligado.
 
 ## Fatos do jogo usados (verificados no decompile)
 - Menu: `MainMenuUIScript.Start` carrega `Xml/MainMenu/MainMenuUI`; campo privado `_context` (WidgetContext);

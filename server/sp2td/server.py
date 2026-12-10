@@ -34,12 +34,12 @@ from urllib.parse import parse_qs, urlparse
 
 import numpy as np
 
-from . import backend_onnx, backend_torch, blocks, cpu, hydrology, maptiles, models, profiles
+from . import backend_onnx, backend_torch, blocks, cpu, drainage, hydrology, maptiles, models, profiles, valleys
 from .pipeline import Layout, make_pipeline_class
 from .settings import WorldSettings
 
-VERSION = "0.10.1"
-API = 6
+VERSION = "0.11.0"
+API = 7
 log = logging.getLogger("sp2td")
 
 PRIO_WORLD, PRIO_INTERACTIVE, PRIO_PREGEN, PRIO_MAP = 0, 1, 2, 3
@@ -77,6 +77,7 @@ class Job:
         self.error: str | None = None
         self.source = ""  # "disk" or "generated"
         self.seconds = 0.0
+        self.again = False  # did a part of the work: queue it again
         self.wanted_until = float("inf")  # dropped unstarted after this (time.time()) unless asked for again
 
 
@@ -99,6 +100,7 @@ class World:
         self.map = maptiles.MapState(Path(folder), self.digest)
         self.hydro = hydrology.HydroStore(Path(folder), self.digest) if settings.hydrology > 0 else None
         self.gates = hydrology.GateStore(self.hydro.folder) if self.hydro is not None else None
+        self.plans = drainage.PlanStore(self.hydro.folder) if self.hydro is not None else None
 
 
 class Server:
@@ -244,6 +246,8 @@ class Server:
             return self._run_mapcoarse(w, job)
         if job.kind == "hydro":
             return self._run_hydro(w, job)
+        if job.kind == "region":
+            return self._run_region(w, job)
         if job.kind != "block":
             raise RuntimeError(f"unknown job {job.kind}")
         if w.store.has(job.bi, job.bj):
@@ -251,12 +255,13 @@ class Server:
             return
         self._ensure_pipeline(w)
         t = time.perf_counter()
-        elev, levels, info = self._generate(w, job.bi, job.bj)
+        elev, levels, lines, info = self._generate(w, job.bi, job.bj)
         with self.cond:
             if self.world is not w:
                 raise WorldClosed("the world was closed while generating")
             if w.hydro is not None:
                 w.store.write_water(job.bi, job.bj, levels)
+                w.store.write_rivers(job.bi, job.bj, lines)
             w.store.write(job.bi, job.bj, elev)
         dt = time.perf_counter() - t
         self.stats["generated"] += 1
@@ -264,12 +269,10 @@ class Server:
         d = blocks.describe(elev)
         water = ""
         if w.hydro is not None:
-            water = (f"; water: {info.get('rivers', 0)} river tree(s), {info.get('riverPx', 0)} river px, "
-                     f"{info.get('lakePx', 0)} lake px, {info.get('gates', 0)} gate(s); {info.get('repaired', 0)} lowered "
-                     f"to the water coming in (up to {info.get('repairedM', 0)} m), {info.get('ponds', 0)} pond(s) "
-                     f"({info.get('pondPx', 0)} px), {info.get('sinks', 0)} sink(s) before a higher exit (up to "
-                     f"{info.get('sinkM', 0)} m), {info.get('ridges', 0)} under a ridge"
+            water = (f"; water: {info.get('rivers', 0)} river(s), {info.get('riverPx', 0)} river px, "
+                     f"{info.get('lakePx', 0)} lake px, {info.get('gates', 0)} gate(s), cut up to {info.get('cutM', 0)} m"
                      f"{'' if levels is not None else '; sea level only'}")
+            self._prefetch_regions(w, job.bi, job.bj)
         log.info("[GEN] block (%d,%d) of %s in %.2fs: %.0f..%.0f m, %.0f%% land%s", job.bi, job.bj, w.id, dt, d["min"],
                  d["max"], d["land"] * 100, water)
         job.source = "generated"
@@ -329,17 +332,94 @@ class Server:
                  f"; {units} map unit(s) kept" if units else "")
         self.stats["hydroTiles"] = self.stats.get("hydroTiles", 0) + 1
 
-    def _hydro_cells(self, w: World, bi: int, bj: int):
-        """The hydrology cells around a block (rivers.WIN^2 from cell (2 bi - 4, 2 bj - 4)), computing missing tiles."""
-        if w.hydro is None:
-            return None
-        from . import rivers
+    # --- regions (drainage.py): where the rivers and lakes of 8 x 8 blocks run ---------------------------------------
 
-        ci0, cj0 = 2 * bi - 4, 2 * bj - 4
-        for u, v in w.hydro.missing(ci0, ci0 + rivers.WIN, cj0, cj0 + rivers.WIN):
-            self._ensure_pipeline(w)
-            self._hydro_tile(w, u, v)
-        return w.hydro.cells(ci0, ci0 + rivers.WIN, cj0, cj0 + rivers.WIN)
+    def _region_step(self, w: World, u: int, v: int, tiles: int | None = None) -> bool:
+        """One step (tiles: at most that many tiles; None = all of it) towards the plan of region (u, v). True when the
+        plan is there."""
+        if w.plans.has_region(u, v):
+            return True
+        self._ensure_pipeline(w)
+        left = tiles if tiles is not None else 1 << 30
+        for a, b in w.hydro.missing(*drainage.cells_needed(u, v)):
+            if left <= 0:
+                return False
+            self._hydro_tile(w, a, b)
+            left -= 1
+        for a, b in w.plans.missing_ground(u, v):
+            if left <= 0:
+                return False
+            self._ground_tile(w, a, b)
+            left -= 1
+        if left <= 0:
+            return False
+        t = time.perf_counter()
+        plan = drainage.make_region(w.plans, w.hydro, w.layout, u, v)
+        i = plan["info"]
+        log.info("[REGION] (%d,%d) of %s in %.1fs: %d km of rivers (largest %.0f m3/s), %d lake(s) (%.0f km2), %d border "
+                 "crossing(s); %d river(s) lost at the border, %d terminal lake(s), %d climbing", u, v, w.id,
+                 time.perf_counter() - t, i["riverKm"], i["largest"], i["lakes"], i["lakeKm2"], i["gates"],
+                 i["lostExits"], i["sinks"], i["climbs"])
+        self.stats["regions"] = self.stats.get("regions", 0) + 1
+        return True
+
+    def _ground_tile(self, w: World, a: int, b: int):
+        """The 240 m ground of a tile from the latents' low-frequency channel (no decoding)."""
+        import torch
+
+        n = drainage.GROUND
+        r0, c0 = drainage.ground_start(a), drainage.ground_start(b)
+        t = time.perf_counter()
+
+        def make():
+            with torch.no_grad():
+                lat = w.pipeline.latents[:, r0:r0 + n, c0:c0 + n]
+            lat = lat.detach().float().cpu()
+            sq = (lat[4] / lat[-1]).numpy() * 38.6 - 31.4  # as _lowres
+            return np.sign(sq) * sq * sq
+
+        low = self._checked(w, f"ground tile ({a},{b})", make)
+        with self.cond:
+            if self.world is not w:
+                raise WorldClosed("the world was closed while generating")
+        w.plans.put_ground(a, b, w.layout.plan_ground(low, r0, c0))
+        self.stats["groundTiles"] = self.stats.get("groundTiles", 0) + 1
+        log.info("[REGION] ground tile (%d,%d) of %s in %.1fs: %.0f..%.0f m", a, b, w.id, time.perf_counter() - t,
+                 float(low.min()), float(low.max()))
+
+    def _run_region(self, w: World, job: Job):
+        """A region's plan a couple of tiles at a time: the rest goes back to the queue, behind what the flight wants."""
+        if w.plans is None or w.plans.has_region(job.bi, job.bj):
+            job.source = "disk"
+            return
+        job.again = not self._region_step(w, job.bi, job.bj, 2)
+        job.source = "generated"
+
+    def _prefetch_regions(self, w: World, bi: int, bj: int, near: int = 2):
+        """Plans the regions within `near` blocks ahead of time (a new region costs several seconds of GPU)."""
+        for u in {drainage.region_of(bi - near), drainage.region_of(bi + near)}:
+            for v in {drainage.region_of(bj - near), drainage.region_of(bj + near)}:
+                if not w.plans.has_region(u, v):
+                    self.block_job(w, u, v, PRIO_PREGEN, order=-1.0, kind="region")
+
+    def _block_plan(self, w: World, bi: int, bj: int, make: bool = True) -> dict | None:
+        """The region's plan around a block (valleys.block_plan); None without rivers or, when not to make it, without
+        a plan."""
+        if w.plans is None:
+            return None
+        u, v = drainage.region_of(bi), drainage.region_of(bj)
+        if make:
+            self._region_step(w, u, v)
+        plan = w.plans.region(u, v)
+        edges = {k: w.plans.edge(*e) for k, e in drainage.region_edges(u, v).items()}
+        m = valleys.M
+        r, c = drainage.block_start(bi), drainage.block_start(bj)
+        ground = w.plans.ground_window(r - m, r + drainage.SIDE + m, c - m, c + drainage.SIDE + m)
+        if plan is None or ground is None or any(e is None for e in edges.values()):
+            if make:
+                raise RuntimeError(f"region ({u},{v}): its files are missing")
+            return None
+        return valleys.block_plan(plan, edges, ground, bi, bj)
 
     def _run_lowres(self, w: World, job: Job):
         if w.store.has(job.bi, job.bj) or w.store.has_lowres(job.bi, job.bj):
@@ -468,11 +548,11 @@ class Server:
         cols = (j0 + k * blocks.LOW_STEP - (lc - 1) / 2.0) / lc - c0
         rr, cc = np.meshgrid(rows, cols, indexing="ij")
         sq = ndimage.map_coordinates(lowfreq.astype(np.float64), [rr, cc], order=1, mode="nearest")
-        cells = self._hydro_cells(w, bi, bj)
-        return w.layout.finish_grid((np.sign(sq) * sq * sq).astype(np.float32), i0, j0, blocks.LOW_STEP, cells)
+        bp = self._block_plan(w, bi, bj, make=False)  # its lakes when the region is planned already: never waits for it
+        return w.layout.finish_grid((np.sign(sq) * sq * sq).astype(np.float32), i0, j0, blocks.LOW_STEP, bp)
 
     def _generate(self, w: World, bi: int, bj: int):
-        """(heights, water levels or None, carving info) of a block."""
+        """(heights, water levels or None, rivers or None, carving info) of a block."""
         return self._checked(w, f"block ({bi},{bj})", lambda: self._get(w, bi, bj), lambda a: a[0])
 
     def _checked(self, w: World, what: str, make, elev_of=lambda a: a):
@@ -502,7 +582,7 @@ class Server:
     def _get(self, w: World, bi: int, bj: int):
         import torch
 
-        cells = self._hydro_cells(w, bi, bj)
+        bp = self._block_plan(w, bi, bj)
         i0, j0 = blocks.origin(bi, bj)
         n = blocks.SAMPLES
         pad = w.layout.block_pad
@@ -512,13 +592,16 @@ class Server:
         if elev.shape != (n + 2 * pad, n + 2 * pad):
             raise RuntimeError(f"pipeline returned {elev.shape}, expected {(n + 2 * pad, n + 2 * pad)}")
         t0 = time.perf_counter()
-        out = w.layout.finish_block_water(elev, i0, j0, pad, cells, w.gates, bi, bj)
+        if bp is None:
+            out = w.layout.finish_block(elev, i0, j0, pad), None, None, {}
+        else:
+            out = w.layout.finish_block_water(elev, i0, j0, pad, bp, w.gates)
         self.stats["finishSeconds"] = round(self.stats.get("finishSeconds", 0.0) + time.perf_counter() - t0, 3)
         return out
 
     def _finish(self, job: Job):
         w = self.world
-        if job.kind in ("block", "lowres", "mapcoarse", "hydro"):
+        if job.kind in ("block", "lowres", "mapcoarse", "hydro", "region"):
             key = (job.world_id, job.kind, job.bi, job.bj)
             with self.cond:
                 if self.pending.get(key) is job:
@@ -544,6 +627,10 @@ class Server:
                 except Exception as e:
                     log.warning("[SPAWN] search failed: %s", e)
         job.done.set()
+        if job.again and not job.error and w is not None and w.id == job.world_id and job.wanted_until > time.time():
+            ttl = None if job.wanted_until == float("inf") else job.wanted_until - time.time()
+            self.block_job(w, job.bi, job.bj, PRIO_PREGEN if ttl is None else PRIO_MAP,
+                           order=-1.0 if ttl is None else -time.time(), kind=job.kind, ttl=ttl)
 
     def _try_spawn(self, w: World):
         """Nearest block first: the first one with good land (1 km of land around a flat point) gives the spawn. Once
@@ -744,6 +831,8 @@ def make_handler(server: Server):
                     return self._lowres(q)
                 if url.path == "/water":
                     return self._water(q)
+                if url.path == "/rivers":
+                    return self._rivers(q)
                 if url.path == "/map/tile":
                     return self._map_tile(q)
                 if url.path == "/map/probe":
@@ -820,6 +909,24 @@ def make_handler(server: Server):
             self.send_header("X-Water", state)
             self.end_headers()
             self.wfile.write(data)
+
+        def _rivers(self, q: dict):
+            """A block's rivers as lines (valleys.pack_lines: row px, column px, level m, width m; downstream): 204 when it
+            has none, 404 while the block is not generated."""
+            w = self._world(q.get("world"))
+            if w is None:
+                return
+            bi, bj = int(q["bi"]), int(q["bj"])
+            if not w.store.has(bi, bj):
+                return self._json(404, {"error": "block not generated"})
+            data = w.store.read_rivers_bytes(bi, bj)
+            self.send_response(204 if data is None else 200)
+            if data is not None:
+                self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(data or b"")))
+            self.end_headers()
+            if data is not None:
+                self.wfile.write(data)
 
         def _lowres(self, q: dict):
             """A block's low-resolution grid: from the block itself when it exists (exactly its samples), else from the
