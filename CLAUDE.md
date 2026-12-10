@@ -405,11 +405,14 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   - `OrtNet._wait_asleep`: o `session.run` do DirectML gira um núcleo a 100 % esperando a GPU (a opção
     `ep.dml.enable_cpu_sync_spinning` não muda nada); com a saída presa na GPU dorme `GPU_SLEEP` do tempo esperado: ~2 %.
   - 25 blocos numa área nova (fp16): 131–139 s -> 72–76 s; CPU do processo 89 -> 39 s.
-  - `[Server] Precision` (fp32 padrão | fp16), entra na chave do mundo só quando fp16 (troca = blocos refeitos). A rede
+  - `[Server] Precision` (fp16 padrão desde 10/12/2026, ok do usuário | fp32), entra na chave do mundo só quando fp16 (troca =
+    blocos refeitos; mundos salvos em fp32 são gerados de novo). A rede
     grossa fica em fp32.
   - Comparação a 30 m, 184×184 km, contra fp32: fp16 |dH| p50/p99 2,3/46 m, planície 0,2/10 m, mesma rugosidade; int8
     4,0/38 m com textura diagonal fina em encostas lisas; fp8 parecido. Tempo por chamada base/decoder: fp32 55/153 ms, fp16
-    36/118, int8 real (QDQ) 82/186. int8/fp8 descartados (mais lentos; RDNA3 não tem fp8).
+    36/118, int8 com convolução inteira (`QLinearConv`) 102/296. O QDQ (82/186) não rodava convolução inteira: sem
+    `QuantizeLinear` na saída o ORT mantém `Conv` float e descompacta os pesos a cada chamada. int8/fp8 descartados (mais
+    lentos; RDNA3 não tem fp8).
   - Potência (144 blocos): fp32 81 J/bloco e 336 W de pico; fp16 49 J/bloco e 193 W. Mas no servidor completo o fp16 ainda
     teve 5–8 picos >= 215 W (máx. 310), sempre nos tiles de chão (rajadas curtas da rede base): reduz, não elimina.
     Encher as pausas não reduziu os saltos no servidor real. Limite por software: clock máximo pelo driver (ADL

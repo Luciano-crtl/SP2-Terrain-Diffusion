@@ -68,7 +68,7 @@ namespace SP2TerrainDiffusion
         public static ConfigEntry<int> ServerFinishJobs;
         public static ConfigEntry<string> ServerPrecision;
         // What the server understands, whatever was typed.
-        public static string Precision => ServerPrecision.Value.Trim().ToLowerInvariant() == "fp16" ? "fp16" : "fp32";
+        public static string Precision => ServerPrecision.Value.Trim().ToLowerInvariant() == "fp32" ? "fp32" : "fp16";
         public static ConfigEntry<int> ServerMapJobs;
         public static ConfigEntry<int> PregenRadius;
         public static ConfigEntry<float> ServerStartTimeout;
@@ -231,8 +231,8 @@ namespace SP2TerrainDiffusion
             ServerFinishJobs = config.Bind("Server", "FinishJobs", 2,
                 "Blocks the server finishes on the CPU (rock relief, rivers, files) at the same time, beside the thread that feeds the GPU, so the GPU " +
                 "does not wait for them. 1..8. Read when the server starts.");
-            ServerPrecision = config.Bind("Server", "Precision", "fp32",
-                "Number format of the terrain networks: fp32 or fp16. fp16 is faster and draws less GPU power, without the highest power peaks; the " +
+            ServerPrecision = config.Bind("Server", "Precision", "fp16",
+                "Number format of the terrain networks: fp32 or fp16. fp16 is faster and draws less GPU power, with fewer power peaks; the " +
                 "ground moves by a few metres, so worlds are generated again when this changes. Read when a world is opened.");
             ServerMapJobs = config.Bind("Server", "MapCpuJobs", 1,
                 "Map tiles (key M) the server draws on the CPU at the same time, on its lowest-priority threads. 1..8. Read when the server starts.");
