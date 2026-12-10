@@ -6,7 +6,8 @@ asks Windows for the provider and compiles the network once (~10 min of CPU). Th
 bit-identical results, so the other networks keep running there.
 
 Measured on an RX 7600, per call: decoder 117 -> 79 ms, base network 33 -> 37-40 ms (slower: it stays on DirectML). The ground
-moves by 2 cm (median, at most 1.1 m), so worlds do not depend on it. int8 is slower than fp16 on MIGraphX too.
+moves by 2-5 cm (median; 25 cm at p99), but a narrow river may take another course (up to ~50 m of height there), so blocks made
+with and without it can meet in a step where a river crosses their edge: best switched before a world is made. int8 is slower than fp16 on MIGraphX too.
 
 The server never compiles: without a finished compilation for this very provider version and model it uses DirectML.
 BUG in MIGraphX 2.2611: a Softmax between two Einsum (the base network's attention) gives wrong numbers (50 % error); the same

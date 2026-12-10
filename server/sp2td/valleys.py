@@ -587,6 +587,7 @@ def carve(h: np.ndarray, bp: dict, store, px: float, seed: int) -> dict:
     slope = _slope(bp["ground"], px)
     tan = _wall(slope, bp, seed)
     cuts = _edge_cuts(ground, gates, tan, slope, px)
+    drawn = False
     if src:
         start = np.full(g.shape, np.nan, np.float32)
         want = np.full(g.size, np.nan)
@@ -610,6 +611,8 @@ def carve(h: np.ndarray, bp: dict, store, px: float, seed: int) -> dict:
             src_a = np.array(src, dtype=np.int64)
             river, q, lev, root = _courses(ground, par, order, start, src_a, np.array(src_q), np.array(src_cap), ql,
                                            want, UNDER, FILL)
+        drawn = bool(river.any())  # every spring may have been dropped (all in a lake): nothing to shape then
+    if drawn:
         for k in gates:  # exact on the edge, whatever the block made of it
             p = k["px"][0] * SAMPLES + k["px"][1]
             if river[p]:

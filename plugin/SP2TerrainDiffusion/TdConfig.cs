@@ -250,7 +250,8 @@ namespace SP2TerrainDiffusion
             ServerMigraphx = config.Bind("Server", "Migraphx", false,
                 "Run the detail network on AMD's MIGraphX instead of DirectML (~1.5x faster for that network, a few per cent overall). Needs fp16, an " +
                 "RDNA 3 or newer GPU, Windows 11 24H2 or newer and one run of server\\setup.ps1 -Migraphx install; otherwise DirectML is used. " +
-                "The ground stays the same within centimetres. Read when the server starts.");
+                "The ground stays the same within centimetres, but narrow rivers may take another course: change it before making a world, not in the middle " +
+                "of one. Worlds with the autoencoder do not use it. Read when the server starts.");
             ServerMapJobs = config.Bind("Server", "MapCpuJobs", 1,
                 "Map tiles (key M) the server draws on the CPU at the same time, on its lowest-priority threads. 1..8. Read when the server starts.");
             PregenRadius = config.Bind("Server", "PregenRadius", 2,

@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 from scipy import ndimage
@@ -287,6 +288,23 @@ class Regions(unittest.TestCase):
             self.assertGreater(len(mid), 50)
             self.assertLess(np.mean(mid <= 0.05), 0.03, k)
             self.assertLess(np.mean(side > 0.0), 0.25, k)  # bends, confluences and lakes are wider
+
+    def test_no_river_left(self):
+        """Springs but no river drawn from them (all dropped in a lake): the ground stays finite."""
+        real, calls = V._courses, []
+
+        def none(*a):
+            river, q, lev, root = real(*a)
+            calls.append(1)
+            return np.zeros_like(river), np.zeros_like(q), np.full_like(lev, np.nan), np.full_like(root, -1)
+
+        with mock.patch.object(V, "_courses", none), mock.patch.object(self.w, "every", {}):
+            plans, gates, made = self.carve([(0, 3)])
+        shutil.rmtree(plans.folder, ignore_errors=True)
+        shutil.rmtree(gates.path.parent, ignore_errors=True)
+        self.assertTrue(calls)
+        self.assertTrue(np.isfinite(made[0, 3][0]).all())
+        self.assertFalse(made[0, 3][2])
 
     def test_lines_meet_at_the_edges(self):
         """A river leaving a block by an edge enters the next one at the same point and level."""

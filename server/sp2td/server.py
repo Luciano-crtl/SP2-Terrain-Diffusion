@@ -350,6 +350,8 @@ class Server:
             elev, levels, every, lines, info = w.layout.finish_block(raw, i0, j0, pad), None, None, None, {}
         else:
             elev, levels, every, lines, info = w.layout.finish_block_water(raw, i0, j0, pad, bp, w.gates)
+        if not np.isfinite(elev).all():
+            raise RuntimeError("finishing the block gave non-finite heights; nothing saved")
         with self.cond:
             if self.world is not w:
                 raise WorldClosed("the world was closed while generating")
