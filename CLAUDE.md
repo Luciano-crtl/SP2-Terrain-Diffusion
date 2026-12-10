@@ -83,7 +83,7 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   CPU (`sp2td/cpu.py`): `run_server.py` limita os pools de threads (OMP/OPENBLAS/MKL/NUMEXPR, `--cpu-threads`, padrão 2)
   antes de importar NumPy; `server.py` aplica `--cpu-priority` (padrão `below_normal`, `SetPriorityClass`) e
   `--map-jobs` (semáforo dos renders do mapa, padrão 1; threads do mapa em `THREAD_PRIORITY_LOWEST`); sessões ORT sem
-  spinning (DML: 1 thread intra-op). Plugin: `[Server] CpuPriority`, `CpuThreads` (1..16), `MapCpuJobs` (1..8).
+  spinning (DML: 1 thread intra-op). Plugin: `[Server] CpuPriority`, `CpuThreads` (1..16), `MapCpuJobs` (1..8), `FinishJobs` (1..8), `Precision`.
 
 ## Estado das fases
 - P0 scaffold e P1 menu de Mundos: **testados no jogo em 07/12/2026** (Player-prev.log): COMPAT 27/27, 8 patches,
@@ -397,7 +397,25 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
     `[RIVERS] ribbons on/off`, `[MAP] teleport ...`, `[STREAM] n tiles built around ...`.
   - Teste no jogo: voar baixo sobre rio estreito (água do Crest? encosta nas margens? ondas calmas?), pousar hidroavião num
     rio de ~80 m, FPS com `[Rivers] Enabled` ligado/desligado; mapa: botão direito em terra, lago, mar e área nunca gerada.
+- P8.2 CPU do servidor, acabamento paralelo e fp16 (10/12/2026): **servidor medido com o modelo, sem o jogo; plugin só
+  compilado**. Servidor 0.13.0 (API 8); blocos fp32 não mudam (mesma `GENERATOR`, arquivos idênticos bit a bit).
+  - `server.py`: a thread da GPU faz só a metade de GPU de um job (`_run` devolve a metade de CPU); `_finisher` (
+    `--finish-jobs`, `[Server] FinishJobs` 2) faz relevo de rocha, rios, arquivos e planos de região, numa fila por
+    prioridade; `FINISH_AHEAD` limita a espera; `done_lock` antes de `cond`.
+  - `OrtNet._wait_asleep`: o `session.run` do DirectML gira um núcleo a 100 % esperando a GPU (a opção
+    `ep.dml.enable_cpu_sync_spinning` não muda nada); com a saída presa na GPU dorme `GPU_SLEEP` do tempo esperado: ~2 %.
+  - 25 blocos numa área nova (fp16): 131–139 s -> 72–76 s; CPU do processo 89 -> 39 s.
+  - `[Server] Precision` (fp32 padrão | fp16), entra na chave do mundo só quando fp16 (troca = blocos refeitos). A rede
+    grossa fica em fp32.
+  - Comparação a 30 m, 184×184 km, contra fp32: fp16 |dH| p50/p99 2,3/46 m, planície 0,2/10 m, mesma rugosidade; int8
+    4,0/38 m com textura diagonal fina em encostas lisas; fp8 parecido. Tempo por chamada base/decoder: fp32 55/153 ms, fp16
+    36/118, int8 real (QDQ) 82/186. int8/fp8 descartados (mais lentos; RDNA3 não tem fp8).
+  - Potência (144 blocos): fp32 81 J/bloco e 336 W de pico; fp16 49 J/bloco e 193 W. Mas no servidor completo o fp16 ainda
+    teve 5–8 picos >= 215 W (máx. 310), sempre nos tiles de chão (rajadas curtas da rede base): reduz, não elimina.
+    Encher as pausas não reduziu os saltos no servidor real. Limite por software: clock máximo pelo driver (ADL
+    Overdrive 8, 255–3000 MHz), não aplicado: só com ok do usuário.
 - Desligamentos do PC: cortes de energia (Kernel-Power 41, BugcheckCode 0) com o modelo na GPU, um deles com o jogo fechado.
+  Mais um em 10/12 11:51, com o fp8 emulado na GPU (picos de 387 W).
   Antes de rodar o modelo por muito tempo: commit e log dos sensores em disco.
 
 ## Fatos do jogo usados (verificados no decompile)
