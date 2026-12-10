@@ -64,7 +64,7 @@ namespace SP2TerrainDiffusion.Worlds
             // Same world with the same settings already in hand: keep going. (New settings: open it again, the server drops the blocks.)
             List<ReservedZones.Zone> targetZones = ReservedZones.For(target);
             string targetKey = ReservedZones.GenerationKey(target, targetZones);
-            if (world != null && target.Id == WorldId && targetKey == genKey &&
+            if (world != null && target.Id == WorldId && targetKey == genKey && (world.FineGround || !target.FineGround) &&
                 (State == PregenState.Starting || State == PregenState.Running || State == PregenState.Done))
                 return;
 
@@ -212,6 +212,7 @@ namespace SP2TerrainDiffusion.Worlds
                     call = ServerApi.Post("/pregen", new Dictionary<string, object>
                     {
                         { "world", world.Id }, { "radius", Mathf.Clamp(TdConfig.PregenRadius.Value, 0, 16) },
+                        { "fineKm", world.FineGround ? TdConfig.FineKm(0) : 0f },
                     }, 10f);
                     return;
                 case Step.Starting:

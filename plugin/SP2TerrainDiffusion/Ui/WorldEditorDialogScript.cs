@@ -20,6 +20,7 @@ namespace SP2TerrainDiffusion.Ui
         private WorldDefinition draft;
         private bool isNew;
         private string originalKey = "";
+        private bool originalFine;
         private bool rebuildRequested;
 
         public override void OnWidgetInitialized(Widget widget)
@@ -35,6 +36,7 @@ namespace SP2TerrainDiffusion.Ui
             isNew = world == null;
             draft = isNew ? WorldStore.CreateDraft() : world.Clone();
             originalKey = isNew ? "" : world.GenerationKey();
+            originalFine = draft.FineGround;
             Title = isNew ? "NEW WORLD" : "EDIT WORLD";
             AddonRegistry.Refresh();
             BuildContent();
@@ -52,6 +54,7 @@ namespace SP2TerrainDiffusion.Ui
                 BuildBasics();
                 BuildAddons();
                 BuildShape();
+                BuildDetail();
                 BuildTectonicsClimate();
                 BuildCivilization();
                 BuildFooter();
@@ -147,6 +150,34 @@ namespace SP2TerrainDiffusion.Ui
                 draft.Hydrology, on => draft.Hydrology = on);
         }
 
+        private void BuildDetail()
+        {
+            builder.Header("Ground detail");
+            builder.Text("Detail network", draft.Autoencoder ? "Autoencoder" : "Diffusion decoder");
+            builder.Buttons(new List<KeyValuePair<string, Action>>
+            {
+                new KeyValuePair<string, Action>("Diffusion decoder", () => SetAutoencoder(false)),
+                new KeyValuePair<string, Action>("Autoencoder", () => SetAutoencoder(true)),
+            }, draft.Autoencoder ? 1 : 0);
+            builder.Note("", draft.Autoencoder
+                ? "Faster to generate. The same mountains and valleys, but smoother up close, most of all on plains."
+                : "The model's own network: the sharpest 30 m ground, slower to generate.");
+            builder.Toggle("TerrainSR (7.5 m ground)", "Finer ground near the aircraft: a second network (TerrainSR) turns the 30 m ground into 7.5 m, with gullies, ledges and rough slopes, also for collisions. Shores and river beds stay as they are. Costs extra GPU time in flight and more terrain to draw. Can be switched at any time: the world is not generated again.",
+                draft.FineGround, on =>
+                {
+                    draft.FineGround = on;
+                    rebuildRequested = true;
+                });
+            if (draft.Autoencoder && draft.FineGround)
+                builder.Note("", "Together they can show faint straight lines on flat ground. TerrainSR looks best with the diffusion decoder.");
+        }
+
+        private void SetAutoencoder(bool on)
+        {
+            draft.Autoencoder = on;
+            rebuildRequested = true;
+        }
+
         private void BuildTectonicsClimate()
         {
             builder.Header("Tectonics & climate");
@@ -185,7 +216,7 @@ namespace SP2TerrainDiffusion.Ui
         {
             builder.Header("Save");
             if (!isNew)
-                builder.Note("", "Changing the seed, the mode, the island mods or any slider makes this world's terrain be generated again.");
+                builder.Note("", "Changing the seed, the mode, the island mods, the detail network or any slider makes this world's terrain be generated again. TerrainSR does not.");
             builder.Buttons(new List<KeyValuePair<string, Action>>
             {
                 new KeyValuePair<string, Action>(isNew ? "Create" : "Save", Save),
@@ -205,7 +236,7 @@ namespace SP2TerrainDiffusion.Ui
                 return;
             }
 
-            bool generationChanged = !isNew && originalKey != draft.GenerationKey();
+            bool generationChanged = !isNew && (originalKey != draft.GenerationKey() || originalFine != draft.FineGround);
             if (isNew)
             {
                 WorldStore.SetCurrent(draft.Id);   // a new world is the one FLY loads
@@ -228,6 +259,8 @@ namespace SP2TerrainDiffusion.Ui
             draft.LakeSizeKm = d.LakeSizeKm;
             draft.RockRelief = d.RockRelief;
             draft.Hydrology = d.Hydrology;
+            draft.Autoencoder = d.Autoencoder;
+            draft.FineGround = d.FineGround;
             draft.PlateSizeKm = d.PlateSizeKm;
             draft.SubPlateKm = d.SubPlateKm;
             draft.TectonicActivity = d.TectonicActivity;

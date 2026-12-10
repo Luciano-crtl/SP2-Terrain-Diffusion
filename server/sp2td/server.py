@@ -432,7 +432,8 @@ class Server:
         if not radius or w.spawn is None or not (w.pregen and w.pregen["state"] == "done"):
             return
         w.fine_radius = 0.0
-        units = [k for k in terrainsr.near(w.spawn["x"], w.spawn["z"], radius, w.spacing)
+        # Whole 30 m tiles (2 x 2 units): the game takes a tile's fine ground all at once.
+        units = [k for k in terrainsr.near_tiles(w.spawn["x"], w.spawn["z"], radius, w.spacing)
                  if not w.store.fine_path(*k).exists() and all(w.store.has(*b) for b in terrainsr.blocks_needed(*k))]
         for n, (u, v) in enumerate(units):
             self.block_job(w, u, v, PRIO_PREGEN, order=-1000.0 + n, kind="fine")

@@ -36,6 +36,7 @@ EDGE = 56  # cells around the unit in the denoiser's window (even: its pooling l
 CELL_M = 100.0  # what TerrainSR takes a cell for
 FACTOR = 10  # its samples per cell
 NEAR, FAR = 2.0, 7.0  # px from water: no detail / all of it
+SPIKE = 3.0  # m the detail may leave the range of the 30 m samples around it
 LEAN = 16  # fine samples over which a unit leans onto a neighbour's edge
 
 
@@ -260,6 +261,9 @@ def finish(ground: np.ndarray, levels: np.ndarray, fine: np.ndarray | None) -> n
     k, t = _sample_axis()
     rows = fine[k] * (1 - t)[:, None] + fine[k + 1] * t[:, None]
     s = rows[:, k] * (1 - t)[None, :] + rows[:, k + 1] * t[None, :]
+    # No spikes: within the heights of the 30 m samples around.
+    lo, hi = (mesh(f(ground, 3, mode="nearest")[a, a]) for f in (ndimage.minimum_filter, ndimage.maximum_filter))
+    s = np.clip(s, lo - SPIKE, hi + SPIKE)
     return (base + detail_weight(ground, levels) * (s - base)).astype(np.float32)
 
 
@@ -335,9 +339,14 @@ def lean(h: np.ndarray, read, u: int, v: int) -> float:
     return worst
 
 
-def near(x: float, z: float, radius: float, spacing: float) -> list[tuple[int, int]]:
-    """Units within radius (m) of a world point, nearest first."""
-    size = UNIT * spacing
+def near_tiles(x: float, z: float, radius: float, spacing: float) -> list[tuple[int, int]]:
+    """The units of the 30 m tiles (2 x 2 units) within radius (m) of a world point, nearest tile first."""
+    return [(2 * i + a, 2 * j + b) for i, j in near(x, z, radius, spacing, 2 * UNIT) for a in (0, 1) for b in (0, 1)]
+
+
+def near(x: float, z: float, radius: float, spacing: float, px: int = UNIT) -> list[tuple[int, int]]:
+    """Units (or squares of px native px) within radius (m) of a world point, nearest first."""
+    size = px * spacing
     half = blocks.BLOCK // 2 * spacing
     out = []
     n = int(radius // size) + 1

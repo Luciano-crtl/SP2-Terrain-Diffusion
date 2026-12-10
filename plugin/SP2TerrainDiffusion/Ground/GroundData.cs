@@ -192,9 +192,11 @@ namespace SP2TerrainDiffusion.Ground
         private readonly BlockTerrain full;
         private readonly LowGridStore low;
         private readonly HybridMask mask;
+        private readonly FineStore fine;   // null without TerrainSR
 
-        public StreamField(BlockTerrain full, LowGridStore low, HybridMask mask)
+        public StreamField(BlockTerrain full, LowGridStore low, HybridMask mask, FineStore fine)
         {
+            this.fine = fine;
             this.full = full;
             this.low = low;
             this.mask = mask;
@@ -204,7 +206,8 @@ namespace SP2TerrainDiffusion.Ground
 
         public float Height(float x, float z)
         {
-            float h = full.HeightInMemory(x, z);
+            float h = fine != null ? fine.Height(x, z) : float.NaN;
+            if (float.IsNaN(h)) h = full.HeightInMemory(x, z);
             if (float.IsNaN(h)) h = low.Height(x, z);
             return mask != null ? mask.Apply(x, z, h) : h;
         }

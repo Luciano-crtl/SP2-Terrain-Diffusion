@@ -81,6 +81,10 @@ namespace SP2TerrainDiffusion.Worlds
         public float RockRelief = WorldLimits.RockRelief.Default;
         // Rivers and lakes from the rain (drainage on the coarse map, carved into the blocks, raised water in Crest).
         public bool Hydrology = true;
+        // The network that draws the 30 m detail: false = the model's diffusion decoder, true = its autoencoder (faster, smoother).
+        public bool Autoencoder;
+        // 7.5 m ground near the aircraft (TerrainSR on the server). Not part of the generation key: the blocks stay the same.
+        public bool FineGround;
 
         // Tectonics and climate
         public float PlateSizeKm = WorldLimits.PlateSizeKm.Default;
@@ -132,6 +136,7 @@ namespace SP2TerrainDiffusion.Worlds
                      })
                 sb.Append('|').Append(v.ToString("R", CultureInfo.InvariantCulture));
             sb.Append("|h:").Append(Hydrology ? 1 : 0);
+            if (Autoencoder) sb.Append("|d:ae");   // off keeps the keys from before the option
             foreach (string a in Addons.OrderBy(x => x, StringComparer.Ordinal))
                 sb.Append("|a:").Append(a);
             return sb.ToString();
@@ -181,6 +186,8 @@ namespace SP2TerrainDiffusion.Worlds
                         { "lakeSizeKm", LakeSizeKm },
                         { "rockRelief", RockRelief },
                         { "hydrology", Hydrology },
+                        { "autoencoder", Autoencoder },
+                        { "fineGround", FineGround },
                     }
                 },
                 { "tectonicsClimate", new Dictionary<string, object>
@@ -227,6 +234,8 @@ namespace SP2TerrainDiffusion.Worlds
             w.LakeSizeKm = F(shape, "lakeSizeKm", w.LakeSizeKm);
             w.RockRelief = F(shape, "rockRelief", w.RockRelief);
             w.Hydrology = MiniJson.Bool(shape, "hydrology", w.Hydrology);
+            w.Autoencoder = MiniJson.Bool(shape, "autoencoder", w.Autoencoder);
+            w.FineGround = MiniJson.Bool(shape, "fineGround", w.FineGround);
 
             Dictionary<string, object> tc = MiniJson.Obj(json, "tectonicsClimate");
             w.PlateSizeKm = F(tc, "plateSizeKm", w.PlateSizeKm);

@@ -99,6 +99,7 @@ class FineGround(unittest.TestCase):
         s = 30.0
         got = T.near(0.0, 0.0, 10.0, s)  # the middle of block (0, 0) is a corner of 4 units
         self.assertEqual(sorted(got), [(1, 1), (1, 2), (2, 1), (2, 2)])
+        self.assertEqual(sorted(T.near_tiles(100.0, -100.0, 10.0, s)), [(2, 2), (2, 3), (3, 2), (3, 3)])
         u, v = T.near(5000.0, -9000.0, 1.0, s)[0]
         i0, j0 = T.origin(u, v)
         self.assertTrue(i0 <= 9000 / s <= i0 + T.UNIT and j0 <= 5000 / s <= j0 + T.UNIT)

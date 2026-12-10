@@ -61,7 +61,7 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   avião = `LocalPlayer.GlobalPosition` + `Aircraft.OrientedCenterOfMassRigidBodies.forward`; config `[Map]`).
 - `server/` (Python): `run_server.py` (entrada; com `--log` manda stdout/stderr para `server.stderr.txt`),
   `sp2td/server.py` (ThreadingHTTPServer + 1 worker de GPU com fila de prioridade; `/health`, `/world/open|close`, `/pregen`,
-  `/spawn`, `/block`, `/lowres`, `/water`, `/rivers`, `/map/tile`, `/map/info`, `/map/probe`, `/shutdown`; API 7), `sp2td/blocks.py` (formato, cache em disco, busca do spawn). Bloco (bi,bj): pixel inicial
+  `/spawn`, `/block`, `/lowres`, `/fine`, `/water`, `/rivers`, `/map/tile`, `/map/info`, `/map/probe`, `/shutdown`; API 9), `sp2td/blocks.py` (formato, cache em disco, busca do spawn). Bloco (bi,bj): pixel inicial
   (bi*512-256, bj*512-256), X = j*s, Z = -i*s (s = 30 m × escala horizontal), linha 0 = norte, bordas compartilhadas. Grade baixa = amostras a cada 8 px
   (do bloco, ou do canal 4 dos latentes: pixel latente p centrado no nativo 8p+3,5; RMS 30–46 m contra o bloco).
   Layout (P6): `settings.py`, `noise.py`, `tectonics.py`, `lake.py`, `pipeline.py`; célula grossa = 256 px nativos.
@@ -417,6 +417,32 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
     teve 5–8 picos >= 215 W (máx. 310), sempre nos tiles de chão (rajadas curtas da rede base): reduz, não elimina.
     Encher as pausas não reduziu os saltos no servidor real. Limite por software: clock máximo pelo driver (ADL
     Overdrive 8, 255–3000 MHz), não aplicado: só com ok do usuário.
+- P8.3 rede de detalhe e TerrainSR como opções do mundo (10/12/2026): **servidor testado com o modelo (sem o jogo, 55/55 testes);
+  plugin só compilado** (DLL no SP2_ALT; a seleção e as costuras do `Streamer` conferidas fora do jogo com blocos reais).
+  Servidor 0.14.0, API 9, `GENERATOR` igual (mundos salvos não são refeitos).
+  - Menu, seção "Ground detail": "Detail network" (Diffusion decoder | Autoencoder; `WorldDefinition.Autoencoder`, entra na chave:
+    troca refaz os blocos) e "TerrainSR (7.5 m ground)" (`FineGround`, fora da chave: liga e desliga sem refazer). Padrão: decoder, SR
+    desligado. Juntos podem mostrar linhas retas fracas em planícies (aviso no menu).
+  - Arquivos opcionais em `server/.cache/models/{autoencoder,terrainsr}` (`models.EXTRAS`, sha256; `setup.ps1 -Extras download`).
+  - `sp2td/autoencoder.py`: decoder do autoencoder do próprio Terrain Diffusion (MIT) no lugar do `decoder_model`; ONNX exportado
+    uma vez (`.cache/onnx/autoencoder-*`). 66 ms por chamada contra 125 (fp16). Mediana 2–8 m do decoder atual, 10–34 % menos
+    textura abaixo de ~100 m.
+  - `sp2td/terrainsr.py` (Apache 2.0, LICENSE e NOTICE junto dos arquivos): amostras de 30 m tratadas como células de 100 m com alturas
+    × 100/espaçamento. Unidade (u,v) = 128 px nativos (3,84 km), 513² a 7,5 m, `blocks/f_u_v.f32`, pixel inicial (u*128-256, v*128-256);
+    `GET /fine?world&u&v` gera os blocos que faltarem. Cada célula de 30 m mantém a média; a menos de 2 px da água é exatamente a
+    malha de 30 m (`mesh`, diagonal SO–NE), detalhe inteiro a 7 px; bordas iguais às do vizinho já gravado (`lean`, ≤ 8 cm).
+    0,4–0,7 s por unidade; `/pregen` com `fineKm` faz as do início.
+  - Plugin: `Ground/FineStore.cs`; `Streamer` com os níveis −1 (3,84 km, 15 m) e −2 (1,92 km, 7,5 m), com colisão. Bordas dos nós em
+    quartos de px nativo. Um tile de 30 m só se divide com as 4 unidades na memória e nunca sob uma aeronave a menos de
+    `[Streaming] FineHoldHeight` (60 m) do chão. Distâncias: `[Streaming] FineDistancesKm` "3,1.2" (a altura sobre o chão conta).
+    `StreamField` usa o chão fino quando carregado; o teleporte espera por ele até 30 s.
+  - **Defeito antigo corrigido em `StitchSide`** (todos os níveis): entre dois vértices do tile grosso a borda ia em direção à altura 0
+    (o 2º vértice só era lido se o 1º ponto não caísse num vértice). Erro de até ~1300 m na linha da borda; provável causa dos furos
+    pontilhados nas costuras. Agora ≤ 1 mm, e até ~1 m no canto entre três níveis.
+  - Logs: `[STREAM] TerrainSR: 15 m ground within ...`, `tiles 7.5 m n / 15 m n / L0 ...`, `[NET] fine ground (u,v) ...`; servidor
+    `[FINE] TerrainSR loaded ...`, `[FINE] unit (u,v) ...`, `pipeline ready ... autoencoder decoder`.
+  - Teste no jogo: costuras ao longe (sem furos?); ligar TerrainSR e comparar FPS e `hitches>16ms`; decolar e pousar (o chão não pode
+    pular sob o avião); rio estreito com SR ligado; teleporte ao chão.
 - Desligamentos do PC: cortes de energia (Kernel-Power 41, BugcheckCode 0) com o modelo na GPU, um deles com o jogo fechado.
   Mais um em 10/12 11:51, com o fp8 emulado na GPU (picos de 387 W).
   Antes de rodar o modelo por muito tempo: commit e log dos sensores em disco.

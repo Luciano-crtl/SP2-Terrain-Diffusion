@@ -23,11 +23,12 @@ namespace SP2TerrainDiffusion.WorldMap
         public enum Kind { Ground, Air }
 
         private const float GroundRadius = 1500f;   // the 30 m tiles this close are in place before the aircraft is
+        private const float FineWait = 30f;         // seconds for the 7.5 m ground there (worlds with TerrainSR)
         private const float WaterWait = 6f;         // seconds for the water inputs at the destination
 
         private static bool pending;
         private static Kind kind;
-        private static float x, z, since, nextLook, retryAt, waterSince;
+        private static float x, z, since, nextLook, retryAt, waterSince, fineSince;
         private static int failures;
         private static string status = "";
         private static readonly Dictionary<long, Task<ServerReply>> asked = new Dictionary<long, Task<ServerReply>>();
@@ -80,7 +81,7 @@ namespace SP2TerrainDiffusion.WorldMap
             pending = true;
             since = Time.unscaledTime;
             nextLook = retryAt = 0f;
-            waterSince = -1f;
+            waterSince = fineSince = -1f;
             failures = 0;
             status = "Teleport: looking at the destination";
             Log.Info("[MAP] teleport " + (how == Kind.Air ? "in the air" : "to the ground") + " at (" + Text(x / 1000f) + ", " + Text(z / 1000f) + ") km");
@@ -94,6 +95,7 @@ namespace SP2TerrainDiffusion.WorldMap
             asked.Clear();
             lowTop.Clear();
             TdFlight.FocusWater(null);
+            if (TdFlight.Ground != null) TdFlight.Ground.FineFocus = null;
         }
 
         public static void Tick()
@@ -145,6 +147,18 @@ namespace SP2TerrainDiffusion.WorldMap
                 }
             }
 
+            if (streamer != null && !streamer.FineReady(Target, 300f))
+            {
+                // Better now than later: the finer ground does not replace the 30 m tiles under an aircraft that stands on them.
+                streamer.FineFocus = Target;
+                if (fineSince < 0f) fineSince = Time.unscaledTime;
+                if (Time.unscaledTime - fineSince < FineWait)
+                {
+                    status = "Teleport: refining the ground at the destination";
+                    return;
+                }
+            }
+
             float ground = TdFlight.Field.Height(x, z);
             float water = TdFlight.WaterLevel(x, z);
             bool afloat = water > ground + 0.5f;
@@ -181,6 +195,7 @@ namespace SP2TerrainDiffusion.WorldMap
                     float a = k * Mathf.PI / 4f;
                     y = Mathf.Max(y, TdFlight.Field.Height(x + Mathf.Cos(a) * 8f, z + Mathf.Sin(a) * 8f));
                 }
+                if (streamer != null) y = Mathf.Max(streamer.Full.HeightInMemory(x, z), y);   // the 30 m ground, if that is what is drawn
                 y += 2f;
                 drop = player.Aircraft != null;
             }

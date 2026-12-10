@@ -78,6 +78,18 @@ namespace SP2TerrainDiffusion
         // ---- Streaming (P5) ----
         public static ConfigEntry<float> ViewDistanceKm;
         public static ConfigEntry<string> SplitDistancesKm;
+        public static ConfigEntry<string> FineDistancesKm;
+        public static ConfigEntry<float> FineHoldHeight;
+
+        // Distance (km) under which 30 m tiles become 15 m ones (0) and those 7.5 m ones (1), in worlds with TerrainSR.
+        public static float FineKm(int step)
+        {
+            string[] parts = (FineDistancesKm.Value ?? "").Split(',');
+            float km;
+            if (step >= parts.Length || !float.TryParse(parts[step].Trim(), System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out km) || float.IsNaN(km)) km = step == 0 ? 3f : 1.2f;
+            return UnityEngine.Mathf.Clamp(km, 0f, 15f);
+        }
         public static ConfigEntry<float> MainThreadBudgetMs;
         public static ConfigEntry<int> PoolPerLevel;
         public static ConfigEntry<float> PrefetchSeconds;
@@ -250,6 +262,12 @@ namespace SP2TerrainDiffusion
             SplitDistancesKm = config.Bind("Streaming", "SplitDistancesKm", "6,20,45",
                 "Distances (km) under which a tile is replaced by its 4 finer children: 15 km tiles -> 7.7 km (30 m, with collision), " +
                 "31 km -> 15 km (240 m), 61 km -> 31 km (480 m). Smaller = fewer tiles and less detail.");
+            FineDistancesKm = config.Bind("Streaming", "FineDistancesKm", "3,1.2",
+                "Worlds with TerrainSR: distances (km, the height above the ground counts too) under which a 7.7 km tile (30 m) is replaced by " +
+                "3.8 km ones (15 m), and those by 1.9 km ones (7.5 m). Smaller = fewer tiles and less GPU work.");
+            FineHoldHeight = config.Bind("Streaming", "FineHoldHeight", 60f,
+                "Worlds with TerrainSR: while the aircraft is lower than this (m) over a 30 m tile, that tile is not replaced by finer ones, whose " +
+                "ground can be a few metres higher or lower.");
             MainThreadBudgetMs = config.Bind("Streaming", "MainThreadBudgetMs", 4f,
                 "Main-thread time a frame may spend putting tiles in place. One tile always fits; more only while under the budget.");
             PoolPerLevel = config.Bind("Streaming", "PoolPerLevel", 6,

@@ -19,12 +19,19 @@ namespace SP2TerrainDiffusion.Ground
     // parent stays until all its wanted children are built, children stay until their wanted parent is), so there are no holes where
     // ground was. Heights and splat are computed on worker threads; the main thread only puts finished tiles in place, within a time
     // budget per frame, reusing pooled tiles. Data comes from disk or, when missing, from the server (/block, /lowres).
+    // Worlds with TerrainSR have two more levels near the camera, with collision, from the 7.5 m units of FineStore (/fine):
+    //   L-1  3.84 km  257² (15 m) = one unit, every 2nd sample;  L-2  1.92 km  257² (7.5 m) = a quarter of a unit
+    // A 30 m tile only splits into them once its four units are in memory, and not while the aircraft is low over it.
     // Seams: a tile next to a coarser one takes, along that side, the coarser tile's own edge (its vertices linearly interpolated, as
     // the coarser tile draws it), so the two meet without T-junction cracks. When the neighbour changes the tile is redrawn; when only
     // its sides change, only its four edge lines are written (no splat, same vertical range).
     internal sealed class Streamer
     {
         public const int MaxLevel = 3;
+        private const int FinestLevel = -2;
+        private const int Q = 4;          // node edges are counted in quarters of a native px (the 7.5 m samples)
+        private const int HalfQ = BlockTerrain.Block / 2 * Q;   // 1024: the grid of nodes starts this far before native px 0
+        private const int NoStitch = -99;
         private const int Native = BlockTerrain.Block;   // 512
 
         private struct Node : IEquatable<Node>
@@ -38,14 +45,18 @@ namespace SP2TerrainDiffusion.Ground
                 J = j;
             }
 
-            public int N => 256 << L;              // native px per edge
-            public int Row0 => I * N - 256;         // north edge (native row)
-            public int Col0 => J * N - 256;         // west edge
-            public int Res => L == 0 ? 257 : 65;
-            public int Step => N / (Res - 1);
-            public float Size => N * BlockTerrain.Spacing;
-            public float XMin => Col0 * BlockTerrain.Spacing;
-            public float ZMin => -(Row0 + N) * BlockTerrain.Spacing;
+            public int NQ => 256 << (L + 2);        // quarter px per edge
+            public int Row0Q => I * NQ - HalfQ;     // north edge
+            public int Col0Q => J * NQ - HalfQ;     // west edge
+            public int N => NQ / Q;                 // native px per edge
+            public int Row0 => Row0Q / Q;           // L0 and coarser: native row of the north edge
+            public int Col0 => Col0Q / Q;
+            public int Res => L <= 0 ? 257 : 65;
+            public int StepQ => NQ / (Res - 1);
+            public int Step => StepQ / Q;           // L0 and coarser
+            public float Size => NQ * (BlockTerrain.Spacing / Q);
+            public float XMin => Col0Q * (BlockTerrain.Spacing / Q);
+            public float ZMin => -(Row0Q + NQ) * (BlockTerrain.Spacing / Q);
             public Node Parent => new Node(L + 1, LowGridStore.FloorDiv(I, 2), LowGridStore.FloorDiv(J, 2));
 
             public bool Equals(Node o) => L == o.L && I == o.I && J == o.J;
@@ -77,7 +88,7 @@ namespace SP2TerrainDiffusion.Ground
             public List<long> MissingFull, MissingLow;
             public bool UsedLatent;
             public double Ms;
-            public int[] Stitch;     // per side (N, S, W, E): the coarser level stitched to, -1 = none
+            public int[] Stitch;     // per side (N, S, W, E): the coarser level stitched to, or NoStitch
             public bool SeamOnly;   // redrawn only because a side changed
         }
 
@@ -109,6 +120,11 @@ namespace SP2TerrainDiffusion.Ground
         private readonly GameObject root;
         private readonly Splat splat;
         private readonly float[] split = new float[MaxLevel + 1];
+        private readonly float[] fineSplit = new float[2];   // L0 -> L-1, L-1 -> L-2
+        private readonly FineStore fine;   // null without TerrainSR
+        private const float FineMargin = 1500f;   // units are asked for this much before they are needed (m)
+        private readonly Dictionary<long, Task<bool>> fineReads = new Dictionary<long, Task<bool>>();   // looks on the disk
+        private readonly HashSet<long> fineToMake = new HashSet<long>();   // not on the disk
 
         private readonly Dictionary<Node, Tile> shown = new Dictionary<Node, Tile>();
         private readonly HashSet<Node> desired = new HashSet<Node>();
@@ -117,16 +133,22 @@ namespace SP2TerrainDiffusion.Ground
         private readonly List<Prepared> ready = new List<Prepared>();
         private readonly HashSet<Node> rebuild = new HashSet<Node>();
         private readonly HashSet<Node> seamRebuild = new HashSet<Node>();   // only the sides changed
-        private readonly Stack<Tile>[] pool = new Stack<Tile>[MaxLevel + 1];
+        private readonly Stack<Tile>[] pool = new Stack<Tile>[MaxLevel - FinestLevel + 1];   // index: level - FinestLevel
         private readonly Dictionary<long, Request> fullRequests = new Dictionary<long, Request>();
         private readonly Dictionary<long, Request> lowRequests = new Dictionary<long, Request>();
+        private readonly Dictionary<long, Request> fineRequests = new Dictionary<long, Request>();
 
         private Vector2 pos, lastPos, velocity;
         private float lastPosTime = -1f, nextSelect, nextTrim, nextServerAsk, nextStats;
         private bool started;
+        private float above;               // the camera's height over the ground: fine tiles count it as distance
+        private Vector2? lowAircraft;      // where the aircraft is while it is close to the ground
+
+        // A second place to have fine ground ready at (the destination of a teleport).
+        public Vector2? FineFocus;
 
         // ---- stats ----
-        private int built, rebuilt, removed, created, fullGen, fullDisk, lowGen, lowFromFull, lowLatent, failedRequests, seamRedraws;
+        private int built, rebuilt, removed, created, fullGen, fullDisk, lowGen, lowFromFull, lowLatent, failedRequests, seamRedraws, fineMade, fineDisk;
         private double applyMs, applyMax, tickMax, prepMs;
         private int applyCount, prepCount, hitches;
 
@@ -140,9 +162,11 @@ namespace SP2TerrainDiffusion.Ground
             string folder = WorldStore.FolderOf(world.Id);
             full = new BlockTerrain(folder, world.Seed, Addons.ReservedZones.GenerationKey(world));
             lows = new LowGridStore(folder);
-            Field = new StreamField(full, lows, mask);
+            fine = world.FineGround ? new FineStore(folder, full) : null;
+            for (int k = 0; k < 2; k++) fineSplit[k] = TdConfig.FineKm(k) * 1000f;
+            Field = new StreamField(full, lows, mask, fine);
             splat = Splat.Create();
-            for (int l = 0; l <= MaxLevel; l++) pool[l] = new Stack<Tile>();
+            for (int l = 0; l < pool.Length; l++) pool[l] = new Stack<Tile>();
             float[] defaults = { 6f, 20f, 45f };
             string[] parts = (TdConfig.SplitDistancesKm.Value ?? "").Split(',');
             for (int l = 1; l <= MaxLevel; l++)
@@ -152,14 +176,70 @@ namespace SP2TerrainDiffusion.Ground
                     ? km : defaults[l - 1]) * 1000f;
             }
             if (splat != null) Log.Info("[STREAM] splat layers: " + splat.Describe());
+            if (fine != null)
+                Log.Info("[STREAM] TerrainSR: 15 m ground within " + (fineSplit[0] / 1000f).ToString("0.#", CultureInfo.InvariantCulture) + " km, 7.5 m within " +
+                         (fineSplit[1] / 1000f).ToString("0.#", CultureInfo.InvariantCulture) + " km");
         }
 
         public BlockTerrain Full => full;
 
         public int Shown => shown.Count;
 
-        // The 30 m tile (i, j) (block (i / 2, j / 2)'s quadrant) is on screen.
-        public bool IsFinestShown(int i, int j) => shown.ContainsKey(new Node(0, i, j));
+        // The ground of the 30 m tile (i, j) (block (i / 2, j / 2)'s quadrant) is on screen at 30 m or finer.
+        public bool IsFinestShown(int i, int j) => Covered(new Node(0, i, j));
+
+        private bool Covered(Node n)
+        {
+            if (shown.ContainsKey(n)) return true;
+            if (fine == null || n.L <= FinestLevel) return false;
+            return Covered(new Node(n.L - 1, n.I * 2, n.J * 2)) && Covered(new Node(n.L - 1, n.I * 2, n.J * 2 + 1)) &&
+                   Covered(new Node(n.L - 1, n.I * 2 + 1, n.J * 2)) && Covered(new Node(n.L - 1, n.I * 2 + 1, n.J * 2 + 1));
+        }
+
+        // Fine ground is there for every 30 m tile within radius of p (always true without TerrainSR).
+        public bool FineReady(Vector2 p, float radius)
+        {
+            if (fine == null) return true;
+            foreach (Node n in TilesNear(p, radius))
+                if (!HasFine(n)) return false;
+            return true;
+        }
+
+        // The four units of a 30 m tile are in memory.
+        private bool HasFine(Node n)
+        {
+            return fine.Has(n.I * 2, n.J * 2) && fine.Has(n.I * 2, n.J * 2 + 1) && fine.Has(n.I * 2 + 1, n.J * 2) && fine.Has(n.I * 2 + 1, n.J * 2 + 1);
+        }
+
+        // The 30 m tiles within radius of p.
+        private static List<Node> TilesNear(Vector2 p, float radius)
+        {
+            List<Node> list = new List<Node>();
+            float size = new Node(0, 0, 0).Size, half = Native / 2 * BlockTerrain.Spacing;
+            int i0 = Mathf.FloorToInt((-p.y - radius + half) / size), i1 = Mathf.FloorToInt((-p.y + radius + half) / size);
+            int j0 = Mathf.FloorToInt((p.x - radius + half) / size), j1 = Mathf.FloorToInt((p.x + radius + half) / size);
+            for (int i = i0; i <= i1; i++)
+            for (int j = j0; j <= j1; j++)
+            {
+                Node n = new Node(0, i, j);
+                if (n.Distance(p) <= radius) list.Add(n);
+            }
+            return list;
+        }
+
+        // What the disk has of the fine ground around p, into memory now (worker threads, waited for).
+        private void LoadFineNow(Vector2 p)
+        {
+            if (fine == null) return;
+            List<Task> jobs = new List<Task>();
+            foreach (Node n in TilesNear(p, fineSplit[0]))
+                for (int k = 0; k < 4; k++)
+                {
+                    int u = n.I * 2 + k / 2, v = n.J * 2 + k % 2;
+                    if (!fine.Has(u, v)) jobs.Add(Task.Run(() => fine.Load(u, v)));
+                }
+            Task.WaitAll(jobs.ToArray());
+        }
 
         // ---- start --------------------------------------------------------------------------------------------------------------
 
@@ -169,6 +249,11 @@ namespace SP2TerrainDiffusion.Ground
         {
             started = true;
             pos = lastPos = p;
+            if (sync)
+            {
+                above = 0f;
+                LoadFineNow(p);
+            }
             Select();
             if (!sync) return;
             Stopwatch clock = Stopwatch.StartNew();
@@ -199,7 +284,7 @@ namespace SP2TerrainDiffusion.Ground
             applyCount = 0;
         }
 
-        // The 30 m tiles within radius of p, built now (a teleport is about to put the aircraft on them). Their blocks must be in memory or
+        // The 30 m (or finer) tiles within radius of p, built now (a teleport is about to put the aircraft on them). Their blocks must be in memory or
         // on disk; false when one is missing. The rest of the view streams in as usual.
         public bool BuildAround(Vector2 p, float radius)
         {
@@ -207,8 +292,11 @@ namespace SP2TerrainDiffusion.Ground
             started = true;
             pos = lastPos = p;
             velocity = Vector2.zero;
+            above = 0f;
+            lowAircraft = null;
+            LoadFineNow(p);
             Select();
-            List<Node> nodes = desired.Where(n => n.L == 0 && n.Distance(p) <= radius && !shown.ContainsKey(n)).ToList();
+            List<Node> nodes = desired.Where(n => n.L <= 0 && n.Distance(p) <= radius && !shown.ContainsKey(n)).ToList();
             Task<Prepared>[] jobs = nodes.Select(n => Task.Run(() => Prepare(n, null, false))).ToArray();
             Task.WaitAll(jobs);
             bool all = true;
@@ -231,7 +319,8 @@ namespace SP2TerrainDiffusion.Ground
 
         // ---- per frame ----------------------------------------------------------------------------------------------------------
 
-        public void Tick(Vector2 camera)
+        // cameraY: height above the sea. aircraft: the player's aircraft (absolute), null when there is none.
+        public void Tick(Vector2 camera, float cameraY, Vector3? aircraft)
         {
             Stopwatch clock = Stopwatch.StartNew();
             float now = Time.unscaledTime;
@@ -250,6 +339,13 @@ namespace SP2TerrainDiffusion.Ground
             if (now >= nextSelect)
             {
                 nextSelect = now + 0.2f;
+                if (fine != null)
+                {
+                    above = Mathf.Max(0f, cameraY - Mathf.Max(0f, Field.Height(camera.x, camera.y)));
+                    lowAircraft = null;
+                    if (aircraft.HasValue && aircraft.Value.y - Field.Height(aircraft.Value.x, aircraft.Value.z) < TdConfig.FineHoldHeight.Value)
+                        lowAircraft = new Vector2(aircraft.Value.x, aircraft.Value.z);
+                }
                 Select();
                 Retire();
                 CheckSeams();
@@ -290,7 +386,7 @@ namespace SP2TerrainDiffusion.Ground
         {
             float d = n.Distance(pos);
             if (d > view) return;
-            if (n.L > 0 && d < split[n.L])
+            if (n.L > 0 ? d < split[n.L] : SplitsFine(n, d))
             {
                 int ci = n.I * 2, cj = n.J * 2;
                 Visit(new Node(n.L - 1, ci, cj), view);
@@ -300,6 +396,19 @@ namespace SP2TerrainDiffusion.Ground
                 return;
             }
             desired.Add(n);
+        }
+
+        // A 30 m or 15 m tile closer than its distance (a little farther once it is split, so it doesn't go back and forth).
+        private bool SplitsFine(Node n, float d)
+        {
+            if (fine == null || n.L <= FinestLevel) return false;
+            bool whole = shown.ContainsKey(n);
+            float limit = fineSplit[-n.L] * (whole ? 1f : 1.15f);
+            if (d * d + above * above >= limit * limit) return false;
+            if (n.L < 0) return true;   // the same unit as its parent's
+            if (!HasFine(n)) return false;
+            // Not under an aircraft on or near the ground: the new surface may be metres higher.
+            return !(whole && lowAircraft.HasValue && n.Distance(lowAircraft.Value) < 200f);
         }
 
         // Tiles no longer wanted go once what covers their ground is in place.
@@ -427,7 +536,24 @@ namespace SP2TerrainDiffusion.Ground
             float[,] h = new float[res, res];
             float floor = TdConfig.SeaFloorClamp.Value;
 
-            if (n.L == 0)
+            if (n.L < 0)
+            {
+                int stride = n.L == -1 ? 2 : 1;
+                int u = n.L == -1 ? n.I : LowGridStore.FloorDiv(n.I, 2), v = n.L == -1 ? n.J : LowGridStore.FloorDiv(n.J, 2);
+                float[] unit = fine != null ? fine.Peek(u, v) : null;
+                if (unit == null)   // dropped meanwhile: the next selection goes without it
+                {
+                    r.Ms = clock.Elapsed.TotalMilliseconds;
+                    return r;
+                }
+                int oi = n.Row0Q - (u * FineStore.Unit * Q - HalfQ), oj = n.Col0Q - (v * FineStore.Unit * Q - HalfQ);
+                for (int zr = 0; zr < res; zr++)
+                {
+                    int row = (oi + (res - 1 - zr) * stride) * FineStore.Samples + oj;
+                    for (int xc = 0; xc < res; xc++) h[zr, xc] = unit[row + xc * stride];
+                }
+            }
+            else if (n.L == 0)
             {
                 int bi = LowGridStore.FloorDiv(n.I, 2), bj = LowGridStore.FloorDiv(n.J, 2);
                 float[] block = full.GetIfOnDisk(bi, bj);
@@ -495,7 +621,7 @@ namespace SP2TerrainDiffusion.Ground
             float pad = 2f + 0.1f * (max - min);
             r.BaseY = min - pad;
             r.SizeY = max - min + 2f * pad;
-            r.Stitch = new[] { -1, -1, -1, -1 };
+            r.Stitch = new[] { NoStitch, NoStitch, NoStitch, NoStitch };
             if (stitch != null)
                 for (int s = 0; s < 4; s++)
                     if (stitch[s] > n.L && StitchSide(n, h, s, stitch[s], floor)) r.Stitch[s] = stitch[s];
@@ -506,7 +632,7 @@ namespace SP2TerrainDiffusion.Ground
                 Widen(r, h[xc, zr]);
             }
             if (splat != null && !seamOnly)
-                r.Alpha = splat.Paint(h, n.Size, n.L == 0 ? Mathf.Clamp(TdConfig.AlphamapNear.Value, 16, 512) : Mathf.Clamp(TdConfig.AlphamapFar.Value, 16, 256));
+                r.Alpha = splat.Paint(h, n.Size, n.L <= 0 ? Mathf.Clamp(TdConfig.AlphamapNear.Value, 16, 512) : Mathf.Clamp(TdConfig.AlphamapFar.Value, 16, 256));
             r.Min = min;
             r.Max = max;
             for (int zr = 0; zr < res; zr++)
@@ -539,11 +665,11 @@ namespace SP2TerrainDiffusion.Ground
                 if (!r.SeamOnly) rebuild.Remove(n);   // new data asked for meanwhile: that redraw still comes
                 seamRebuild.Remove(n);
                 rebuilt++;
-                if (n.L >= 1) MarkStitchedTo(n);
+                if (n.L > FinestLevel) MarkStitchedTo(n);
             }
             else
             {
-                t = pool[n.L].Count > 0 ? pool[n.L].Pop() : Create(n.L, r.Alpha != null ? r.Alpha.GetLength(0) : 16);
+                t = pool[n.L - FinestLevel].Count > 0 ? pool[n.L - FinestLevel].Pop() : Create(n.L, r.Alpha != null ? r.Alpha.GetLength(0) : 16);
                 t.Key = n;
                 built++;
             }
@@ -614,10 +740,11 @@ namespace SP2TerrainDiffusion.Ground
                 GameTerrainRegistry.Remove(t.Terrain);
                 t.Registered = false;
             }
-            if (pool[t.Key.L].Count < Mathf.Max(0, TdConfig.PoolPerLevel.Value))
+            Stack<Tile> spare = pool[t.Key.L - FinestLevel];
+            if (spare.Count < Mathf.Max(0, TdConfig.PoolPerLevel.Value))
             {
                 t.Go.SetActive(false);
-                pool[t.Key.L].Push(t);
+                spare.Push(t);
                 return;
             }
             UnityEngine.Object.Destroy(t.Go);
@@ -722,26 +849,26 @@ namespace SP2TerrainDiffusion.Ground
 
         private const int North = 0, South = 1, West = 2, East = 3;
 
-        // The level-l node holding native point (row, col).
+        // Points here are in quarters of a native px. The level-l node holding point (row, col).
         private static Node NodeAt(int level, int row, int col)
         {
-            int size = 256 << level;
-            return new Node(level, LowGridStore.FloorDiv(row + 256, size), LowGridStore.FloorDiv(col + 256, size));
+            int size = 256 << (level + 2);
+            return new Node(level, LowGridStore.FloorDiv(row + HalfQ, size), LowGridStore.FloorDiv(col + HalfQ, size));
         }
 
-        // A native point just across side s of n, in the middle of that side.
+        // A point just across side s of n, in the middle of that side.
         private static void Across(Node n, int s, out int row, out int col)
         {
-            int half = n.N / 2;
-            row = s == North ? n.Row0 - 1 : s == South ? n.Row0 + n.N + 1 : n.Row0 + half;
-            col = s == West ? n.Col0 - 1 : s == East ? n.Col0 + n.N + 1 : n.Col0 + half;
+            int half = n.NQ / 2;
+            row = s == North ? n.Row0Q - 1 : s == South ? n.Row0Q + n.NQ + 1 : n.Row0Q + half;
+            col = s == West ? n.Col0Q - 1 : s == East ? n.Col0Q + n.NQ + 1 : n.Col0Q + half;
         }
 
         // Per side: the coarser level n is stitched to. A wanted coarser neighbour once it is drawn; until then the one already
         // stitched to while it is still drawn (no crack while the neighbours change); else none.
         private int[] StitchFor(Node n, int[] applied)
         {
-            int[] st = { -1, -1, -1, -1 };
+            int[] st = { NoStitch, NoStitch, NoStitch, NoStitch };
             for (int s = 0; s < 4; s++)
             {
                 int row, col;
@@ -752,7 +879,7 @@ namespace SP2TerrainDiffusion.Ground
                         if (shown.ContainsKey(NodeAt(m, row, col))) st[s] = m;
                         break;
                     }
-                if (st[s] < 0 && applied != null && applied[s] > n.L && shown.ContainsKey(NodeAt(applied[s], row, col))) st[s] = applied[s];
+                if (st[s] == NoStitch && applied != null && applied[s] > n.L && shown.ContainsKey(NodeAt(applied[s], row, col))) st[s] = applied[s];
             }
             return st;
         }
@@ -792,30 +919,31 @@ namespace SP2TerrainDiffusion.Ground
             }
         }
 
-        // Side s of n (heights h, row 0 = south) set to the level-`level` tile's edge: its vertices every 4 << level native px,
-        // computed as that tile computes them (its low grid sample, sea floor clamp, hybrid mask), linearly interpolated. False when
-        // a low grid it needs is not loaded (the side stays as it is).
+        // Side s of n (heights h, row 0 = south) set to the level-`level` tile's edge: its vertices every StepQ quarter px,
+        // computed as that tile computes them (its sample, sea floor clamp, hybrid mask), linearly interpolated. False when
+        // data it needs is not loaded (the side stays as it is).
         private bool StitchSide(Node n, float[,] h, int s, int level, float floor)
         {
             int row, col;
             Across(n, s, out row, out col);
             Node c = NodeAt(level, row, col);
-            int res = n.Res, step = n.Step, cs = 4 << level;
+            int res = n.Res, step = n.StepQ, cs = c.StepQ;
             bool alongCols = s == North || s == South;
-            int fixedPos = s == North ? n.Row0 : s == South ? n.Row0 + n.N : s == West ? n.Col0 : n.Col0 + n.N;
-            int start = alongCols ? n.Col0 : n.Row0;
+            int fixedPos = s == North ? n.Row0Q : s == South ? n.Row0Q + n.NQ : s == West ? n.Col0Q : n.Col0Q + n.NQ;
+            int start = alongCols ? n.Col0Q : n.Row0Q;
             float[] line = new float[res];
             int prevPos = int.MinValue;
             float prevA = 0f, prevB = 0f;
             for (int k = 0; k < res; k++)
             {
                 int p = start + k * step;
-                int a = LowGridStore.FloorDiv(p + 256, cs) * cs - 256;
+                int a = LowGridStore.FloorDiv(p + HalfQ, cs) * cs - HalfQ;
                 if (a != prevPos)
                 {
                     float va, vb = 0f;
                     if (!CoarseVertex(c, alongCols ? fixedPos : a, alongCols ? a : fixedPos, floor, out va)) return false;
-                    if (p != a && !CoarseVertex(c, alongCols ? fixedPos : a + cs, alongCols ? a + cs : fixedPos, floor, out vb)) return false;
+                    // The next vertex too, also when p is on this one: the points after it use both.
+                    if (k < res - 1 && !CoarseVertex(c, alongCols ? fixedPos : a + cs, alongCols ? a + cs : fixedPos, floor, out vb)) return false;
                     prevPos = a;
                     prevA = va;
                     prevB = vb;
@@ -833,19 +961,38 @@ namespace SP2TerrainDiffusion.Ground
             return true;
         }
 
-        // The height of tile c (level >= 1) at its vertex on native (row, col), exactly as Prepare makes it.
+        // The height of tile c at its vertex on (row, col), in quarter px, exactly as Prepare makes it.
         private bool CoarseVertex(Node c, int row, int col, float floor, out float v)
         {
             v = 0f;
-            int nb = 1 << (c.L - 1);
-            int rr = row - c.Row0, cc = col - c.Col0;
-            if (rr < 0 || cc < 0 || rr > c.N || cc > c.N) return false;
-            int a = Math.Min(rr / Native, nb - 1), b = Math.Min(cc / Native, nb - 1);
-            LowGridStore.Grid g = lows.Load(c.I * nb + a, c.J * nb + b, full);
-            if (g == null) return false;
-            int li = (rr - a * Native) / LowGridStore.Step, lj = (cc - b * Native) / LowGridStore.Step;
-            v = Mathf.Max(g.Values[li * LowGridStore.Samples + lj], floor);
-            if (mask != null) v = mask.Apply(col * BlockTerrain.Spacing, -row * BlockTerrain.Spacing, v);
+            int rr = row - c.Row0Q, cc = col - c.Col0Q;
+            if (rr < 0 || cc < 0 || rr > c.NQ || cc > c.NQ) return false;
+            if (c.L < 0)   // L-1: its unit
+            {
+                float[] unit = c.L == -1 && fine != null ? fine.Peek(c.I, c.J) : null;
+                if (unit == null) return false;
+                v = unit[rr * FineStore.Samples + cc];
+            }
+            else if (c.L == 0)
+            {
+                int bi = LowGridStore.FloorDiv(c.I, 2), bj = LowGridStore.FloorDiv(c.J, 2);
+                float[] block = full.GetIfOnDisk(bi, bj);
+                if (block == null) return false;
+                v = block[((c.I - bi * 2) * 256 + rr / Q) * BlockTerrain.Samples + (c.J - bj * 2) * 256 + cc / Q];
+            }
+            else
+            {
+                rr /= Q;
+                cc /= Q;
+                int nb = 1 << (c.L - 1);
+                int a = Math.Min(rr / Native, nb - 1), b = Math.Min(cc / Native, nb - 1);
+                LowGridStore.Grid g = lows.Load(c.I * nb + a, c.J * nb + b, full);
+                if (g == null) return false;
+                int li = (rr - a * Native) / LowGridStore.Step, lj = (cc - b * Native) / LowGridStore.Step;
+                v = g.Values[li * LowGridStore.Samples + lj];
+            }
+            v = Mathf.Max(v, floor);
+            if (mask != null) v = mask.Apply(col * (BlockTerrain.Spacing / Q), -row * (BlockTerrain.Spacing / Q), v);
             return true;
         }
 
@@ -911,35 +1058,90 @@ namespace SP2TerrainDiffusion.Ground
                 }
             }
 
+            Dictionary<long, float> wantFine = WantFine(ahead);
+
             int max = Mathf.Max(1, TdConfig.MaxRequests.Value);
-            int inFlight = fullRequests.Values.Count(r => r.Task != null) + lowRequests.Values.Count(r => r.Task != null);
+            int inFlight = fullRequests.Values.Count(r => r.Task != null) + lowRequests.Values.Count(r => r.Task != null) +
+                           fineRequests.Values.Count(r => r.Task != null);
             if (inFlight >= max) return;
             bool open = Pregen.WorldOpenOnServer(world.Id);
             if (!open)
             {
-                if ((wantFull.Count > 0 || wantLow.Count > 0) && now >= nextServerAsk)
+                if ((wantFull.Count > 0 || wantLow.Count > 0 || wantFine.Count > 0) && now >= nextServerAsk)
                 {
                     nextServerAsk = now + 2f;
                     Pregen.Request(world);   // same world: keeps what is running; else starts the server and opens the world
                 }
                 return;
             }
-            foreach (var kv in wantFull.Select(x => new { x.Key, x.Value, Full = true })
-                         .Concat(wantLow.Select(x => new { x.Key, x.Value, Full = false }))
+            foreach (var kv in wantFull.Select(x => new { x.Key, x.Value, Kind = Data.Full })
+                         .Concat(wantLow.Select(x => new { x.Key, x.Value, Kind = Data.Low }))
+                         .Concat(wantFine.Select(x => new { x.Key, x.Value, Kind = Data.Fine }))
                          .OrderBy(x => x.Value))
             {
                 if (inFlight >= max) break;
-                Dictionary<long, Request> table = kv.Full ? fullRequests : lowRequests;
+                Dictionary<long, Request> table = kv.Kind == Data.Full ? fullRequests : kv.Kind == Data.Low ? lowRequests : fineRequests;
                 Request req;
                 if (table.TryGetValue(kv.Key, out req) && (req.Task != null || now < req.RetryAt)) continue;
                 int bi, bj;
                 BlockOfKey(kv.Key, out bi, out bj);
                 req = new Request { Distance = kv.Value };
-                req.Task = ServerApi.Get((kv.Full ? "/block" : "/lowres") + ServerApi.Query("world", world.Id, "bi", bi, "bj", bj, "wait", 1,
-                    "order", Mathf.Round(kv.Value)), TdConfig.BlockRequestTimeout.Value + 5f);
+                bool unit = kv.Kind == Data.Fine;
+                req.Task = ServerApi.Get((unit ? "/fine" : kv.Kind == Data.Full ? "/block" : "/lowres") + ServerApi.Query("world", world.Id,
+                    unit ? "u" : "bi", bi, unit ? "v" : "bj", bj, "wait", 1, "order", Mathf.Round(kv.Value)), TdConfig.BlockRequestTimeout.Value + 5f);
                 table[kv.Key] = req;
                 inFlight++;
             }
+        }
+
+        private enum Data { Full, Low, Fine }
+
+        // The fine units missing around the camera, where it is heading and the teleport's destination, which the disk doesn't have: looks
+        // there first (worker threads).
+        private Dictionary<long, float> WantFine(Vector2 ahead)
+        {
+            Dictionary<long, float> missing = new Dictionary<long, float>();
+            if (fine == null) return missing;
+            List<long> done = null;
+            foreach (KeyValuePair<long, Task<bool>> kv in fineReads)
+                if (kv.Value.IsCompleted) (done ?? (done = new List<long>())).Add(kv.Key);
+            if (done != null)
+                foreach (long k in done)
+                {
+                    if (!fineReads[k].IsFaulted && fineReads[k].Result) fineDisk++;
+                    else fineToMake.Add(k);
+                    fineReads.Remove(k);
+                }
+
+            float reach = Mathf.Sqrt(Mathf.Max(0f, fineSplit[0] * fineSplit[0] - above * above));
+            if (reach > 0f)
+            {
+                WantFineAt(pos, reach + FineMargin, 2500f, missing);
+                WantFineAt(ahead, reach + FineMargin, 4000f, missing);
+            }
+            if (FineFocus.HasValue) WantFineAt(FineFocus.Value, 1000f, 0f, missing);
+            fineToMake.RemoveWhere(k => !missing.ContainsKey(k));
+            foreach (long k in missing.OrderBy(x => x.Value).Select(x => x.Key).ToList())
+            {
+                if (fineToMake.Contains(k)) continue;
+                missing.Remove(k);
+                if (fineReads.ContainsKey(k) || fineReads.Count >= 4) continue;
+                int u, v;
+                BlockOfKey(k, out u, out v);
+                fineReads[k] = Task.Run(() => fine.Load(u, v));
+            }
+            return missing;
+        }
+
+        // Whole 30 m tiles: they take their fine ground all at once. later: added to the distance, so the blocks in view come first.
+        private void WantFineAt(Vector2 p, float radius, float later, Dictionary<long, float> missing)
+        {
+            foreach (Node n in TilesNear(p, radius))
+                for (int k = 0; k < 4; k++)
+                {
+                    int u = n.I * 2 + k / 2, v = n.J * 2 + k % 2;
+                    if (!fine.Has(u, v)) Want(missing, FineStore.Key(u, v), new Node(-1, u, v).Distance(p) + later);
+                }
         }
 
         private static void Want(Dictionary<long, float> want, long key, float d)
@@ -950,12 +1152,14 @@ namespace SP2TerrainDiffusion.Ground
 
         private void CollectRequests(float now)
         {
-            Collect(fullRequests, true, now);
-            Collect(lowRequests, false, now);
+            Collect(fullRequests, Data.Full, now);
+            Collect(lowRequests, Data.Low, now);
+            Collect(fineRequests, Data.Fine, now);
         }
 
-        private void Collect(Dictionary<long, Request> table, bool isFull, float now)
+        private void Collect(Dictionary<long, Request> table, Data kind, float now)
         {
+            bool isFull = kind == Data.Full;
             List<long> done = null;
             foreach (KeyValuePair<long, Request> kv in table)
             {
@@ -968,7 +1172,14 @@ namespace SP2TerrainDiffusion.Ground
                 bool ok = false;
                 if (reply.Ok)
                 {
-                    if (isFull)
+                    if (kind == Data.Fine)
+                    {
+                        ok = fine != null && fine.Put(bi, bj, reply.Body);
+                        if (ok && ++fineMade <= 3)
+                            Log.Info("[NET] fine ground (" + bi + "," + bj + ") " + Seconds(reply.Ms) + " (" + reply.Source + "), " +
+                                     (req.Distance / 1000f).ToString("0.0") + " km away");
+                    }
+                    else if (isFull)
                     {
                         float[] values = BlockTerrain.DecodeBytes(reply.Body);
                         if (values != null)
@@ -1001,13 +1212,13 @@ namespace SP2TerrainDiffusion.Ground
                 if (ok)
                 {
                     (done ?? (done = new List<long>())).Add(kv.Key);
-                    Release(kv.Key, isFull);
+                    if (kind != Data.Fine) Release(kv.Key, isFull);
                 }
                 else
                 {
                     failedRequests++;
                     req.RetryAt = now + 10f;
-                    Log.Warn("[NET] " + (isFull ? "block" : "low grid") + " (" + bi + "," + bj + ") failed after " + Seconds(reply.Ms) + ": " +
+                    Log.Warn("[NET] " + (kind == Data.Fine ? "fine ground" : isFull ? "block" : "low grid") + " (" + bi + "," + bj + ") failed after " + Seconds(reply.Ms) + ": " +
                              (reply.Ok ? "wrong size (" + reply.Body.Length + " bytes)" : reply.Describe()) + "; retrying in 10 s");
                 }
             }
@@ -1046,6 +1257,16 @@ namespace SP2TerrainDiffusion.Ground
         {
             int pi = Mathf.FloorToInt(-pos.y / BlockTerrain.Spacing), pj = Mathf.FloorToInt(pos.x / BlockTerrain.Spacing);
             int bi = LowGridStore.FloorDiv(pi + Native / 2, Native), bj = LowGridStore.FloorDiv(pj + Native / 2, Native);
+            if (fine != null)
+            {
+                float keep = fineSplit[0] * 1.15f + FineMargin + 2000f;
+                Vector2 ahead = pos + velocity * Mathf.Max(0f, TdConfig.PrefetchSeconds.Value);
+                fine.Trim((u, v) =>
+                {
+                    Node n = new Node(-1, u, v).Parent;
+                    return n.Distance(pos) < keep || n.Distance(ahead) < keep || (FineFocus.HasValue && n.Distance(FineFocus.Value) < keep);
+                });
+            }
             full.TrimFar(bi, bj, Mathf.Max(1, TdConfig.KeepBlocksRadius.Value));
             lows.TrimFar(bi, bj, Mathf.CeilToInt(TdConfig.ViewDistanceKm.Value * 1000f / new Node(1, 0, 0).Size) + 4);
         }
@@ -1059,9 +1280,10 @@ namespace SP2TerrainDiffusion.Ground
 
         private string LevelText()
         {
-            int[] count = new int[MaxLevel + 1];
-            foreach (Node n in shown.Keys) count[n.L]++;
-            return "tiles L0 " + count[0] + " / L1 " + count[1] + " / L2 " + count[2] + " / L3 " + count[3];
+            int[] count = new int[MaxLevel - FinestLevel + 1];
+            foreach (Node n in shown.Keys) count[n.L - FinestLevel]++;
+            return "tiles " + (fine != null ? "7.5 m " + count[0] + " / 15 m " + count[1] + " / " : "") + "L0 " + count[2] + " / L1 " + count[3] + " / L2 " +
+                   count[4] + " / L3 " + count[5];
         }
 
         private void Stats(float now)
@@ -1078,10 +1300,11 @@ namespace SP2TerrainDiffusion.Ground
                      applyMax.ToString("0.0") + " ms; tick max " + tickMax.ToString("0.0") + " ms, hitches>16ms " + hitches + "; prepare avg " +
                      (prepCount > 0 ? prepMs / prepCount : 0).ToString("0") + " ms off-thread; data: blocks " + fullGen + " generated / " + fullDisk +
                      " disk, low grids " + lowGen + " generated / " + lowLatent + " cached / " + lowFromFull + " from blocks" +
+                     (fine != null ? ", fine units " + fineMade + " from the server / " + fineDisk + " disk" : "") +
                      (failedRequests > 0 ? ", " + failedRequests + " failed" : "") + "; memory " + full.Loaded + " blocks, " + lows.Count +
-                     " low grids; at (" + (pos.x / 1000f).ToString("0.0") + ", " + (pos.y / 1000f).ToString("0.0") + ") km, " +
+                     " low grids" + (fine != null ? ", " + fine.Count + " fine units" : "") + "; at (" + (pos.x / 1000f).ToString("0.0") + ", " + (pos.y / 1000f).ToString("0.0") + ") km, " +
                      velocity.magnitude.ToString("0") + " m/s");
-            built = rebuilt = removed = created = fullGen = fullDisk = lowGen = lowFromFull = lowLatent = failedRequests = seamRedraws = 0;
+            built = rebuilt = removed = created = fullGen = fullDisk = lowGen = lowFromFull = lowLatent = failedRequests = seamRedraws = fineMade = fineDisk = 0;
             applyMs = applyMax = tickMax = prepMs = 0;
             applyCount = prepCount = hitches = 0;
         }
@@ -1103,6 +1326,9 @@ namespace SP2TerrainDiffusion.Ground
             ready.Clear();
             fullRequests.Clear();
             lowRequests.Clear();
+            fineRequests.Clear();
+            fineReads.Clear();
+            fineToMake.Clear();
             return n;
         }
     }

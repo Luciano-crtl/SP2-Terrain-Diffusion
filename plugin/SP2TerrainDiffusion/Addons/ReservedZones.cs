@@ -99,6 +99,7 @@ namespace SP2TerrainDiffusion.Addons
                 { "reliefStrength", TdConfig.ReliefFromTectonics.Value },
                 { "elevationCondNoise", TdConfig.ElevationConditioningNoise.Value },
                 { "precision", TdConfig.Precision },
+                { "decoder", w.Autoencoder ? "autoencoder" : "diffusion" },
                 { "tectonicActivity", w.TectonicActivity },
                 { "temperatureOffsetC", w.TemperatureOffsetC },
                 { "humidity", w.Humidity },

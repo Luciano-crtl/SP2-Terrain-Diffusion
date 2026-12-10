@@ -128,7 +128,7 @@ namespace SP2TerrainDiffusion.Ground
 
             Vector2 camera;
             bool haveCamera = CameraPosition(out camera);
-            if (streamer != null && haveCamera) streamer.Tick(camera);
+            if (streamer != null && haveCamera) streamer.Tick(camera, CameraHeight(), AircraftPosition());
             if (water != null && haveCamera)
             {
                 try
@@ -178,6 +178,17 @@ namespace SP2TerrainDiffusion.Ground
                 WindHeightmapFeeder.Tick(Field);
             }
             ThermalSpawner.Tick(test);
+        }
+
+        private static float CameraHeight()
+        {
+            return Camera.main.transform.position.y + GameWorld.Instance.FloatingOriginOffset.y;
+        }
+
+        private static Vector3? AircraftPosition()
+        {
+            FlightSceneScript scene = FlightSceneScript.Instance;
+            return scene != null && scene.LocalPlayer != null ? scene.LocalPlayer.GlobalPosition : (Vector3?)null;
         }
 
         // Absolute x/z of the camera (the aircraft in normal flight).
