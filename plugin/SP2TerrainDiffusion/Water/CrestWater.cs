@@ -63,7 +63,7 @@ namespace SP2TerrainDiffusion.Water
         // Crest keeps heights as 16-bit floats unless its waves are set to Precision: a lake at 1500 m is then off by up to half a metre, at
         // 3000 m by a metre, so it floods or leaves its shore.
         private static AnimatedWavesLod precise;
-        private static LodTextureFormatMode wasMode;
+        private static LodTextureFormatMode wasMode, wasDepthMode;
 
         public static void UsePrecision()
         {
@@ -72,7 +72,8 @@ namespace SP2TerrainDiffusion.Water
             if (waves == null || waves.TextureFormatMode == LodTextureFormatMode.Precision) return;
             if (!ReferenceEquals(waves, precise)) wasMode = waves.TextureFormatMode;
             precise = waves;
-            SetMode(w, LodTextureFormatMode.Precision);
+            wasDepthMode = w.DepthLod.TextureFormatMode;
+            SetMode(w, LodTextureFormatMode.Precision, LodTextureFormatMode.Precision);
             Log.Info("[WATER] Crest's water heights set to 32-bit floats (were " + wasMode + ")");
         }
 
@@ -80,14 +81,23 @@ namespace SP2TerrainDiffusion.Water
         {
             WaterRenderer w = WaterRenderer.Instance;
             if (precise != null && w != null && ReferenceEquals(w.AnimatedWavesLod, precise))
-                SetMode(w, wasMode);
+                SetMode(w, wasMode, wasDepthMode);
             precise = null;
         }
 
         // Off and on again, as the game's quality setting does: the waves keep two textures in turn and Crest would make only one of them
         // again, so the water would jump between two heights every frame. The levels follow the waves' format (Automatic) when made.
-        private static void SetMode(WaterRenderer w, LodTextureFormatMode mode)
+        // The depth data (the ground's height, which calms the waves over shallow water) likewise: rivers are only some decimetres deep.
+        private static void SetMode(WaterRenderer w, LodTextureFormatMode mode, LodTextureFormatMode depthMode)
         {
+            DepthLod depth = w.DepthLod;
+            if (depth.TextureFormatMode != depthMode)
+            {
+                bool depthOn = depth.Enabled;
+                if (depthOn) depth.Enabled = false;
+                depth.TextureFormatMode = depthMode;
+                if (depthOn) depth.Enabled = true;
+            }
             AnimatedWavesLod waves = w.AnimatedWavesLod;
             LevelLod level = w.LevelLod;
             bool wavesOn = waves.Enabled, levelOn = level != null && level.Enabled;
@@ -174,11 +184,12 @@ namespace SP2TerrainDiffusion.Water
             LevelLod level = w.LevelLod;
             AnimatedWavesLod waves = w.AnimatedWavesLod;
             string levels = level == null ? "none"
-                : level.Enabled ? "on (" + level.Resolution + "², " + level.TextureFormatMode + ", " + level.TextureFormat + ")"
+                : level.Enabled ? "on (" + level.Resolution + "², " + level.CompatibleTextureFormat + ")"
                 : "OFF (the game's \"Rivers and waves\" water setting)";
             return "sea level y " + w.SeaLevel.ToString("0.0", inv) + ", scale " + w.Scale.ToString("0.#", inv) + " (range " +
                    w.ScaleRange.x.ToString("0.#", inv) + ".." + w.ScaleRange.y.ToString("0.#", inv) + "), " + w.LodLevels + " LODs, water levels " +
-                   levels + ", waves " + (waves == null ? "none" : waves.Enabled ? waves.TextureFormatMode.ToString() : "off");
+                   levels + ", waves " + (waves == null ? "none" : waves.Enabled ? waves.CompatibleTextureFormat.ToString() : "off") +
+                   ", depth " + (w.DepthLod == null ? "none" : w.DepthLod.Enabled ? w.DepthLod.CompatibleTextureFormat + (w.DepthLod.IncludeTerrainHeight ? " with the terrain" : " WITHOUT the terrain") : "off");
         }
     }
 }

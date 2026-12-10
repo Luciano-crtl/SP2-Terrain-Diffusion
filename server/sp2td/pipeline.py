@@ -266,8 +266,12 @@ class Layout:
         out = out.astype(np.float32)
         water = np.where(np.isfinite(c["lakes"]), c["lakes"], c["river"]) * v
         levels = valleys.level_map(out, water, c["inland"])
+        every = None
+        if np.isfinite(c["rivers"]).any() and not np.array_equal(np.isfinite(c["rivers"]), np.isfinite(c["river"])):
+            water = np.where(np.isfinite(c["lakes"]), c["lakes"], c["rivers"]) * v
+            every = valleys.level_map(out, water, c["inland"])
         lines = valleys.pack_lines(c["lines"], float(v)) if c["lines"] else None
-        return out, levels, lines, c["info"]
+        return out, levels, every, lines, c["info"]
 
 
 @functools.lru_cache(maxsize=None)

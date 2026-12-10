@@ -38,8 +38,8 @@ from . import backend_onnx, backend_torch, blocks, cpu, drainage, hydrology, map
 from .pipeline import Layout, make_pipeline_class
 from .settings import WorldSettings
 
-VERSION = "0.11.0"
-API = 7
+VERSION = "0.12.0"
+API = 8
 log = logging.getLogger("sp2td")
 
 PRIO_WORLD, PRIO_INTERACTIVE, PRIO_PREGEN, PRIO_MAP = 0, 1, 2, 3
@@ -255,12 +255,13 @@ class Server:
             return
         self._ensure_pipeline(w)
         t = time.perf_counter()
-        elev, levels, lines, info = self._generate(w, job.bi, job.bj)
+        elev, levels, every, lines, info = self._generate(w, job.bi, job.bj)
         with self.cond:
             if self.world is not w:
                 raise WorldClosed("the world was closed while generating")
             if w.hydro is not None:
                 w.store.write_water(job.bi, job.bj, levels)
+                w.store.write_all_water(job.bi, job.bj, every)
                 w.store.write_rivers(job.bi, job.bj, lines)
             w.store.write(job.bi, job.bj, elev)
         dt = time.perf_counter() - t
@@ -593,7 +594,7 @@ class Server:
             raise RuntimeError(f"pipeline returned {elev.shape}, expected {(n + 2 * pad, n + 2 * pad)}")
         t0 = time.perf_counter()
         if bp is None:
-            out = w.layout.finish_block(elev, i0, j0, pad), None, None, {}
+            out = w.layout.finish_block(elev, i0, j0, pad), None, None, None, {}
         else:
             out = w.layout.finish_block_water(elev, i0, j0, pad, bp, w.gates)
         self.stats["finishSeconds"] = round(self.stats.get("finishSeconds", 0.0) + time.perf_counter() - t0, 3)

@@ -42,6 +42,38 @@ namespace SP2TerrainDiffusion.Ground
 
         public static GameObject Root => root;
 
+        // For the map's teleport (null: the test island / no vanilla islands).
+        public static Streamer Ground => streamer;
+        public static HybridMask Mask => mask;
+        public static WorldDefinition World => world;
+
+        // ---- the water at a point, for the teleport (its own try/catch: Crest's types) ----
+
+        // Level of the water surface at (x, z), m above sea level: the world's lakes and rivers where Crest can show them, else the sea.
+        public static float WaterLevel(float x, float z)
+        {
+            try
+            {
+                if (water != null && CrestWater.LevelsOn) return water.LevelAt(x, z);
+            }
+            catch (Exception e)
+            {
+                Log.Warn("[WATER] reading the water level: " + e.Message);
+            }
+            return 0f;
+        }
+
+        public static bool WaterReady(float x, float z)
+        {
+            return water == null || water.ReadyAt(x, z);
+        }
+
+        // Keep water near this point too (null: only near the camera).
+        public static void FocusWater(Vector2? at)
+        {
+            if (water != null) water.Focus = at;
+        }
+
         // The ground's height function (test island or streamed ground).
         public static IHeightField Field => streamer != null ? streamer.Field : test;
 
@@ -113,7 +145,7 @@ namespace SP2TerrainDiffusion.Ground
             {
                 try
                 {
-                    rivers.Tick(camera);
+                    rivers.Tick(camera, water == null || (CrestWater.HasWater && !CrestWater.LevelsOn));
                 }
                 catch (Exception e)
                 {
@@ -258,7 +290,7 @@ namespace SP2TerrainDiffusion.Ground
             try
             {
                 if (!CrestWater.Usable) return;
-                water = new WaterStreamer(WorldStore.FolderOf(world.Id), streamer.Full, mask, root.transform);
+                water = new WaterStreamer(WorldStore.FolderOf(world.Id), streamer, mask, root.transform);
             }
             catch (Exception e)
             {
@@ -403,6 +435,7 @@ namespace SP2TerrainDiffusion.Ground
         public static void End(string why)
         {
             if (kind == Kind.None && root == null) return;
+            if (WorldMap.Teleport.Pending) WorldMap.Teleport.Cancel("the flight ended");
             string what = kind == Kind.Hybrid ? "vanilla + procedural" : map != null ? map.MapId : "?";
             WindHeightmapFeeder.End();
             ThermalSpawner.End();

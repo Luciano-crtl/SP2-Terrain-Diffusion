@@ -53,7 +53,7 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   (`ProximityLoader.Terrains` + eventos Loaded/Unloaded por reflection), `SpawnGuard`.
 - `Wind/` `WindHeightmapFeeder` (janela móvel do slope wind, troca por reflection, libera 3 frames depois; `OursInstalled`),
   `ThermalSpawner`, `WindProbe`.
-- `Water/` `RiverStreamer` (fitas dos rios estreitos, P8), `CrestWater` (`LevelLodInput` do Crest em modo Texture, por reflection), `WaterStreamer` (água elevada dos
+- `Water/` `RiverStreamer` (fitas dos rios, só quando o Crest não tem níveis), `CrestWater` (`LevelLodInput` do Crest em modo Texture, por reflection), `WaterStreamer` (água elevada dos
   blocos perto da câmera), `TestLakeWater` (lago de teste). Ver P7 abaixo.
 - `WorldMap/` `MapOverlay` (mapa na tecla M: canvas uGUI próprio por cima de tudo, fundo com `MapInput` que come
   arrastar/roda/duplo clique para a câmera do jogo não mexer; tiles `RawImage` de 256² RGB24, ancestral mais grosso
@@ -372,6 +372,33 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   - Teste no jogo: ver no log se o COMPAT não falta nada; pousar num lago alto (nível na margem? treme?); voar baixo
     sobre um rio estreito (contínuo? cor? reflexo?); subir e ver a fita sumir com o tile L0; FPS com `[Rivers] Enabled`
     ligado e desligado.
+
+- P8.1 rios estreitos no Crest, menu do mapa com teleporte, servidor mais rápido (10/12/2026): **servidor testado offline
+  só na CPU (43/43 testes; nada com o modelo depois da mudança); plugin só compilado** (DLL no SP2_ALT). Motivo: no jogo as
+  fitas flutuavam e não tinham a água do Crest. Servidor 0.12.0, API 8, `GENERATOR` = "p8.1" (blocos antigos são refeitos).
+  - Leito (`valleys._profile`): a altura da 1ª amostra de margem é escolhida para o plano da água cortar a margem na largura
+    real (o chão entre duas amostras de 30 m é uma reta). `_line_dist` = distância e nível na linha do rio; `_corners` = passos
+    NO-SE, onde a Unity dobra o quadrado de SO a NE e as duas margens fariam uma barragem; `_wide_beds` = leitos > 2 amostras.
+    Medido em 100 blocos salvos: largura vista p50 10/12/21/43 m para 5/8/16/35 m reais (antes 28/30/40/46); meio do rio
+    seco 0,25–0,43 % dos pontos (antes 3,9 %); emendas ≤ 2 mm.
+  - `blocks/w_bi_bj.f32` = níveis com todos os rios (só em blocos com rio < 90 m); `v_` continua sem eles (mapa, longe).
+  - Plugin: `WaterStreamer` faz 4 inputs por bloco a partir do `w_` (257², queue + 1, Blend Off), cada um ligado só com o tile
+    L0 do lugar. `RiverStreamer` (fitas) só com "Rivers and waves" ou `[Water] Enabled` desligado; saiu `[Rivers] MaxWidth`.
+    `CrestWater` põe também o `DepthLod` em Precision (rios têm decímetros de fundo).
+  - Mapa: botão direito abre menu (`MapOverlay.OpenMenu`, `MapMenuSheet`): teleportar ao chão (ou à água), teleportar no ar,
+    centralizar. `WorldMap/Teleport.cs`: pede os blocos a 1,5 km (no ar só `/lowres`), `Streamer.BuildAround` monta os tiles,
+    `WaterStreamer.Focus` prepara a água, depois `PositionUtility.TeleportPlayer`. Continua com o mapa fechado. Sobre as ilhas
+    vanilla só no ar.
+  - Velocidade: janela grossa nova ~26 s -> ~5 s de CPU (cache por célula em `Layout`, numba em tudo); região pede 768² células
+    do chão de 240 m em vez de 1024² (tiles de 128²). Medido na RX 7600: base em lote 4 = 54 ms fp32 / 35 ms fp16, decoder
+    152 / 117 ms. fp16 ainda não adotado (falta conferir planícies a 30 m); int8 não medido. Tempo total de um mundo novo
+    depois disso: não medido.
+  - Logs: `[RIVERS] first narrow rivers in the game's water ...`, `narrow rivers in n tile(s)` na linha `[WATER] inputs`,
+    `[RIVERS] ribbons on/off`, `[MAP] teleport ...`, `[STREAM] n tiles built around ...`.
+  - Teste no jogo: voar baixo sobre rio estreito (água do Crest? encosta nas margens? ondas calmas?), pousar hidroavião num
+    rio de ~80 m, FPS com `[Rivers] Enabled` ligado/desligado; mapa: botão direito em terra, lago, mar e área nunca gerada.
+- Desligamentos do PC: cortes de energia (Kernel-Power 41, BugcheckCode 0) com o modelo na GPU, um deles com o jogo fechado.
+  Antes de rodar o modelo por muito tempo: commit e log dos sensores em disco.
 
 ## Fatos do jogo usados (verificados no decompile)
 - Menu: `MainMenuUIScript.Start` carrega `Xml/MainMenu/MainMenuUI`; campo privado `_context` (WidgetContext);

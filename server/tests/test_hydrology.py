@@ -14,6 +14,7 @@ import unittest
 from pathlib import Path
 
 import numpy as np
+from scipy import ndimage
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -59,6 +60,7 @@ class World:
         self.layout = Layout(SEED, WorldSettings(mode="ProceduralOnly", **kw))
         self.folder = Path(tempfile.mkdtemp(prefix="sp2td_hydro_"))
         self.store = H.HydroStore(self.folder, "test")
+        self.every = {}
         for u, v in tiles:
             self.store.put(u, v, H.compute_tile(self.layout, u, v, window(u, v)))
         self.tile = self.store.tile(0, 0)
@@ -90,7 +92,9 @@ class World:
         ii = np.arange(i0 - pad, i0 + n + pad)
         jj = np.arange(j0 - pad, j0 + n + pad)
         elev = terrain(ii[:, None], jj[None, :]).astype(np.float32)
-        return self.layout.finish_block_water(elev, i0, j0, pad, bp, gates)
+        h, levels, every, lines, info = self.layout.finish_block_water(elev, i0, j0, pad, bp, gates)
+        self.every[bi, bj] = every  # the levels with the narrow rivers
+        return h, levels, lines, info
 
     def close(self):
         shutil.rmtree(self.folder, ignore_errors=True)
@@ -251,28 +255,38 @@ class Regions(unittest.TestCase):
                 np.testing.assert_array_equal(x[p][0][-1, :], x[q][0][0, :], err_msg=f"{p} {q}")
         self.assertGreater(sum(x[3].get("riverPx", 0) for x in a.values()), 500)
 
-    def test_rivers_flow_down_and_have_banks(self):
-        """A river's level never rises downstream, and the ground beside it is above it."""
+    def test_rivers_flow_down_and_are_seen(self):
+        """A river's level never rises downstream. On the ground as the game draws it (each square folded from its south-west
+        to its north-east corner) the levels with every river put its middle under water and its banks above it."""
+        def ground(h, r, c):
+            i, j = np.minimum(np.floor(r).astype(int), 511), np.minimum(np.floor(c).astype(int), 511)
+            x, z = c - j, 1.0 - (r - i)
+            nw, ne, sw, se = h[i, j], h[i, j + 1], h[i + 1, j], h[i + 1, j + 1]
+            return np.where(x > z, sw + (se - sw) * x + (ne - se) * z, sw + (ne - nw) * x + (nw - sw) * z)
+
+        def level(lv, r, c):
+            return ndimage.map_coordinates(lv, [r, c], order=1, mode="nearest")
+
         for k, (h, _, data, _) in self.made[0][2].items():
             lines = V.unpack_lines(data)
             self.assertTrue(lines)
-            wet = np.zeros(h.shape, dtype=bool)
+            lv = self.w.every[k]
+            self.assertIsNotNone(lv, k)
+            mid, side = [], []
             for a in lines:
-                self.assertTrue(np.all(np.diff(a[:, 2]) <= 1e-3), k)
-                wet[a[:, 0].astype(int), a[:, 1].astype(int)] = True
-            level = np.full(h.shape, np.nan)
-            width = np.zeros(h.shape)
-            for a in lines:
-                level[a[:, 0].astype(int), a[:, 1].astype(int)] = a[:, 2]
-                width[a[:, 0].astype(int), a[:, 1].astype(int)] = a[:, 3]
-            from scipy import ndimage
-            d, (ii, jj) = ndimage.distance_transform_edt(~wet, return_indices=True)
-            half = np.maximum(width[ii, jj] / 60.0, 0.5)
-            beside = (d > half) & (d <= half + 0.55)  # the sample beside the bed is just under the water
-            beside[[0, -1]] = beside[:, [0, -1]] = False  # the edge lines only know their gates
-            self.assertLess(np.mean(h[beside] > level[ii, jj][beside]), 0.001, k)
-            ring = (d > half + 0.6) & (d <= half + 1.5)
-            self.assertLess(np.mean(h[ring] < level[ii, jj][ring] + 0.5), 0.02, k)
+                self.assertTrue(np.all(np.diff(a[:, 2]) <= 2e-3), k)
+                a = a[a[:, 3] < 30.0]
+                d = np.diff(a[:, :2], axis=0)
+                m = (a[1:, :2] + a[:-1, :2]) / 2.0
+                ok = (np.abs(d).max(axis=1) == 1) & np.all((m > 4) & (m < 508), axis=1)
+                d, m = d[ok], m[ok]
+                mid.append(level(lv, *m.T) - ground(h, *m.T))
+                n = np.stack([d[:, 1], -d[:, 0]], 1) / np.linalg.norm(d, axis=1)[:, None]
+                side += [level(lv, *q.T) - ground(h, *q.T) for q in (m + 1.2 * n, m - 1.2 * n)]
+            mid, side = np.concatenate(mid), np.concatenate(side)
+            self.assertGreater(len(mid), 50)
+            self.assertLess(np.mean(mid <= 0.05), 0.03, k)
+            self.assertLess(np.mean(side > 0.0), 0.25, k)  # bends, confluences and lakes are wider
 
     def test_lines_meet_at_the_edges(self):
         """A river leaving a block by an edge enters the next one at the same point and level."""

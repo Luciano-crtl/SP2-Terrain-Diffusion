@@ -76,6 +76,9 @@ namespace SP2TerrainDiffusion.Compat
                 // Terrain: the spawn guard's target, the game's terrain list, the floating origin.
                 Type position = Find(game, "Assets.Scripts.Flight.PositionUtility");
                 MethodNamed(position, "PositionAtLocationInternal");
+                // The map's teleport.
+                Type startLocation = Find(game, "Assets.Scripts.Flight.StartLocations.StartLocation");
+                if (startLocation != null) Method(position, "TeleportPlayer", startLocation);
                 Type proximity = Find(game, "Assets.Scripts.Flight.Proximity.ProximityLoader");
                 Property(proximity, "Terrains");
                 FieldAny(proximity, "_proximityLoadedObjects");
@@ -115,6 +118,8 @@ namespace SP2TerrainDiffusion.Compat
                 Property(waterRenderer, "LevelLod");
                 Property(waterRenderer, "SeaLevel");
                 Property(waterRenderer, "AnimatedWavesLod");
+                Property(waterRenderer, "DepthLod");
+                Property(Find(game, "WaveHarmonic.Crest.DepthLod"), "IncludeTerrainHeight");
                 Property(Find(game, "WaveHarmonic.Crest.Lod"), "TextureFormatMode");
             }
             catch (Exception e)

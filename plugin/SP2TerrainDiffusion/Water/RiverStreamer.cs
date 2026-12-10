@@ -9,12 +9,13 @@ using UnityEngine.Rendering;
 
 namespace SP2TerrainDiffusion.Water
 {
-    // The rivers too narrow for Crest (its water levels come every 30 m): ribbons laid in the channels the server carved. Only seen, not
-    // felt: no collider, nothing floats on them; rivers of [Rivers] MaxWidth and more are Crest water (the server's CREST_WIDTH, 90 m).
+    // The rivers when Crest can't show them (the game's "Rivers and waves" water setting or [Water] Enabled is off): ribbons laid in the
+    // channels the server carved. Only seen, not felt: no collider, nothing floats on them. Otherwise the rivers are Crest water
+    // (WaterStreamer) and nothing here is drawn.
     //
     // The server writes each block's rivers (blocks\r_bi_bj.bin, valleys.pack_lines) before the block itself: int32 count, then per
     // line int32 n and n points of 4 float32 going downstream: native row and column in the block, water level (m), width (m).
-    // A ribbon is as wide as its river; the sample on each side of it is just under the water too. It only fits the ground at full detail, so a
+    // A ribbon is a little wider than its river and ends inside the banks. It only fits the ground at full detail, so a
     // block's rivers are split in the 4 quadrants its finest tiles cover, and each is seen only while that tile is.
     internal sealed class RiverStreamer
     {
@@ -53,7 +54,7 @@ namespace SP2TerrainDiffusion.Water
         private readonly HybridMask mask;
         private readonly Transform parent;
         private readonly Material material;
-        private readonly float maxWidth;
+        private bool wasNeeded;
         private float nextSelect, nextLog;
         private int lines, points, meshes;
 
@@ -63,10 +64,9 @@ namespace SP2TerrainDiffusion.Water
             this.ground = ground;
             this.mask = mask;
             this.parent = parent;
-            maxWidth = TdConfig.RiversMaxWidth.Value;
             string shader;
             material = MakeMaterial(out shader);
-            Log.Info("[RIVERS] rivers under " + maxWidth.ToString("0", CultureInfo.InvariantCulture) + " m wide are drawn as ribbons with " + shader);
+            Log.Info("[RIVERS] rivers are the game's water; plain ribbons (" + shader + ") only while its \"Rivers and waves\" setting is off");
         }
 
         private static Material MakeMaterial(out string used)
@@ -97,9 +97,21 @@ namespace SP2TerrainDiffusion.Water
             return m;
         }
 
-        public void Tick(Vector2 camera)
+        public void Tick(Vector2 camera, bool needed)
         {
             float now = Time.unscaledTime;
+            if (needed != wasNeeded)
+            {
+                wasNeeded = needed;
+                Log.Info("[RIVERS] ribbons " + (needed ? "on" : "off"));
+                if (!needed)
+                {
+                    foreach (Entry e in entries.Values) Free(e);
+                    entries.Clear();
+                    lines = points = 0;
+                }
+            }
+            if (!needed) return;
             foreach (Entry e in entries.Values)
             {
                 if (e.Reading == null || !e.Reading.IsCompleted) continue;
@@ -151,8 +163,8 @@ namespace SP2TerrainDiffusion.Water
                 }
                 if (e.Reading != null || e.Parts != null || now < e.RetryAt) continue;
                 string dir = folder;
-                float max = maxWidth, spacing = BlockTerrain.Spacing;
-                e.Reading = Task.Run(() => Read(dir, bi, bj, spacing, max));
+                float spacing = BlockTerrain.Spacing;
+                e.Reading = Task.Run(() => Read(dir, bi, bj, spacing));
             }
         }
 
@@ -189,7 +201,7 @@ namespace SP2TerrainDiffusion.Water
 
         // ---- reading and meshing (worker threads) ---------------------------------------------------------------------------------------
 
-        private static Loaded Read(string dir, int bi, int bj, float spacing, float maxWidth)
+        private static Loaded Read(string dir, int bi, int bj, float spacing)
         {
             try
             {
@@ -223,7 +235,7 @@ namespace SP2TerrainDiffusion.Water
                     if (n < 2) continue;
                     r.Lines++;
                     r.Points += n;
-                    Ribbon(p, bi, bj, spacing, maxWidth, centre, v, t);
+                    Ribbon(p, bi, bj, spacing, centre, v, t);
                 }
                 for (int k = 0; k < 4; k++)
                     if (t[k].Count > 0) r.Parts[k] = new Part { Vertices = v[k].ToArray(), Triangles = t[k].ToArray() };
@@ -235,7 +247,7 @@ namespace SP2TerrainDiffusion.Water
             }
         }
 
-        private static void Ribbon(Vector4[] p, int bi, int bj, float spacing, float maxWidth, Vector3[] centre, List<Vector3>[] v, List<int>[] t)
+        private static void Ribbon(Vector4[] p, int bi, int bj, float spacing, Vector3[] centre, List<Vector3>[] v, List<int>[] t)
         {
             int n = p.Length;
             Vector3[] left = new Vector3[n], right = new Vector3[n];
@@ -263,11 +275,6 @@ namespace SP2TerrainDiffusion.Water
             int last = -1;   // quadrant the strip is in
             for (int i = 0; i + 1 < n; i++)
             {
-                if (p[i].w >= maxWidth && p[i + 1].w >= maxWidth)
-                {
-                    last = -1;
-                    continue;
-                }
                 int k = ((p[i].x + p[i + 1].x) * 0.5f >= Half ? 2 : 0) + ((p[i].y + p[i + 1].y) * 0.5f >= Half ? 1 : 0);
                 if (k != last)
                 {

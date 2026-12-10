@@ -32,8 +32,7 @@ PAD = 40                  # px around the block the lakes are shaped on
 GATE_REACH = 24           # px: how far from the plan's crossing a gate looks for the lowest ground
 CORNER = 8                # px: gates keep this far from a block's corners
 BANK = 1.0                # m: the ground beside a river above its water
-SHOAL = 0.15              # m: the ground right beside a river's bed under its water (one sample is too narrow a channel: ground
-                          # drawn between samples would cover the water wherever the river turns or runs diagonally)
+BANK_TOP = 1.5            # m: the most the sample beside a narrow river stands above its water (see _profile)
 UNDER = 0.5               # m: a river's level under the ground it runs on
 FILL = 0.2                # how much of a hollow on a river's way is water and sediment (the rest is cut out of its sill)
 EASE = 1.0                # m/m: how fast the carving may depart from the block edge's
@@ -43,9 +42,11 @@ FAN = 0.01                # m/m: how the sediment that fills a hollow falls away
 HOLLOW_PX = 120           # px: a wider low stretch of a block edge is open ground
 LEVEE = 0.15              # m/m: the same where the hollow is open to a side
 DETAIL = 0.7              # how much of the ground's own roughness the sides of a cut valley keep
-CREST_WIDTH = 90.0        # m: rivers at least this wide are Crest water; narrower ones are only drawn by the game's mesh
+CREST_WIDTH = 90.0        # m: rivers at least this wide are seen from afar too (the block's v_ levels); narrower ones only fit
+                          # the ground at full detail, so they are only in its w_ levels
 NEAR_WATER = 40           # px: dry ground this close to water keeps the water's level (under the ground)
-LAND_MARGIN = 2.0         # m: the level map stays this far under dry ground
+LAND_MARGIN = 2.0         # m: the level map stays this far under dry ground (SHORE_MARGIN right at the water)
+SHORE_MARGIN = 0.3
 LAKE_LABEL, SEA_LABEL = 1000, 2000000
 
 
@@ -457,8 +458,8 @@ def _spread(label, term, bp, seed):
 def carve(h: np.ndarray, bp: dict, store, px: float, seed: int) -> dict:
     """Rivers and lakes into a block's ground (SAMPLES^2, m, before the vertical exaggeration). store: GateStore.
 
-    Returns height, lakes (level per px, NaN elsewhere, frozen ones left out), river (Crest rivers' level per px, NaN
-    elsewhere), inland (ground below sea level the sea does not reach), lines (the rivers for the game's mesh: arrays
+    Returns height, lakes (level per px, NaN elsewhere, frozen ones left out), river (level per px of the rivers of
+    CREST_WIDTH and more, NaN elsewhere), rivers (the same of all rivers), inland (ground below sea level the sea does not reach), lines (the rivers for the game's mesh: arrays
     of (row, col, level, width m), downstream), info."""
     g = np.ascontiguousarray(h.astype(np.float32, copy=True))
     fill_hollows(g, bp, px)
@@ -582,6 +583,7 @@ def carve(h: np.ndarray, bp: dict, store, px: float, seed: int) -> dict:
 
     lines = []
     river_level = np.full(g.shape, np.nan, np.float32)
+    all_level = river_level.copy()
     slope = _slope(bp["ground"], px)
     tan = _wall(slope, bp, seed)
     cuts = _edge_cuts(ground, gates, tan, slope, px)
@@ -612,17 +614,21 @@ def carve(h: np.ndarray, bp: dict, store, px: float, seed: int) -> dict:
             p = k["px"][0] * SAMPLES + k["px"][1]
             if river[p]:
                 lev[p], q[p] = k["level"], k["q"]
-        g = _shape_rivers(ground, river, q, lev, par, order, root, start, slope, tan, cuts, rim, px, gates)
+        g, beside = _shape_rivers(ground, river, q, lev, par, order, root, start, slope, tan, cuts, rim, px, gates)
         lev2 = lev.reshape(g.shape)
         riv = river.reshape(g.shape)
         info["riverPx"] = int(river.sum())
-        wide = riv & (width_m(q).reshape(g.shape) >= CREST_WIDTH)
-        if wide.any():
-            d, (ii, jj) = ndimage.distance_transform_edt(~wide, return_indices=True)
-            half = width_m(q).reshape(g.shape)[ii, jj] / 2.0 / px
-            near = d <= np.maximum(half, 1.0)
+        widths = width_m(q).reshape(g.shape)
+        for which, out in ((riv & (widths >= CREST_WIDTH), river_level), (riv, all_level)):
+            if not which.any():
+                continue
+            d, (ii, jj) = ndimage.distance_transform_edt(~which, return_indices=True)
             w = lev2[ii, jj]
-            river_level[near & (g < w)] = w[near & (g < w)]
+            near = (d <= np.maximum(widths[ii, jj] / 2.0 / px, 1.0)) & (g < w)
+            out[near] = w[near]
+        # Beside a narrow river its level goes on to the first bank samples (the water meets the ground between them).
+        wet = np.isfinite(beside) & ~np.isfinite(river_level)
+        all_level[wet] = beside[wet]
         lines = _polylines(src_a, river, par, q, lev)
         info["rivers"] = len(lines)
         info["cutM"] = round(float(np.nanmax((ground.ravel() - lev)[river])), 1) if river.any() else 0.0
@@ -632,7 +638,7 @@ def carve(h: np.ndarray, bp: dict, store, px: float, seed: int) -> dict:
         lake_level[frozen] = np.nan
         dry = np.isfinite(lake_level) & (g >= lake_level)
         lake_level[dry] = np.nan
-    return {"height": g, "lakes": lake_level, "river": river_level, "inland": (g < 0.0) & ~sea, "lines": lines,
+    return {"height": g, "lakes": lake_level, "river": river_level, "rivers": all_level, "inland": (g < 0.0) & ~sea, "lines": lines,
             "info": info}
 
 
@@ -676,6 +682,78 @@ def _floor_px(q, slope, px):
                    1.5, 40.0)
 
 
+def _profile(d, half, depth):
+    """The ground d px from a river's middle line, against the water's level: -depth under it, and such a height at the
+    first samples beyond that the straight ground between two samples comes out of the water half the river's width from
+    the line (one sample every 30 m cannot draw a 10 m bed, but it can draw the two slopes that meet in it). NaN from the
+    first sample that is all bank. Streams under ~10 m come out somewhat wider: BANK_TOP keeps their banks low."""
+    d = np.asarray(d, dtype=np.float64)
+    before = np.maximum(d - 1.0, 0.0)
+    b = depth * (d - half) / np.maximum(half - before, 0.05)
+    return np.where(d < half + 1.0, np.clip(b, -depth, BANK_TOP), np.nan)
+
+
+@njit(cache=True, nogil=True)
+def _line_dist(river, par, level, d, at, n):
+    """Lowers d (px to the nearest river sample) to the distance from the rivers' lines, within 2 px of them, and sets
+    at (the water's level at that sample) to the level there."""
+    for p in range(river.size):
+        q = par[p]
+        if not river[p] or q < 0 or not river[q]:
+            continue
+        i0, j0, i1, j1 = p // n, p % n, q // n, q % n
+        di, dj = i1 - i0, j1 - j0
+        l2 = di * di + dj * dj
+        for i in range(max(min(i0, i1) - 2, 0), min(max(i0, i1) + 3, n)):
+            for j in range(max(min(j0, j1) - 2, 0), min(max(j0, j1) + 3, n)):
+                f = ((i - i0) * di + (j - j0) * dj) / l2
+                f = min(max(f, 0.0), 1.0)
+                e = np.sqrt((i - i0 - f * di) ** 2 + (j - j0 - f * dj) ** 2)
+                if e < d[i, j]:
+                    d[i, j] = e
+                    at[i, j] = level[p] + (level[q] - level[p]) * f
+
+
+@njit(cache=True, nogil=True)
+def _corners(river, par, g, level, depth, n):
+    """Steps of a river that run north-west - south-east cross the edge the game's ground is folded along (Unity splits
+    each square from its south-west to its north-east corner): the two banks would stand there as a dam. The north-east
+    corner becomes part of the bed and the other one is lowered until the fold between them is under water. (Always the
+    same corner, so a river running that way for long keeps straight sides.) Lowers g."""
+    for p in range(river.size):
+        q = par[p]
+        if not river[p] or q < 0 or not river[q]:
+            continue
+        i0, j0, i1, j1 = p // n, p % n, q // n, q % n
+        if (i1 - i0) * (j1 - j0) != 1:
+            continue
+        mid = 0.5 * (level[p] + level[q])
+        a, b = (min(i0, i1), max(j0, j1)), (max(i0, i1), min(j0, j1))
+        if 0.5 * (g[a] + g[b]) <= mid - 0.1:
+            continue
+        g[a] = min(g[a], min(level[p], level[q]) - min(depth[p], depth[q]))
+        g[b] = min(g[b], 2.0 * (mid - 0.1) - g[a])
+
+
+@njit(cache=True, nogil=True)
+def _wide_beds(river, half, level, depth, out, n):
+    """The bed (m) of the rivers more than 2 samples wide, over their whole width: the lowest where two meet."""
+    for p in range(river.size):
+        if not river[p] or half[p] < 1.0:
+            continue
+        r = half[p]
+        k = int(r)
+        i0, j0 = p // n, p % n
+        for i in range(max(i0 - k, 0), min(i0 + k + 1, n)):
+            for j in range(max(j0 - k, 0), min(j0 + k + 1, n)):
+                e = np.sqrt((i - i0) ** 2 + (j - j0) ** 2)
+                if e > r:
+                    continue
+                z = level[p] - depth[p] * min(1.0, 0.35 + (r - e) / 1.5)
+                if not out[i, j] <= z:
+                    out[i, j] = z
+
+
 def _edge_cuts(ground, gates, tan, slope, px):
     """Per edge, how much its line is lowered (+) or raised (-): the valleys of its gates in cross-section."""
     out = {}
@@ -709,12 +787,14 @@ def _edge_cuts(ground, gates, tan, slope, px):
             d = np.abs(t - k["t"])
             reach = max(float(_half_px(k["q"], px)), 0.5) + 1.5
             new = np.maximum(new, np.minimum(k["level"] + BANK - _fall(d - reach, px), most))
+        beds = np.full(SAMPLES, np.inf)
         for k in mine:
             d = np.abs(t - k["t"])
-            bed = d <= max(float(_half_px(k["q"], px)), 0.5)
-            shoal = d <= max(float(_half_px(k["q"], px)), 0.5) + 0.55
-            new[shoal] = np.minimum(new[shoal], k["level"] - SHOAL)
-            new[bed] = np.minimum(new[bed], k["level"] - float(depth_m(k["q"])))
+            b = _profile(d, float(_half_px(k["q"], px)), float(depth_m(k["q"])))
+            near = np.isfinite(b)
+            new[near] = k["level"] + b[near]
+            beds[near & (b < 0.0)] = np.minimum(beds, k["level"] + b)[near & (b < 0.0)]
+        new = np.minimum(new, beds)
         ease = _smooth(np.minimum(t, BLOCK - t) / CORNER)  # nothing at the corners, which four blocks share
         out[side] = ((h - new) * ease).astype(np.float32)
     return out
@@ -781,13 +861,25 @@ def _shape_rivers(ground, river, q, lev, par, order, root, start, slope, tan, cu
     keep = DETAIL * _smooth(cut / 60.0) * _smooth((d - reach) / 12.0) * _smooth(rim / 24.0)
     g = np.minimum(np.maximum(g + keep * np.clip(rough, -60.0, 60.0), np.minimum(g, nl + BANK)), ground + (g > ground) * 1e4)
     g = np.maximum(g, nl + BANK - _fall(d - reach, px))
-    bed = d <= half
-    shoal = d <= half + 0.55
-    beside = np.minimum(nl, ndimage.minimum_filter(np.where(riv, L, np.inf), 3, mode="nearest"))
-    g[shoal] = np.minimum(g, beside - SHOAL)[shoal]
-    g[bed] = np.minimum(g, nl - depth_m(nq))[bed]
+    flat = np.ascontiguousarray(river)
+    lf = np.ascontiguousarray(lev, dtype=np.float64)
+    hf = _half_px(Q, px).ravel()
+    df = depth_m(Q).ravel()
+    to_line = d.copy()
+    at = nl.astype(np.float64)
+    _line_dist(flat, par, lf, to_line, at, SAMPLES)
+    wide = np.full(shape, np.nan)
+    _wide_beds(flat, hf, lf, df, wide, SAMPLES)
+    b = _profile(to_line, _half_px(nq, px), depth_m(nq))
+    near = np.isfinite(b) & ~np.isfinite(wide)
+    g = np.where(near, at + b, g)
+    g = np.fmin(g, wide)
+    g[riv] = np.minimum(g, L - depth_m(Q))[riv]
+    before = g.copy()
+    _corners(flat, par, g, lf, df, SAMPLES)
+    bed = near | (g < before) | np.isfinite(wide)
     _apply_cuts.step = EASE * px
-    return _apply_cuts(ground, ground - g, cuts, rim, shoal)
+    return _apply_cuts(ground, ground - g.astype(np.float32), cuts, rim, bed), np.where(near, at, np.nan)
 
 
 def _fill_under(g, riv, level, start):
@@ -852,7 +944,10 @@ def level_map(final: np.ndarray, water: np.ndarray, inland: np.ndarray) -> np.nd
     if wet.any():
         dist, (ii, jj) = ndimage.distance_transform_edt(~wet, return_indices=True)
         near = (dist <= NEAR_WATER) & ~wet
-        out[near] = np.minimum(under[near], water[ii[near], jj[near]])
+        # Right at the water only a little under the ground: the water between a narrow river and its bank is drawn
+        # between their two levels.
+        shore = final - np.clip(SHORE_MARGIN + 0.17 * (dist - 1.0), SHORE_MARGIN, LAND_MARGIN)
+        out[near] = np.minimum(shore[near], water[ii[near], jj[near]])
         out[wet] = water[wet]
     sea = (final < 0.0) & ~inland & ~wet
     out[sea] = 0.0

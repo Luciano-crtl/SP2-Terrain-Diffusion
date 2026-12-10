@@ -12,6 +12,8 @@ Files, in <world folder>/blocks:
     l_<bi>_<bj>.f32 the low-resolution grid (LOWRES^2, every LOW_STEP px) from the latents, for blocks not decoded yet
     v_<bi>_<bj>.f32 the water level Crest should use at each sample of the block (valleys.level_map), written before the
                     block; v_<bi>_<bj>.none instead when that is the plain sea level everywhere
+    w_<bi>_<bj>.f32 the same with the rivers too narrow to be seen from afar (valleys.CREST_WIDTH); only in blocks that
+                    have some, and only right over the block's ground at full detail
     r_<bi>_<bj>.bin the block's rivers as lines (valleys.pack_lines), written before the block; missing = none
 and <world folder>/spawn.json, the start point picked on land.
 """
@@ -73,7 +75,7 @@ class BlockStore:
         if stored != self.key:
             for f in (list(self.folder.glob("b_*.f32")) + list(self.folder.glob("l_*.f32"))
                       + list(self.folder.glob("v_*.f32")) + list(self.folder.glob("v_*.none"))
-                      + list(self.folder.glob("r_*.bin"))):
+                      + list(self.folder.glob("w_*.f32")) + list(self.folder.glob("r_*.bin"))):
                 f.unlink()
                 removed += 1
             if self.spawn_path.exists():
@@ -130,6 +132,14 @@ class BlockStore:
         if self.water_path(bi, bj, True).exists():
             return None, "none"
         return None, "missing"
+
+    def write_all_water(self, bi: int, bj: int, levels: np.ndarray | None) -> None:
+        """The levels with every river (None: the block has no narrow ones)."""
+        path = self.folder / f"w_{bi}_{bj}.f32"
+        if levels is None:
+            path.unlink(missing_ok=True)
+        else:
+            _write_atomic(path, np.ascontiguousarray(levels, dtype="<f4").tobytes())
 
     def rivers_path(self, bi: int, bj: int) -> Path:
         return self.folder / f"r_{bi}_{bj}.bin"

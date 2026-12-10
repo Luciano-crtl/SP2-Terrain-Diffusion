@@ -132,3 +132,10 @@ mesma árvore de LOD do `Streamer`. De longe basta a cascata mais grossa do Cres
 - Bacias abaixo do mar: nível abaixado (h − 2) no mesmo input, sem `ClipLodInput`, e só dentro de `[Water] RadiusKm`.
 - Lago de teste: uma mesa na ilha de teste com o lago a +300 m (`[Test terrain] Lake`), um input próprio.
 - Falta: correnteza e espuma, água além do raio, e o que ainda usa o nível do mar global (seção acima).
+
+## Rios estreitos (P8.1, 10/12/2026, só compilado)
+
+- Um segundo arquivo de níveis por bloco, com todos os rios (`w_bi_bj.f32`), vira 4 `LevelLodInput` (um por tile de 30 m),
+  desenhados por cima do input do bloco e ligados só com o tile: sobre o chão de 240 m o rio flutuaria.
+- O `DepthLod` guarda a altura dos `Terrain` ativos (`IncludeTerrainHeight`) e acalma as ondas no raso; em 16 bits o fundo de
+  um rio a 1000 m erra mais que a profundidade, então ele também vai para Precision.

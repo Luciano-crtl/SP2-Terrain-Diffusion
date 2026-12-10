@@ -199,6 +199,36 @@ namespace SP2TerrainDiffusion.Ground
             applyCount = 0;
         }
 
+        // The 30 m tiles within radius of p, built now (a teleport is about to put the aircraft on them). Their blocks must be in memory or
+        // on disk; false when one is missing. The rest of the view streams in as usual.
+        public bool BuildAround(Vector2 p, float radius)
+        {
+            Stopwatch clock = Stopwatch.StartNew();
+            started = true;
+            pos = lastPos = p;
+            velocity = Vector2.zero;
+            Select();
+            List<Node> nodes = desired.Where(n => n.L == 0 && n.Distance(p) <= radius && !shown.ContainsKey(n)).ToList();
+            Task<Prepared>[] jobs = nodes.Select(n => Task.Run(() => Prepare(n, null, false))).ToArray();
+            Task.WaitAll(jobs);
+            bool all = true;
+            foreach (Task<Prepared> job in jobs)
+            {
+                if (job.Result.Normalized == null)
+                {
+                    all = false;
+                    continue;
+                }
+                waiting.Remove(job.Result.Key);
+                Apply(job.Result);
+            }
+            Terrain.SetConnectivityDirty();
+            Physics.SyncTransforms();
+            Log.Info("[STREAM] " + nodes.Count + " tiles built around (" + (p.x / 1000f).ToString("0.0") + ", " + (p.y / 1000f).ToString("0.0") + ") km in " +
+                     clock.Elapsed.TotalMilliseconds.ToString("0") + " ms" + (all ? "" : "; some blocks are missing"));
+            return all;
+        }
+
         // ---- per frame ----------------------------------------------------------------------------------------------------------
 
         public void Tick(Vector2 camera)

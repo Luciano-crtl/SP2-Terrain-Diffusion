@@ -25,10 +25,9 @@ namespace SP2TerrainDiffusion
         public static ConfigEntry<float> WaterLogSeconds;
         public static ConfigEntry<bool> WaterPrecise;
 
-        // ---- Rivers (the narrow ones, drawn as our own ribbons) ----
+        // ---- Rivers (the narrow ones; ribbons of ours when Crest's levels are off) ----
         public static ConfigEntry<bool> RiversEnabled;
         public static ConfigEntry<float> RiversRadiusKm;
-        public static ConfigEntry<float> RiversMaxWidth;
         public static ConfigEntry<UnityEngine.Color> RiversColor;
         public static ConfigEntry<float> RiversOpacity;
         public static ConfigEntry<float> RiversSmoothness;
@@ -172,14 +171,12 @@ namespace SP2TerrainDiffusion
                 "to a metre. Costs some video memory.");
 
             RiversEnabled = config.Bind("Rivers", "Enabled", true,
-                "Draw the rivers too narrow for the game's water as ribbons in their channels. Nothing floats on them.");
+                "The rivers under 90 m wide, near the camera: in the game's water like the lakes, or as plain ribbons (nothing floats on " +
+                "those) while the game's \"Rivers and waves\" water setting is off. The other settings here are for the ribbons.");
             RiversRadiusKm = config.Bind("Rivers", "RadiusKm", 8f,
                 new ConfigDescription("Blocks closer than this to the camera get their rivers (seen only on the 30 m ground tiles).",
                     new AcceptableValueRange<float>(1f, 40f)));
-            RiversMaxWidth = config.Bind("Rivers", "MaxWidth", 90f,
-                new ConfigDescription("Rivers at least this wide (m) are left to the game's water (the server raises it from 90 m on). Raise it to " +
-                    "draw the wide ones too when \"Rivers and waves\" is off.", new AcceptableValueRange<float>(10f, 2000f)));
-            RiversColor = config.Bind("Rivers", "Color", new UnityEngine.Color(0.07f, 0.16f, 0.19f, 1f), "Colour of the narrow rivers.");
+            RiversColor = config.Bind("Rivers", "Color", new UnityEngine.Color(0.07f, 0.16f, 0.19f, 1f), "Colour of the ribbons.");
             RiversOpacity = config.Bind("Rivers", "Opacity", 0.88f,
                 new ConfigDescription("1 = solid.", new AcceptableValueRange<float>(0.1f, 1f)));
             RiversSmoothness = config.Bind("Rivers", "Smoothness", 0.9f,

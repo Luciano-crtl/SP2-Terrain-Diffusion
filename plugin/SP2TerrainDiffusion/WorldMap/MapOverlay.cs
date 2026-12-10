@@ -147,6 +147,9 @@ namespace SP2TerrainDiffusion.WorldMap
         private static Texture2D arrowTexture;
 
         private static bool open;
+        private static float uiScale = 1f;
+        private static GameObject menu;
+        private static RectTransform targetMark;
         private static int layer;
         private static double centerX, centerZ, metresPerPixel = -1.0;
         private static double spacing = 30.0;
@@ -163,6 +166,7 @@ namespace SP2TerrainDiffusion.WorldMap
         public static void Tick()
         {
             CollectAnswers(open ? Mathf.Max(1, TdConfig.MapUploadsPerFrame.Value) : 0);
+            Teleport.Tick();
             if (!TdConfig.MapEnabled.Value || FlightSceneScript.Instance == null)
             {
                 if (open) Close();
@@ -211,6 +215,7 @@ namespace SP2TerrainDiffusion.WorldMap
             if (root == null) Build();
             root.SetActive(true);
             open = true;
+            if (!Teleport.Pending) Teleport.Cancel(null);   // forget how the last one ended
             savedLock = Cursor.lockState;
             savedVisible = Cursor.visible;
             if (metresPerPixel <= 0.0) metresPerPixel = Math.Max(1.0, TdConfig.MapStartMetresPerPixel.Value);
@@ -218,9 +223,16 @@ namespace SP2TerrainDiffusion.WorldMap
             Log.Info("[MAP] opened" + (id != null ? " on world '" + id + "'" : " (no generated world in this flight)"));
         }
 
+        // The aircraft is somewhere else now: back to the flight.
+        internal static void CloseAfterTeleport()
+        {
+            if (open) Close();
+        }
+
         private static void Close()
         {
             open = false;
+            CloseMenu();
             if (root != null) root.SetActive(false);
             // The server stops the map's queued work at once (it would expire on its own after a while).
             if (worldId != null)
@@ -401,6 +413,7 @@ namespace SP2TerrainDiffusion.WorldMap
             Place(w, h);
 
             UpdateMarker(w, h);
+            UpdateTarget(w, h);
             UpdateScale();
             UpdateTexts(level, serverOk, shown, finals, total, worst);
             if (now >= nextEvict)
@@ -538,7 +551,8 @@ namespace SP2TerrainDiffusion.WorldMap
                               (requesting.Count > 0 ? "   loading " + requesting.Count : "");
 
             string notice;
-            if (worldId == null) notice = "This flight has no generated world: the map needs a 'Vanilla + procedural' or 'Procedural only' world.";
+            if (Teleport.Status.Length > 0) notice = Teleport.Status;
+            else if (worldId == null) notice = "This flight has no generated world: the map needs a 'Vanilla + procedural' or 'Procedural only' world.";
             else if (!serverOk) notice = "The generator server does not have this world open (yet).";
             else if (lastError.Length > 0) notice = "Server: " + lastError;
             else notice = "";
@@ -755,6 +769,7 @@ namespace SP2TerrainDiffusion.WorldMap
             x += 118f * ui;
             MakeButton("Close (" + (TdConfig.MapKey.Value ?? "M") + ")", new Vector2(x, -12f * ui), new Vector2(130f, 36f) * ui, ui, Close);
             SetLayer(layer);
+            uiScale = ui;
 
             // Bottom: scale bar, cursor position, status.
             RectTransform bar = NewRect("scale", root.transform);
@@ -768,6 +783,16 @@ namespace SP2TerrainDiffusion.WorldMap
             coordText = MakeText("cursor", new Vector2(16f, 30f) * ui, new Vector2(600f, 24f) * ui, Mathf.RoundToInt(16 * ui), TextAnchor.LowerLeft);
             statusText = MakeText("status", new Vector2(16f, 8f) * ui, new Vector2(1400f, 22f) * ui, Mathf.RoundToInt(14 * ui), TextAnchor.LowerLeft);
 
+            // Where a teleport under way goes.
+            Text cross = NewText("teleport target", root.transform, Mathf.RoundToInt(34 * ui), TextAnchor.MiddleCenter);
+            cross.text = "+";
+            cross.color = new Color(1f, 0.85f, 0.2f, 1f);
+            targetMark = cross.rectTransform;
+            targetMark.anchorMin = targetMark.anchorMax = Vector2.zero;
+            targetMark.pivot = new Vector2(0.5f, 0.5f);
+            targetMark.sizeDelta = new Vector2(40f, 40f) * ui;
+            targetMark.gameObject.SetActive(false);
+
             noticeText = MakeText("notice", Vector2.zero, new Vector2(1200f, 40f) * ui, Mathf.RoundToInt(20 * ui), TextAnchor.MiddleCenter);
             RectTransform n = noticeText.rectTransform;
             n.anchorMin = n.anchorMax = new Vector2(0.5f, 0.5f);
@@ -778,6 +803,104 @@ namespace SP2TerrainDiffusion.WorldMap
             BuildInputLegend(ui);
             BuildGeologyLegend(ui);
             BuildWaterLegend(ui);
+        }
+
+        private static void UpdateTarget(double w, double h)
+        {
+            bool on = Teleport.Pending;
+            if (targetMark.gameObject.activeSelf != on) targetMark.gameObject.SetActive(on);
+            if (!on) return;
+            Vector2 t = Teleport.Target;
+            targetMark.anchoredPosition = new Vector2((float)((t.x - centerX) / metresPerPixel + w * 0.5), (float)((t.y - centerZ) / metresPerPixel + h * 0.5));
+        }
+
+        // ---- right-click menu ----------------------------------------------------------------------------------------------------------
+
+        internal static void OpenMenu(Vector2 screen)
+        {
+            CloseMenu();
+            if (!open || root == null) return;
+            double x = centerX + (screen.x - Screen.width * 0.5) * metresPerPixel;
+            double z = centerZ + (screen.y - Screen.height * 0.5) * metresPerPixel;
+            float ui = uiScale;
+
+            // A clear sheet under the menu takes the next click anywhere else.
+            RectTransform sheet = NewRect("menu", root.transform);
+            Stretch(sheet);
+            menu = sheet.gameObject;
+            sheet.gameObject.AddComponent<Image>().color = Color.clear;
+            sheet.gameObject.AddComponent<MapMenuSheet>();
+
+            List<KeyValuePair<string, Action>> items = new List<KeyValuePair<string, Action>>();
+            string no = worldId == null ? "no generated world in this flight" : Teleport.Refusal();
+            if (no == null)
+            {
+                float fx = (float)x, fz = (float)z;
+                items.Add(new KeyValuePair<string, Action>("Teleport here", () => Teleport.Request(fx, fz, Teleport.Kind.Ground)));
+                if (!Teleport.OnFoot)
+                    items.Add(new KeyValuePair<string, Action>("Teleport here, in the air", () => Teleport.Request(fx, fz, Teleport.Kind.Air)));
+            }
+            if (Teleport.Pending) items.Add(new KeyValuePair<string, Action>("Cancel the teleport", () => Teleport.Cancel(null)));
+            items.Add(new KeyValuePair<string, Action>("Center the map here", () =>
+            {
+                centerX = x;
+                centerZ = z;
+            }));
+
+            float width = 270f * ui, row = 34f * ui, pad = 5f * ui, head = 26f * ui;
+            float height = head + items.Count * row + 2f * pad;
+            RectTransform panel = NewRect("panel", sheet);
+            panel.anchorMin = panel.anchorMax = Vector2.zero;
+            panel.pivot = new Vector2(screen.x + width > Screen.width ? 1f : 0f, screen.y - height < 0f ? 0f : 1f);
+            panel.anchoredPosition = screen;
+            panel.sizeDelta = new Vector2(width, height);
+            panel.gameObject.AddComponent<Image>().color = new Color(0.09f, 0.1f, 0.13f, 0.97f);
+            Outline edge = panel.gameObject.AddComponent<Outline>();
+            edge.effectColor = new Color(1f, 1f, 1f, 0.25f);
+
+            Text title = NewText("title", panel, Mathf.RoundToInt(13 * ui), TextAnchor.MiddleLeft);
+            title.text = "x " + Km(x) + "   z " + Km(z) + (no != null ? "   (" + no + ")" : "");
+            title.color = new Color(0.7f, 0.74f, 0.8f, 1f);
+            MenuRow(title.rectTransform, pad, head, pad);
+            for (int i = 0; i < items.Count; i++)
+            {
+                Action act = items[i].Value;
+                RectTransform item = NewRect(items[i].Key, panel);
+                MenuRow(item, pad + head + i * row, row, pad);
+                Image back = item.gameObject.AddComponent<Image>();
+                Button button = item.gameObject.AddComponent<Button>();
+                button.targetGraphic = back;
+                ColorBlock colors = button.colors;   // multiplies the image's white
+                colors.normalColor = colors.selectedColor = Color.clear;
+                colors.highlightedColor = new Color(0.22f, 0.42f, 0.72f, 1f);
+                colors.pressedColor = new Color(0.16f, 0.32f, 0.56f, 1f);
+                colors.fadeDuration = 0.05f;
+                button.colors = colors;
+                button.onClick.AddListener(() =>
+                {
+                    CloseMenu();
+                    act();
+                });
+                Text t = NewText("text", item, Mathf.RoundToInt(16 * ui), TextAnchor.MiddleLeft);
+                Stretch(t.rectTransform);
+                t.rectTransform.offsetMin = new Vector2(10f * ui, 0f);
+                t.text = items[i].Key;
+            }
+        }
+
+        private static void MenuRow(RectTransform rt, float top, float height, float pad)
+        {
+            rt.anchorMin = new Vector2(0f, 1f);
+            rt.anchorMax = Vector2.one;
+            rt.pivot = new Vector2(0.5f, 1f);
+            rt.anchoredPosition = new Vector2(0f, -top);
+            rt.sizeDelta = new Vector2(-2f * pad, height);
+        }
+
+        internal static void CloseMenu()
+        {
+            if (menu != null) UnityEngine.Object.Destroy(menu);
+            menu = null;
         }
 
         private static void BuildWaterLegend(float ui)
@@ -1107,7 +1230,7 @@ namespace SP2TerrainDiffusion.WorldMap
 
         public void OnDrag(PointerEventData eventData)
         {
-            MapOverlay.Pan(eventData.delta);
+            if (eventData.button != PointerEventData.InputButton.Right) MapOverlay.Pan(eventData.delta);
         }
 
         public void OnEndDrag(PointerEventData eventData)
@@ -1125,7 +1248,33 @@ namespace SP2TerrainDiffusion.WorldMap
 
         public void OnPointerClick(PointerEventData eventData)
         {
-            if (eventData.clickCount == 2 && !eventData.dragging) MapOverlay.Zoom(eventData.position, 0.5);
+            if (eventData.dragging) return;
+            if (eventData.button == PointerEventData.InputButton.Right) MapOverlay.OpenMenu(eventData.position);
+            else if (eventData.button == PointerEventData.InputButton.Left && eventData.clickCount == 2) MapOverlay.Zoom(eventData.position, 0.5);
+        }
+    }
+
+    // Under the open right-click menu: a click elsewhere closes it (a right click opens it there), the wheel closes it and zooms.
+    internal sealed class MapMenuSheet : MonoBehaviour, IPointerDownHandler, IPointerClickHandler, IScrollHandler, IDragHandler
+    {
+        public void OnPointerDown(PointerEventData eventData)
+        {
+            if (eventData.button == PointerEventData.InputButton.Left) MapOverlay.CloseMenu();
+        }
+
+        public void OnPointerClick(PointerEventData eventData)
+        {
+            if (eventData.button == PointerEventData.InputButton.Right) MapOverlay.OpenMenu(eventData.position);
+        }
+
+        public void OnScroll(PointerEventData eventData)
+        {
+            MapOverlay.CloseMenu();
+            MapOverlay.Scroll(eventData.position, eventData.scrollDelta.y);
+        }
+
+        public void OnDrag(PointerEventData eventData)
+        {
         }
     }
 }
