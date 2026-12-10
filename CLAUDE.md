@@ -498,7 +498,7 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
     30 -> 15 -> 7,5 m ao se aproximar, pousar hidroavião num rio largo, FPS.
 - P10.1 malha do TerrainSR e vala dos rios (10/12/2026): **servidor testado com o modelo, sem o jogo**; plugin igual. 64/64 testes. Servidor
   0.17.1, API 10, `GENERATOR` "p9.0". `blocks.FINE_VERSION` em `blocks/fine.txt`: trocar refaz só as unidades de 7,5 m, não os blocos.
-  - A rede imprime quase o mesmo relevo em toda célula de 30 m, proporcional à inclinação (e metade disso a 15 m). `terrainsr.without_grid`
+  - A rede imprime quase o mesmo relevo em toda célula de 30 m, proporcional à inclinação (e um décimo disso com período de 15 m). `terrainsr.without_grid`
     subtrai a tabela `sp2td/terrainsr_grid.json` (feita por `tools/terrainsr_grid.py`) × inclinação e depois o que as células a ~3 de distância
     têm em comum. Inclinação da malha de 30 m em 10 unidades: 0,0102 -> 0,0004; 98,5 % do detalhe fica.
   - Trocar só a interpolação bicúbica por spline piora: a rede compensa parte da ondulação dela.
