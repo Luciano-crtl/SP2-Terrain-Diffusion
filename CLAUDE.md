@@ -492,6 +492,8 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   - Largura mínima desenhada: 11 m a 7,5 m, 22 m a 15 m. Rio na emenda entre 15 e 30 m pode dar um salto de até ~60 m (longe).
   - Sobra: com "Rivers and waves" desligado as fitas do `RiverStreamer` seguem o curso de 30 m e não o leito novo; trama fina do TerrainSR
     nas encostas (antiga).
+  - Máscara de água nos canais do TerrainSR, desenhada pelas curvas: comparada em 4 unidades (CPU), diferença p95 <= 0,14 m junto da água e
+    nenhuma à vista, porque o leito é escavado depois da rede. Fica desligada.
   - Logs: `[RIVERS] first water of the fine ground: unit ...`, `fine ones in n unit(s)` na linha `[WATER] inputs`.
   - Teste no jogo: mundo com TerrainSR, voar baixo sobre rio estreito e largo (curvas? água encosta nas margens? buraco seco?), ver a troca
     30 -> 15 -> 7,5 m ao se aproximar, pousar hidroavião num rio largo, FPS.
