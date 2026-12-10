@@ -14,6 +14,7 @@ What the network adds is tied to the block it came from:
 - every 30 m cell keeps its mean height (the network moves it by ~2 m);
 - the network prints nearly the same relief into every cell, stronger on slopes: a grid of 30 m (`without_grid`). What its
   terrainsr_grid.json (tools/terrainsr_grid.py) expects for the slope goes first, then what neighbouring cells still have in common;
+- where that leaves a valley side smooth, gullies run down it (gullies.py);
 - beside lakes and the sea the ground is the smooth surface through the 30 m samples; the detail grows from NEAR to FAR px away;
 - the rivers' 30 m beds are taken out before the network sees the ground, and drawn again afterwards as curves with beds and
   water levels of their own (fineriver.py);
@@ -28,7 +29,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import SERVER_ROOT, blocks, fineriver, models
+from . import SERVER_ROOT, blocks, fineriver, gullies, models
 
 UNIT = 128  # native px along a unit
 SUB = 4  # fine samples per native px
@@ -42,6 +43,7 @@ EDGE = 56  # cells around the unit in the denoiser's window (even: its pooling l
 CELL_M = 100.0  # what TerrainSR takes a cell for
 FACTOR = 10  # its samples per cell
 NEAR, FAR = 2.0, 7.0  # px from water: no detail / all of it
+GULLY_END = 0.8  # px from the water over which the gullies fade
 SPIKE = 3.0  # m the detail may leave the range of the 30 m samples around it
 GRID_SLOPE = 0.8  # m/m: the steepest ground terrainsr_grid.json was measured on
 GRID_NEAR = 3.0  # cells (Gaussian) over which the rest of the network's grid is looked for
@@ -258,6 +260,7 @@ class Unit:
         self.u, self.v, self.spacing, self.vertical = u, v, spacing, vertical
         i0, j0 = origin(u, v)
         self.levels = levels
+        self.seed = seed
         curves, straight = [], []
         for (bi, bj), (a, h) in sorted(rivers.items()):
             o = blocks.origin(bi, bj)
@@ -316,21 +319,23 @@ def without_grid(r: np.ndarray, slope: np.ndarray) -> np.ndarray:
     return c.transpose(2, 0, 3, 1).reshape(r.shape)
 
 
-def finish(unit: Unit, fine: np.ndarray | None):
+def finish(unit: Unit, fine: np.ndarray | None, gully: bool = True):
     """A unit's ground from the network's 3 m heights (None: water everywhere, nothing to add): heights every 7.5 m and every 15 m, and
-    the water levels every 15 m (None: the plain sea level)."""
+    the water levels every 15 m (None: the plain sea level). gully: with gullies down the smooth valley sides (gullies.py)."""
     from scipy import ndimage
 
     ground = unit.ground
     s = ndimage.map_coordinates(ground, np.meshgrid(*[EDGE + np.arange(SAMPLES) / SUB] * 2, indexing="ij"), order=3, mode="nearest")
     if fine is not None:
         smooth, r = relief(ground, fine)
-        fine = smooth + without_grid(r, slopes(ground, unit.spacing))
+        r = without_grid(r, slopes(ground, unit.spacing))
+        fine = smooth + r
         fine = ndimage.gaussian_filter(fine, 1.3, mode="nearest")  # 3 m samples read every 7.5 m
         k, t = _sample_axis()
         rows = fine[k] * (1 - t)[:, None] + fine[k + 1] * t[:, None]
         detail = rows[:, k] * (1 - t)[None, :] + rows[:, k + 1] * t[None, :]
-        s = s + detail_weight(unit.lake) * (detail - s)
+        weight = detail_weight(unit.lake)
+        s = s + weight * (detail - s)
     # No spikes: within the heights of the 30 m samples around.
     a = slice(EDGE, EDGE + UNIT + 1)
     lo, hi = (mesh(f(ground, 3, mode="nearest")[a, a]) for f in (ndimage.minimum_filter, ndimage.maximum_filter))
@@ -340,8 +345,16 @@ def finish(unit: Unit, fine: np.ndarray | None):
     beside = ndimage.binary_dilation(unit.lake, np.ones((3, 3)))[np.ix_(*at)]
     half = slice(None, None, 2)
     rivers, wide = unit.field(SUB), unit.field(SUB // 2)
+    s15 = s[half, half]
+    if gully and fine is not None:
+        far = np.where(np.isfinite(rivers.dist), np.clip(rivers.dist / (GULLY_END * unit.spacing), 0.0, 1.0), 1.0)
+        c = HALO + np.arange(SAMPLES) / SUB  # cells are centred on the 30 m samples
+        sides = ndimage.map_coordinates(gullies.smooth_sides(r, FACTOR), np.meshgrid(c, c, indexing="ij"), order=1, mode="nearest")
+        cut = gullies.carve(ground, weight * far * sides, *origin(unit.u, unit.v), EDGE, SUB, unit.spacing, unit.seed, unit.vertical)
+        s = s + cut[0] + cut[1]
+        s15 = s15 + cut[0][half, half]  # the narrow ones are too fine for 15 m
     h = rivers.carve(s, beside)
-    h15 = wide.carve(s[half, half], beside[half, half])
+    h15 = wide.carve(s15, beside[half, half])
     return h.astype(np.float32), h15.astype(np.float32), _levels(unit, h, h15, wide, at[0][half])
 
 

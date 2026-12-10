@@ -42,8 +42,8 @@ from . import autoencoder, backend_onnx, backend_torch, blocks, cpu, drainage, h
 from .pipeline import Layout, make_pipeline_class
 from .settings import WorldSettings
 
-VERSION = "0.17.1"
-API = 10
+VERSION = "0.18.0"
+API = 11
 log = logging.getLogger("sp2td")
 
 PRIO_WORLD, PRIO_INTERACTIVE, PRIO_PREGEN, PRIO_MAP = 0, 1, 2, 3
@@ -88,14 +88,15 @@ class Job:
 
 
 class World:
-    def __init__(self, world_id: str, seed: int, folder: str, key: dict, settings: WorldSettings):
+    def __init__(self, world_id: str, seed: int, folder: str, key: dict, settings: WorldSettings, gullies: bool = True):
         self.id = world_id
         self.seed = int(seed)
         self.settings = settings
         self.digest = settings.digest()
         self.layout = Layout(self.seed, settings)
         self.spacing = settings.spacing
-        self.store = blocks.BlockStore(folder, key)
+        self.gullies = gullies  # on the fine ground only: not part of the key
+        self.store = blocks.BlockStore(folder, key, gullies)
         self.removed = self.store.open()
         self.pipeline = None
         self.state = "opening"
@@ -431,7 +432,7 @@ class Server:
         return functools.partial(self._finish_fine, w, job, unit, fine, t, time.perf_counter() - t)
 
     def _finish_fine(self, w: World, job: Job, unit, fine, t: float, gpu: float):
-        h, h15, levels = terrainsr.finish(unit, fine)
+        h, h15, levels = terrainsr.finish(unit, fine, w.gullies)
         if not (np.isfinite(h).all() and np.isfinite(h15).all() and (levels is None or np.isfinite(levels).all())):
             raise RuntimeError("finishing the fine unit gave non-finite heights; nothing saved")
         with self.fine_lock:
@@ -863,19 +864,19 @@ class Server:
     # --- requests --------------------------------------------------------------------------------------------------
 
     def open_world(self, world_id: str, seed: int, folder: str, settings: WorldSettings | None = None,
-                   client_key: str = "") -> World:
+                   client_key: str = "", gullies: bool = True) -> World:
         settings = settings or WorldSettings()
         key = blocks.key_for(seed, self.decoder_tile, self.decoder_stride)
         key.update(generator=settings.digest(), client=str(client_key), spacing=settings.spacing)
         with self.cond:
             w = self.world
             if (w is not None and w.id == world_id and w.seed == int(seed) and Path(folder) == w.store.world_folder
-                    and w.store.key == key):
+                    and w.store.key == key and w.gullies == gullies):
                 return w
             if w is not None:
                 self._drop_jobs(w.id)
             # Inside the lock: a block of the previous world can't be written after this one cleaned the folder.
-            self.world = w = World(world_id, seed, folder, key, settings)
+            self.world = w = World(world_id, seed, folder, key, settings, gullies)
         log.info("[WORLD] %s opened (seed %d, folder %s)%s", world_id, w.seed, folder,
                  f"; {w.removed} stale file(s) removed" if w.removed else "")
         log.info("[WORLD] %s settings: %s", world_id, settings.describe())
@@ -1228,7 +1229,7 @@ def make_handler(server: Server):
                 if url.path == "/world/open":
                     settings = WorldSettings.from_json(body.get("settings"))
                     w = server.open_world(str(body["id"]), int(body["seed"]), str(body["folder"]), settings,
-                                          str(body.get("genKey", "")))
+                                          str(body.get("genKey", "")), bool(body.get("gullies", True)))
                     return self._json(200, {"id": w.id, "state": w.state, "spawn": w.spawn is not None,
                                             "removed": w.removed})
                 if url.path == "/world/close":

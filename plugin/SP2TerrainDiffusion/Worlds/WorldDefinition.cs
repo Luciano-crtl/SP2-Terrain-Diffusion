@@ -85,6 +85,8 @@ namespace SP2TerrainDiffusion.Worlds
         public bool Autoencoder;
         // 7.5 m ground near the aircraft (TerrainSR on the server). Not part of the generation key: the blocks stay the same.
         public bool FineGround;
+        // Gullies down the smooth valley sides of the 7.5 m ground. Not part of the generation key either: only that ground is made again.
+        public bool Gullies = true;
 
         // Tectonics and climate
         public float PlateSizeKm = WorldLimits.PlateSizeKm.Default;
@@ -188,6 +190,7 @@ namespace SP2TerrainDiffusion.Worlds
                         { "hydrology", Hydrology },
                         { "autoencoder", Autoencoder },
                         { "fineGround", FineGround },
+                        { "gullies", Gullies },
                     }
                 },
                 { "tectonicsClimate", new Dictionary<string, object>
@@ -236,6 +239,7 @@ namespace SP2TerrainDiffusion.Worlds
             w.Hydrology = MiniJson.Bool(shape, "hydrology", w.Hydrology);
             w.Autoencoder = MiniJson.Bool(shape, "autoencoder", w.Autoencoder);
             w.FineGround = MiniJson.Bool(shape, "fineGround", w.FineGround);
+            w.Gullies = MiniJson.Bool(shape, "gullies", w.Gullies);
 
             Dictionary<string, object> tc = MiniJson.Obj(json, "tectonicsClimate");
             w.PlateSizeKm = F(tc, "plateSizeKm", w.PlateSizeKm);

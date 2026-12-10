@@ -64,7 +64,7 @@ namespace SP2TerrainDiffusion.Worlds
             // Same world with the same settings already in hand: keep going. (New settings: open it again, the server drops the blocks.)
             List<ReservedZones.Zone> targetZones = ReservedZones.For(target);
             string targetKey = ReservedZones.GenerationKey(target, targetZones);
-            if (world != null && target.Id == WorldId && targetKey == genKey && (world.FineGround || !target.FineGround) &&
+            if (world != null && target.Id == WorldId && targetKey == genKey && (!target.FineGround || (world.FineGround && world.Gullies == target.Gullies)) &&
                 (State == PregenState.Starting || State == PregenState.Running || State == PregenState.Done))
                 return;
 
@@ -184,6 +184,7 @@ namespace SP2TerrainDiffusion.Worlds
                     {
                         { "id", world.Id }, { "seed", world.Seed }, { "folder", WorldStore.FolderOf(world.Id) },
                         { "settings", ReservedZones.SettingsJson(world, zones) }, { "genKey", genKey },
+                        { "gullies", world.Gullies },
                     }, 10f);
                     break;
                 case Step.Polling:

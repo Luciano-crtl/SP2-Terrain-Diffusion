@@ -85,6 +85,36 @@ class FineGround(unittest.TestCase):
         self.assertLess(left.std(), 0.12 * 0.5)  # the rocks' own share of the mean over the cells around
         self.assertLess(np.abs(T.without_grid(printed, slope)).max(), 1e-3)
 
+    def test_gullies(self):
+        """Down smooth slopes only, the same in two units that overlap, and as deep up as down."""
+        from sp2td import gullies as G
+
+        n = T.UNIT * T.SUB + 1
+        i = np.arange(T.CELLS)[:, None] - T.EDGE
+        j = np.arange(T.CELLS)[None, :] - T.EDGE
+
+        def ground(i, j):
+            return 400 + 12.0 * i + 60 * np.sin(j / 25.0) + 40 * np.sin(i / 31.0)
+
+        w = np.ones((n, n))
+        a = G.carve(ground(i + 5 * 128, j - 3 * 128), w, 5 * 128, -3 * 128, T.EDGE, T.SUB, 30.0, 77)
+        b = G.carve(ground(i + 5 * 128, j - 2 * 128), w, 5 * 128, -2 * 128, T.EDGE, T.SUB, 30.0, 77)
+        for x, y in zip(a, b):
+            np.testing.assert_allclose(x[:, -1], y[:, 0], atol=1e-6)
+            self.assertGreater(x.std(), 0.1)
+            self.assertLess(abs(x.mean()), 0.15 * x.std())
+            # Across the slope (columns) the ground changes faster than down it (rows).
+            self.assertGreater(np.abs(np.diff(x, axis=1)).mean(), 1.5 * np.abs(np.diff(x, axis=0)).mean())
+        self.assertEqual(max(np.abs(x).max() for x in G.carve(np.full((T.CELLS, T.CELLS), 9.0), w, 0, 0, T.EDGE, T.SUB, 30.0, 1)), 0.0)
+        half = w.copy()
+        half[:, :200] = 0.0
+        c = G.carve(ground(i + 5 * 128, j - 3 * 128), half, 5 * 128, -3 * 128, T.EDGE, T.SUB, 30.0, 77)
+        self.assertEqual(np.abs(c[0][:, :200]).max(), 0.0)
+        np.testing.assert_allclose(c[0][:, 200:], a[0][:, 200:], atol=1e-9)
+        rough = np.random.default_rng(1).normal(0, 1.5, (200, 200))
+        self.assertEqual(G.smooth_sides(rough, 10).max(), 0.0)
+        self.assertEqual(G.smooth_sides(0.1 * rough, 10).min(), 1.0)
+
     def test_edges_meet_in_any_order(self):
         rng = np.random.default_rng(3)
         n = T.SAMPLES - 1
@@ -215,6 +245,9 @@ class FineRivers(unittest.TestCase):
             (store.folder / "fine.txt").write_text("another")
             self.assertEqual(store.open(), 2)  # the unit's two files, no block
             self.assertFalse(store.has_fine(1, 3))
+            store.write_fine(1, 3, h, h15, level)
+            off = blocks.BlockStore(Path(d), {"a": 1}, gullies=False)
+            self.assertEqual((off.open(), off.open()), (2, 0))  # switched: the fine ground is made again, once
 
 
 class Autoencoder(unittest.TestCase):

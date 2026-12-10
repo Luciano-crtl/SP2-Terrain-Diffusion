@@ -33,7 +33,7 @@ LOW_STEP = 8  # native px between the samples of a block's low-resolution grid (
 LOWRES = BLOCK // LOW_STEP + 1  # 65
 FINE, HALF = 513, 257  # samples of a fine unit (terrainsr.py) every 7.5 m and every 15 m
 FINE_BYTES = 4 * (FINE * FINE + HALF * HALF)
-FINE_VERSION = "3"  # bump when units come out different: only they are made again, not the blocks
+FINE_VERSION = "4"  # bump when units come out different: only they are made again, not the blocks
 
 
 def origin(bi: int, bj: int) -> tuple[int, int]:
@@ -59,10 +59,11 @@ def key_for(seed: int, decoder_tile: int, decoder_stride: int) -> dict:
 class BlockStore:
     """The blocks of one world on disk."""
 
-    def __init__(self, world_folder: str | Path, key: dict):
+    def __init__(self, world_folder: str | Path, key: dict, gullies: bool = True):
         self.world_folder = Path(world_folder)
         self.folder = self.world_folder / "blocks"
         self.key = key
+        self.fine_version = FINE_VERSION + ("" if gullies else " without gullies")
         self.spawn_path = self.world_folder / "spawn.json"
 
     def open(self) -> int:
@@ -88,11 +89,11 @@ class BlockStore:
                 removed += 1
             _write_atomic(key_path, json.dumps(self.key, indent=2).encode("utf-8"))
         version = self.folder / "fine.txt"
-        if not version.exists() or version.read_text() != FINE_VERSION:
+        if not version.exists() or version.read_text() != self.fine_version:
             for f in list(self.folder.glob("f_*.f32")) + list(self.folder.glob("g_*.f32")):
                 f.unlink()
                 removed += 1
-            _write_atomic(version, FINE_VERSION.encode())
+            _write_atomic(version, self.fine_version.encode())
         return removed
 
     def path(self, bi: int, bj: int) -> Path:

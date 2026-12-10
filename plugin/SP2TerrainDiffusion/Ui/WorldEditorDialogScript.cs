@@ -21,6 +21,7 @@ namespace SP2TerrainDiffusion.Ui
         private bool isNew;
         private string originalKey = "";
         private bool originalFine;
+        private bool originalGullies;
         private bool rebuildRequested;
 
         public override void OnWidgetInitialized(Widget widget)
@@ -37,6 +38,7 @@ namespace SP2TerrainDiffusion.Ui
             draft = isNew ? WorldStore.CreateDraft() : world.Clone();
             originalKey = isNew ? "" : world.GenerationKey();
             originalFine = draft.FineGround;
+            originalGullies = draft.Gullies;
             Title = isNew ? "NEW WORLD" : "EDIT WORLD";
             AddonRegistry.Refresh();
             BuildContent();
@@ -168,6 +170,9 @@ namespace SP2TerrainDiffusion.Ui
                     draft.FineGround = on;
                     rebuildRequested = true;
                 });
+            if (draft.FineGround)
+                builder.Toggle("Valley gullies", "Gullies running down the smooth sides of river valleys, where TerrainSR adds little of its own. Can be switched at any time: only the 7.5 m ground is made again.",
+                    draft.Gullies, on => draft.Gullies = on);
             if (draft.Autoencoder && draft.FineGround)
                 builder.Note("", "Together they can show faint straight lines on flat ground. TerrainSR looks best with the diffusion decoder.");
         }
@@ -236,7 +241,7 @@ namespace SP2TerrainDiffusion.Ui
                 return;
             }
 
-            bool generationChanged = !isNew && (originalKey != draft.GenerationKey() || originalFine != draft.FineGround);
+            bool generationChanged = !isNew && (originalKey != draft.GenerationKey() || originalFine != draft.FineGround || originalGullies != draft.Gullies);
             if (isNew)
             {
                 WorldStore.SetCurrent(draft.Id);   // a new world is the one FLY loads
@@ -261,6 +266,7 @@ namespace SP2TerrainDiffusion.Ui
             draft.Hydrology = d.Hydrology;
             draft.Autoencoder = d.Autoencoder;
             draft.FineGround = d.FineGround;
+            draft.Gullies = d.Gullies;
             draft.PlateSizeKm = d.PlateSizeKm;
             draft.SubPlateKm = d.SubPlateKm;
             draft.TectonicActivity = d.TectonicActivity;
