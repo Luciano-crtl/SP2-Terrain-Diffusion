@@ -35,8 +35,11 @@ BANK = 1.0                # m: the ground beside a river above its water
 BANK_TOP = 1.5            # m: the most the sample beside a narrow river stands above its water (see _profile)
 UNDER = 0.5               # m: a river's level under the ground it runs on
 FILL = 0.2                # how much of a hollow on a river's way is water and sediment (the rest is cut out of its sill)
+FILL_MOST = 1.5           # m: and at most this (more would stand the river on a levee through the hollow)
 EASE = 1.0                # m/m: how fast the carving may depart from the block edge's
 ROUTE_NOISE = 1.5         # m: noise on the ground rivers are routed on (flats get winding courses)
+BEND_M = 2.5              # m: how far up its valley's side a river may wander from the lowest way (see _natural)
+BENDS = ((9.0, 30.0), (3.5, 11.0))  # px: size and length of the bends of rivers in open ground
 SHORE = 14.0              # m: how deep into a lake (in the plan) its ground may still stand above the water
 FAN = 0.01                # m/m: how the sediment that fills a hollow falls away from the river running over it
 HOLLOW_PX = 120           # px: a wider low stretch of a block edge is open ground
@@ -277,7 +280,7 @@ def _courses(h, par, order, seed, src, src_q, src_cap, qloc, want, under, fill):
         low[p] = min(low[p], min(z[p] - under, cap[p]))
         d = max(low[p], end)
         f = max(min(top[p], cap[p]), d)
-        lev[p] = end if par[p] < 0 else d + fill * (f - d)
+        lev[p] = end if par[p] < 0 else d + min(fill * (f - d), FILL_MOST)
         r = par[p]
         if r >= 0:
             low[r] = min(low[r], low[p])
@@ -421,6 +424,137 @@ def lakes_on_grid(h: np.ndarray, bp: dict, step: int):
     level = bp["level"][ii, jj][np.ix_(c, c)]
     ice = (bp["kind"][ii, jj] == D.FROZEN)[np.ix_(c, c)]
     h[inside] = np.where(ice, level, np.minimum(h, level - 1.0))[inside]
+
+
+# --- courses ---------------------------------------------------------------------------------------------------------
+
+def _relax(yi, yj, down, up, fixed, n):
+    """Smooths the rivers' samples along their rivers, n times, in place."""
+    for _ in range(n):
+        for y in (yi, yj):
+            m = 0.5 * y + 0.25 * (y[np.maximum(down, 0)] + y[np.maximum(up, 0)])
+            y[~fixed] = m[~fixed]
+
+
+def _natural(par, river, q, src, start, route, seed, bp, px):
+    """The rivers' courses redrawn without the grid's eight directions: they are smoothed, then every sample moves with
+    slow fields of noise (bends, the same for all rivers near: they do not cross) as far as the ground beside it lets it
+    (BEND_M of height), and the lines are drawn again sample by sample. Sources, ends and the strip along the block's
+    edges stay. Returns (par, order, river, q) of the new courses; the sources keep their samples."""
+    idx = np.nonzero(river)[0]
+    at = np.full(river.size, -1, np.int64)
+    at[idx] = np.arange(idx.size)
+    i, j = (idx // SAMPLES).astype(np.float64), (idx % SAMPLES).astype(np.float64)
+    down = np.where(par[idx] >= 0, at[np.maximum(par[idx], 0)], -1)
+    has = down >= 0
+    up = np.full(idx.size, -1, np.int64)  # the largest river coming in
+    k = np.nonzero(has)[0]
+    k = k[np.argsort(q[idx[k]], kind="stable")]
+    up[down[k]] = k
+    fixed = (down < 0) | (up < 0)
+    yi, yj = i.copy(), j.copy()
+    _relax(yi, yj, down, up, fixed, 16)
+    # how far each may go: only the slope across the river counts (down a plain slope it may take any way)
+    low = ndimage.gaussian_filter(route, 2.0)
+    gi, gj = (a.ravel()[idx] for a in np.gradient(low, px))
+    ti, tj = (y[np.maximum(down, 0)] - y[np.maximum(up, 0)] for y in (yi, yj))
+    across = np.abs(gi * tj - gj * ti) / np.maximum(np.hypot(ti, tj), 1e-6)
+    reach = np.minimum(BEND_M / np.maximum(across * px, 1e-3), 8.0)
+    rim = np.minimum(np.minimum(i, BLOCK - i), np.minimum(j, BLOCK - j))
+    reach *= _smooth((rim - 8.0) / 24.0)
+    reach[fixed] = 0.0
+    # reach falls to nothing towards the fixed places, so a river does not jump there
+    for _ in range(12):
+        n = np.minimum(np.where(has, reach[down], 0.0), np.where(up >= 0, reach[up], 0.0)) + 0.6
+        reach = np.minimum(reach, n)
+    gx, gy = yj + BLOCK * bp["bj"], yi + BLOCK * bp["bi"]
+    di, dj = (sum(a * fbm(gx / l, gy / l, seed, 851 + k + n, 1) for n, (a, l) in enumerate(BENDS)) for k in (0, 10))
+    yi += di * np.minimum(1.0, reach / 4.0)
+    yj += dj * np.minimum(1.0, reach / 4.0)
+    _relax(yi, yj, down, up, fixed, 2)
+    r = np.hypot(yi - i, yj - j)
+    f = np.minimum(1.0, np.maximum(reach, 0.75 * (rim > 8.0)) / np.maximum(r, 1e-6))
+    yi, yj = i + f * (yi - i), j + f * (yj - j)
+    _relax(yi, yj, down, up, fixed | (rim <= 8.0), 1)
+    return _redraw(par, at, yi, yj, q, src[np.argsort(-q[src], kind="stable")], river, np.isfinite(start).ravel())
+
+
+@njit(cache=True, nogil=True)
+def _redraw(par, at, yi, yj, q, src, river, end):
+    """Draws the moved rivers, the largest first, each until it meets one that is there or ends. A loop is cut off."""
+    n = SAMPLES
+    par2 = np.full(par.size, -1, np.int32)
+    q2 = np.zeros(par.size, np.float32)
+    riv2 = np.zeros(par.size, np.bool_)
+    order = np.empty(par.size, np.int32)
+    m = 0
+    line = np.empty(par.size, np.int32)
+    place = np.full(par.size, -1, np.int32)
+    for s in src:
+        if not river[s] or riv2[s]:
+            continue
+        c = 0
+        line[0] = s
+        place[s] = 0
+        q2[s] = q[s]
+        c = 1
+        p = s
+        met = False
+        while par[p] >= 0 and not met:
+            r = par[p]
+            a, b = at[p], at[r]
+            steps = int(np.ceil(4.0 * max(abs(yi[b] - yi[a]), abs(yj[b] - yj[a])))) + 1
+            for t in range(1, steps + 1):
+                ti = int(np.round(yi[a] + (yi[b] - yi[a]) * t / steps))
+                tj = int(np.round(yj[a] + (yj[b] - yj[a]) * t / steps))
+                while True:  # one sample at a time
+                    l = line[c - 1]
+                    li, lj = l // n, l % n
+                    if li == ti and lj == tj:
+                        break
+                    li += (ti > li) - (ti < li)
+                    lj += (tj > lj) - (tj < lj)
+                    x = li * n + lj
+                    if place[x] >= 0:  # came back to its own way
+                        for k in range(place[x] + 1, c):
+                            place[line[k]] = -1
+                        c = place[x] + 1
+                        continue
+                    line[c] = x
+                    if not riv2[x]:
+                        q2[x] = q[r]
+                    c += 1
+                    if riv2[x] or (end[x] and x != s):
+                        met = True
+                        break
+                    place[x] = c - 1
+                if met:
+                    break
+            p = r
+        for k in range(c):
+            place[line[k]] = -1
+        # corners of three samples become a diagonal
+        w = 1
+        for k in range(1, c):
+            if k + 1 < c and w > 1:
+                u, v = line[w - 1], line[k + 1]
+                if abs(u // n - v // n) <= 1 and abs(u % n - v % n) <= 1:
+                    continue
+            line[w] = line[k]
+            w += 1
+        c = w
+        last = line[c - 1]
+        for k in range(c - 1, -1, -1):
+            x = line[k]
+            if riv2[x]:
+                continue
+            riv2[x] = True
+            par2[x] = -1 if k == c - 1 else line[k + 1]
+            order[m] = x
+            m += 1
+        if c >= 2 and q[p] > 0 and not met:
+            q2[last] = q[p]
+    return par2, order[:m].copy(), riv2, q2
 
 
 # --- a block ---------------------------------------------------------------------------------------------------------
@@ -613,6 +747,10 @@ def carve(h: np.ndarray, bp: dict, store, px: float, seed: int) -> dict:
                                            want, UNDER, FILL)
         drawn = bool(river.any())  # every spring may have been dropped (all in a lake): nothing to shape then
     if drawn:
+        par, order, river, q = _natural(par, river, q, src_a, start, route, seed, bp, px)
+        # the levels along the new courses; the discharges are those the rivers had
+        lev, root = _courses(ground, par, order, start, src_a, np.array(src_q), np.array(src_cap), np.zeros(g.shape),
+                             np.full(g.size, np.nan), UNDER, FILL)[2:]
         for k in gates:  # exact on the edge, whatever the block made of it
             p = k["px"][0] * SAMPLES + k["px"][1]
             if river[p]:

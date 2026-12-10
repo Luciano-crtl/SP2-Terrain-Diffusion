@@ -461,6 +461,21 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   - int8 real só com `ConvInteger`/`QLinearConv` (QDQ é descartado e roda em fp32): mais lento que fp16 e erro 4–8 %. Descartado.
   - Defeito do MIGraphX: `Einsum`-`Softmax`-`Einsum` (atenção da base) dá 50 % de erro; com `Transpose` + `MatMul` sai certo.
   - Busca exaustiva (`compute_mode=maximum`) da base: interrompida aos 42 min por um corte de energia; sem resultado.
+- P9 rios planejados no chão de 30 m (10/12/2026): **só na CPU, com o modelo, sem o jogo; nada medido na GPU**. 59/59 testes. Servidor
+  0.15.0 (API 9), `GENERATOR` = "p9.0" (todos os mundos são gerados de novo).
+  - Causa dos diques e cortes: o plano usava o canal de 240 m dos latentes, borrado. O fundo real dos vales fica 10–57 m abaixo e sobra
+    ±30 m de erro que fórmula nenhuma prevê (ajuste linear testado em 167 blocos).
+  - `Server._ground_tile` agora decodifica o ladrilho (1024² px) e `drainage.cell_floor` guarda o fundo de cada célula, nunca abaixo do 2º
+    lado mais baixo (crista entre dois vales não é passagem). Custo: ~256 passadas do decoder por região nova (estimado 17–30 s na RX 7600).
+  - Corte das saídas das bacias mais fraco (`drainage.CUT*`: 15·Q^0,5 m; antes 60·Q^0,3): bacia funda com pouca água vira lago (2,6 % da região).
+  - `valleys._natural`: cursos suavizados e com curvas (`BENDS`), até onde a encosta atravessada deixa (`BEND_M`), redesenhados amostra por
+    amostra. `FILL_MOST` 1,5 m: o rio não é mais represado em 20 % da altura de uma elevação adiante.
+  - Medido em 36 blocos (região −1,−1 do mundo do usuário), antes -> agora: água > 1 m acima das duas margens 6,8 -> 0,3 % da extensão;
+    chão mudado > 1 m 4,8 -> 3,3 %; corte mais fundo 217 -> 94 m; emendas 0,4 mm. Retas de 12+ amostras 4,7 -> 3,6 %.
+  - Sobra: fundos de vale aterrados e planos onde o rio passa por cima de uma baixada; rios em sulcos retos do próprio modelo seguem retos.
+  - TerrainSR: o mapa de água nos canais de condicionamento funciona sem treino, mas o efeito é pequeno (margens +0,4 a +0,6 m). Ainda não
+    ligado no servidor: junto da água `finish` mantém a malha de 30 m, então antes é preciso escavar o leito a 7,5 m.
+  - Treino do decoder na RX 7600 (DirectML): gradiente igual ao da CPU, ~6 recortes de 128² por segundo, lote máximo 8.
 - Desligamentos do PC: cortes de energia (Kernel-Power 41, BugcheckCode 0) com o modelo na GPU, um deles com o jogo fechado.
   Mais um em 10/12 11:51, com o fp8 emulado na GPU (picos de 387 W).
   Outro em 10/12 18:14: treino curto na GPU (média 97 W, pico 242 W) com a CPU ocupada pela compilação do MIGraphX.

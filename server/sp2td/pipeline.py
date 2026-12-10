@@ -21,7 +21,7 @@ import numpy as np
 from .climate import Climate
 from .geology import PAD as ROCK_PAD, Geology
 from .lake import LakeField
-from . import blocks, relief, valleys
+from . import blocks, drainage, relief, valleys
 from .fastnoise import fbm
 from .noise import smoothstep
 from .settings import WorldSettings
@@ -238,14 +238,14 @@ class Layout:
             out = self.lake.apply_grid(out, i0, j0, step)
         return out
 
-    def plan_ground(self, low: np.ndarray, r0: int, c0: int) -> np.ndarray:
-        """The ground the rivers are planned on (drainage.py), before the vertical exaggeration: low = the latents'
-        elevation (m) of the 240 m cells from (r0, c0), capped by the reserved lakes."""
-        out = low.astype(np.float32, copy=True)
+    def plan_ground(self, elev: np.ndarray, i0: int, j0: int) -> np.ndarray:
+        """The 240 m ground the rivers are planned on (drainage.py), before the vertical exaggeration: elev = the model's
+        30 m heights from native pixel (i0, j0) on, capped by the reserved lakes."""
+        out = elev.astype(np.float32, copy=True)
         if not self.lake.empty:
             v = np.float32(self.s.vertical_exaggeration)
-            out = self.lake.apply_grid(out * v, 8 * r0 + 4, 8 * c0 + 4, 8) / v
-        return out.astype(np.float32)
+            out = self.lake.apply_block(out * v, i0, j0) / v
+        return drainage.cell_floor(out)
 
     def finish_block_water(self, elev: np.ndarray, i0: int, j0: int, pad: int, bp: dict, gates):
         """finish_block with the rivers and lakes of the region's plan (bp: valleys.block_plan) carved in after the rock

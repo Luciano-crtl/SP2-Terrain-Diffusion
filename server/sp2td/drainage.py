@@ -1,8 +1,8 @@
 """Where the rivers and lakes of a region run (P8): the terrain decides, on the model's own ground.
 
 The first hydrology (rivers.py until 0.10) laid a network out on the 7.68 km coarse map and carved it into ground the
-model had already shaped. Here the water is routed on the ground itself: the low-frequency channel of the latents, one
-value every CELL = 8 native px (240 m), cheap because nothing is decoded. Climate (runoff and evaporation) still comes
+model had already shaped. Here the water is routed on the ground itself: the floor of every CELL = 8 native px (240 m)
+of the model's own 30 m ground (cell_floor), decoded a region ahead of the blocks. Climate (runoff and evaporation) still comes
 from the coarse map's hydrology tiles (hydrology.py).
 
 Plan of a region (REGION x REGION blocks, N x N cells):
@@ -48,6 +48,10 @@ GROUND = N // 4           # cells per ground tile side
 EDGE = GROUND             # how far an edge's window reaches to each side of it (and past its ends)
 Q_MIN = 0.3               # m3/s: the smallest river
 RIM = 5                   # cells: no lake this close to a region's border
+CUT, CUT_Q = 15.0, 0.5    # m: how deep a river of Q m3/s cuts the outlet of a hollow, CUT Q^CUT_Q ...
+CUT_LEAST = 4.0           # ... at least this much ...
+CUT_STEEP = 2.0           # ... up to this many times more on a steep sill ...
+CUT_MOST = 200.0          # ... and at most this (+ 150 m for rivers of 100 m3/s and more). The hollows left are lakes.
 PASSES = 8
 LAKE_DEPTH = 15.0         # m: a hollow at least this deep ...
 LAKE_KM2 = 1.0            # ... and this large is a lake
@@ -58,6 +62,18 @@ FROZEN_C = -5.0           # mean annual temperature under which a lake stays fro
 YEAR_S = H.YEAR_S
 
 NO_LAKE, OPEN, CLOSED, FROZEN = 0, 1, 2, 3
+
+
+def cell_floor(elev: np.ndarray) -> np.ndarray:
+    """The ground the rivers are planned on from the model's 30 m heights (CELL samples a cell): where a river could run
+    through each cell. That is the cell's floor (its lowest place three samples wide; the floors of valleys lie tens of
+    metres under the cell's mean in the mountains), but no lower than its second lowest side: water that comes in by one
+    side has to leave by another, so two valleys that only touch the same cell are not one."""
+    h, w = elev.shape
+    f = ndimage.uniform_filter(elev.astype(np.float32), 3, mode="nearest")
+    c = f.reshape(h // CELL, CELL, w // CELL, CELL)
+    sides = np.sort(np.stack([c[:, 0].min(axis=2), c[:, -1].min(axis=2), c[:, :, :, 0].min(axis=1), c[:, :, :, -1].min(axis=1)]), axis=0)
+    return np.maximum(c.min(axis=(1, 3)), sides[1])
 
 
 def region_of(b: int) -> int:
@@ -209,8 +225,8 @@ def water(Z, F, par, order, qloc, enet):
 
 @njit(cache=True, nogil=True)
 def incise(Z, Z0, F, par, acc, qin, root, dmax, deep, force, px):
-    """Cuts every hollow's outlet down (in Z; Z0 = the uncut ground): by E = 60 Q^0.3 m, up to 4x that on a steep sill,
-    at most 200 m (350 m for rivers of 100 m3/s and more), less where the sill is long. force: units drained whole."""
+    """Cuts every hollow's outlet down (in Z; Z0 = the uncut ground): by CUT Q^CUT_Q m, more on a steep sill,
+    less where the sill is long. force: units drained whole."""
     z = Z.ravel()
     z0 = Z0.ravel()
     n = 0
@@ -231,8 +247,8 @@ def incise(Z, Z0, F, par, acc, qin, root, dmax, deep, force, px):
                 p = par[p]
                 nn += 1
             sl = (S - F[p]) / (max(nn, 1) * px)
-            E = max(8.0, 60.0 * Q ** 0.3) * min(4.0, max(1.0, (sl / 0.005) ** 0.7 if sl > 0 else 1.0))
-            E = min(E, 200.0 + 150.0 * min(1.0, (Q / 100.0) ** 0.5))
+            E = max(CUT_LEAST, CUT * Q ** CUT_Q) * min(CUT_STEEP, max(1.0, (sl / 0.005) ** 0.7 if sl > 0 else 1.0))
+            E = min(E, CUT_MOST + 150.0 * min(1.0, (Q / 100.0) ** 0.5))
             B = 12.0 * (0.1 * Q ** 0.5 + 0.02)  # km x km: the section of the sill it can take away
             lvl = S
             for _ in range(12):

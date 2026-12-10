@@ -306,6 +306,39 @@ class Regions(unittest.TestCase):
         self.assertTrue(np.isfinite(made[0, 3][0]).all())
         self.assertFalse(made[0, 3][2])
 
+    def test_no_levees(self):
+        """Rivers run in the ground, not on banks raised across it: hardly any of their length has both sides lower."""
+        n = over = 0
+        for k, (h, _, data, _) in self.made[0][2].items():
+            for a in V.unpack_lines(data):
+                if len(a) < 8:
+                    continue
+                i = np.arange(len(a))
+                t = a[np.minimum(i + 3, len(a) - 1), :2] - a[np.maximum(i - 3, 0), :2]
+                t = t / np.maximum(np.hypot(*t.T), 1e-6)[:, None]
+                off = np.stack([-t[:, 1], t[:, 0]], 1) * (a[:, 3:] / 60.0 + 4.0)
+                p, q = a[:, :2] + off, a[:, :2] - off
+                ok = np.all((p > 0) & (p < 512) & (q > 0) & (q < 512), axis=1)
+                side = [ndimage.map_coordinates(h, x[ok].T, order=1) - a[ok, 2] for x in (p, q)]
+                n += int(ok.sum())
+                over += int((np.maximum(*side) < -1.0).sum())
+        self.assertGreater(n, 500)
+        self.assertLess(over / n, 0.02)
+
+    def test_cell_floor(self):
+        """A cell lies at its valley's floor; a ridge between two valleys that touch the same cell is not a way through."""
+        x = np.arange(64, dtype=np.float32)
+        valley = np.broadcast_to(np.abs(x - 28.0)[None, :] * 10.0 + 100.0, (64, 64))
+        z = D.cell_floor(valley)
+        self.assertEqual(z.shape, (8, 8))
+        self.assertLess(float(z[4, 3]), 110.0)  # its mean is 122
+        ridge = np.full((24, 24), 100.0, np.float32)
+        ridge[9:24] = 200.0  # the middle cell only touches low ground along its north side
+        self.assertGreater(float(D.cell_floor(ridge)[1, 1]), 99.0)
+        ridge[:] = 200.0
+        ridge[:9, 12] = ridge[:9, 11] = ridge[:9, 13] = 100.0  # a valley ending in the middle cell
+        self.assertGreater(float(D.cell_floor(ridge)[1, 1]), 190.0)
+
     def test_lines_meet_at_the_edges(self):
         """A river leaving a block by an edge enters the next one at the same point and level."""
         ends = {}

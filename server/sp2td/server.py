@@ -42,7 +42,7 @@ from . import autoencoder, backend_onnx, backend_torch, blocks, cpu, drainage, h
 from .pipeline import Layout, make_pipeline_class
 from .settings import WorldSettings
 
-VERSION = "0.14.0"
+VERSION = "0.15.0"
 API = 9
 log = logging.getLogger("sp2td")
 
@@ -533,28 +533,26 @@ class Server:
         self.stats["regions"] = self.stats.get("regions", 0) + 1
 
     def _ground_tile(self, w: World, a: int, b: int):
-        """The 240 m ground of a tile from the latents' low-frequency channel (no decoding)."""
+        """The 240 m ground of a tile: the valley floors of the 30 m ground the blocks will have, decoded here. (The latents'
+        own 240 m channel costs nothing but lies 30 m off either way, so rivers planned on it ran beside the valleys.)"""
         import torch
 
-        n = drainage.GROUND
-        r0, c0 = drainage.ground_start(a), drainage.ground_start(b)
+        n = drainage.GROUND * drainage.CELL
+        i0, j0 = drainage.ground_start(a) * drainage.CELL, drainage.ground_start(b) * drainage.CELL
         t = time.perf_counter()
 
         def make():
             with torch.no_grad():
-                lat = w.pipeline.latents[:, r0:r0 + n, c0:c0 + n]
-            lat = lat.detach().float().cpu()
-            sq = (lat[4] / lat[-1]).numpy() * 38.6 - 31.4  # as _lowres
-            return np.sign(sq) * sq * sq
+                return w.pipeline.get(i0, j0, i0 + n, j0 + n, with_climate=False)["elev"].detach().float().cpu().numpy()
 
-        low = self._checked(w, f"ground tile ({a},{b})", make)
+        elev = self._checked(w, f"ground tile ({a},{b})", make)
         with self.cond:
             if self.world is not w:
                 raise WorldClosed("the world was closed while generating")
-        w.plans.put_ground(a, b, w.layout.plan_ground(low, r0, c0))
+        w.plans.put_ground(a, b, w.layout.plan_ground(elev, i0, j0))
         self.stats["groundTiles"] = self.stats.get("groundTiles", 0) + 1
         log.info("[REGION] ground tile (%d,%d) of %s in %.1fs: %.0f..%.0f m", a, b, w.id, time.perf_counter() - t,
-                 float(low.min()), float(low.max()))
+                 float(elev.min()), float(elev.max()))
 
     def _run_region(self, w: World, job: Job):
         """A region's plan a couple of tiles at a time: the rest goes back to the queue, behind what the flight wants."""
