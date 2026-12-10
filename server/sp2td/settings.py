@@ -78,6 +78,9 @@ class WorldSettings:
     hydrology: float = 1.0
     # Number format of the base and decoder networks: fp32, or fp16 (faster, less power; the ground moves by metres).
     precision: str = "fp32"
+    # The network that draws the 30 m detail from the latents: "diffusion" (the model's decoder) or "autoencoder"
+    # (autoencoder.py: faster, a little smoother).
+    decoder: str = "diffusion"
     zones: list = field(default_factory=list)
 
     @property
@@ -108,6 +111,7 @@ class WorldSettings:
             rock_relief=_clamp(o.get("rockRelief"), 0.0, 2.0, 1.0),
             hydrology=1.0 if _clamp(o.get("hydrology"), 0.0, 1.0, 1.0) >= 0.5 else 0.0,
             precision="fp16" if str(o.get("precision", "")).lower() == "fp16" else "fp32",
+            decoder="autoencoder" if str(o.get("decoder", "")).lower() == "autoencoder" else "diffusion",
         )
         if 0.0 < s.climate_zones_km < 250.0:
             s.climate_zones_km = 250.0
@@ -119,6 +123,8 @@ class WorldSettings:
         d["zones"] = [z.to_json() for z in self.zones]
         if self.precision == "fp32":
             del d["precision"]  # keeps the cache keys of the worlds made before the option
+        if self.decoder == "diffusion":
+            del d["decoder"]  # likewise
         return d
 
     def digest(self) -> str:
@@ -133,5 +139,5 @@ class WorldSettings:
                 f"elevation noise {self.elevation_cond_noise:g}, {self.temperature_offset_c:+g} C, "
                 f"humidity {self.humidity:g}, wind from {self.prevailing_wind_deg:g}, climate geography x{self.climate_geography:g}, "
                 f"latitude zones {f'{self.climate_zones_km:g} km from {self.start_latitude_deg:g} deg' if self.climate_zones_km > 0 else 'off'}, "
-                f"rock relief x{self.rock_relief:g}, rivers {'on' if self.hydrology > 0 else 'off'}, {self.precision}; "
+                f"rock relief x{self.rock_relief:g}, rivers {'on' if self.hydrology > 0 else 'off'}, {self.precision}, {self.decoder} decoder; "
                 f"zones: {z}")

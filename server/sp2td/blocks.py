@@ -14,6 +14,7 @@ Files, in <world folder>/blocks:
                     block; v_<bi>_<bj>.none instead when that is the plain sea level everywhere
     w_<bi>_<bj>.f32 the same with the rivers too narrow to be seen from afar (valleys.CREST_WIDTH); only in blocks that
                     have some, and only right over the block's ground at full detail
+    f_<u>_<v>.f32   fine ground near the aircraft (terrainsr.py: 7.5 m heights of a 128 px unit), made from the blocks
     r_<bi>_<bj>.bin the block's rivers as lines (valleys.pack_lines), written before the block; missing = none
 and <world folder>/spawn.json, the start point picked on land.
 """
@@ -75,7 +76,8 @@ class BlockStore:
         if stored != self.key:
             for f in (list(self.folder.glob("b_*.f32")) + list(self.folder.glob("l_*.f32"))
                       + list(self.folder.glob("v_*.f32")) + list(self.folder.glob("v_*.none"))
-                      + list(self.folder.glob("w_*.f32")) + list(self.folder.glob("r_*.bin"))):
+                      + list(self.folder.glob("w_*.f32")) + list(self.folder.glob("f_*.f32"))
+                      + list(self.folder.glob("r_*.bin"))):
                 f.unlink()
                 removed += 1
             if self.spawn_path.exists():
@@ -159,6 +161,33 @@ class BlockStore:
     def read_water(self, bi: int, bj: int) -> np.ndarray | None:
         data, state = self.read_water_bytes(bi, bj)
         return None if data is None else np.frombuffer(data, dtype="<f4").reshape(SAMPLES, SAMPLES)
+
+    def read_levels(self, bi: int, bj: int) -> np.ndarray | None:
+        """The water levels of a generated block with every river (None: the sea only)."""
+        try:
+            data = (self.folder / f"w_{bi}_{bj}.f32").read_bytes()
+            if len(data) == SAMPLES * SAMPLES * 4:
+                return np.frombuffer(data, dtype="<f4").reshape(SAMPLES, SAMPLES)
+        except FileNotFoundError:
+            pass
+        return self.read_water(bi, bj)
+
+    def fine_path(self, u: int, v: int) -> Path:
+        return self.folder / f"f_{u}_{v}.f32"
+
+    def read_fine_bytes(self, u: int, v: int) -> bytes | None:
+        try:
+            return self.fine_path(u, v).read_bytes()
+        except FileNotFoundError:
+            return None
+
+    def read_fine(self, u: int, v: int) -> np.ndarray | None:
+        data = self.read_fine_bytes(u, v)
+        n = round((len(data) / 4) ** 0.5) if data else 0
+        return np.frombuffer(data, dtype="<f4").reshape(n, n) if n and n * n * 4 == len(data) else None
+
+    def write_fine(self, u: int, v: int, h: np.ndarray) -> None:
+        _write_atomic(self.fine_path(u, v), np.ascontiguousarray(h, dtype="<f4").tobytes())
 
     def lowres_path(self, bi: int, bj: int) -> Path:
         return self.folder / f"l_{bi}_{bj}.f32"

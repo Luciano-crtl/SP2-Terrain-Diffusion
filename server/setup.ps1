@@ -13,6 +13,9 @@
     The WorldClim rasters and the stats cache under data\global are git-ignored upstream; they are copied from the
     local copy too. Without them, the first pipeline bind asks to download WorldClim (~50 MB) from ucdavis.edu.
 
+  - -Extras download gets the networks of two world options: the autoencoder (82 MB, MIT) and TerrainSR (19 MB, Apache 2.0),
+    both checked by sha256 and kept in server\.cache\models.
+
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File server\setup.ps1
   powershell -ExecutionPolicy Bypass -File server\setup.ps1 -Onnx download
@@ -21,6 +24,7 @@ param(
     [string]$Python = "",
     [string]$Commit = "e8dcb4b1a834ab2f6b1a6f5256ed7c9f2f3e8230",
     [ValidateSet("none", "download")][string]$Onnx = "none",
+    [ValidateSet("none", "download")][string]$Extras = "none",
     [string]$LocalClone = (Join-Path $env:USERPROFILE "source\repos\RavenfieldMassBattle\mapgen\third_party\terrain-diffusion")
 )
 
@@ -102,6 +106,11 @@ if '$Onnx' == 'download':
 else:
     d = models.onnx_model_dir(download=False)
     print('ONNX export:', d if d else 'not downloaded (rerun with -Onnx download)')
+for name in models.EXTRAS:
+    try:
+        print(name + ':', models.extra_dir(name, download='$Extras' == 'download'))
+    except RuntimeError as e:
+        print(name + ':', e)
 "@
 Invoke-Native "runtime check" { & $py -I -c $check }
 Write-Host "Ready. Benchmark: $py -I $server\bench\bench_backends.py --help"

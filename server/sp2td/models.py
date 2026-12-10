@@ -67,3 +67,50 @@ def onnx_model_dir(download: bool = False, verify: bool = False) -> Path | None:
             raise RuntimeError(f"{p}: sha256 mismatch")
         folder = p.parent
     return folder
+
+
+# --- optional networks (world options), kept in server/.cache/models/<set>: name -> (size, sha256) --------------------
+# Both are checked by sha256, so a new upload upstream cannot change the terrain of an existing seed.
+EXTRAS = {
+    # MIT. Its decoder half reads the base network's latents directly (autoencoder.py).
+    "autoencoder": ("xandergos/terrain-diffusion-autoencoder", {
+        "config.json": (476, "754fc47b6096f27c9637e9e0ef76a55c82b24bcf3ebfb2e658cb8e02488b999e"),
+        "diffusion_pytorch_model.safetensors": (81968196, "bd3d81e93fc514deb0ab8494f2212d956f42bca1e76eb547da93bd66e539ff8a"),
+    }),
+    # Apache 2.0, (c) 2026 TerrainSR contributors; LICENSE and NOTICE stay beside the files (terrainsr.py).
+    "terrainsr": ("joe-gibbs/terrainsr", {
+        "LICENSE": (None, "3ddf9be5c28fe27dad143a5dc76eea25222ad1dd68934a047064e56ed2fa40c5"),
+        "NOTICE": (None, "644a5c6c1948c31630974e35bd29a492ad22975c24dd07f9cbc09ab4f868f822"),
+        "onnx/step-tile.onnx": (17657986, "7a678903df98fe6723e0a9966f1771b16a18c6fa4228e11f96540a63d2d6fd05"),
+        "onnx/decoder.onnx": (1557357, "73b7412678329b95b5b4a45d6d07f2eeab889f41378d987f0640224e8ae88171"),
+        "onnx/schedule.json": (408, "14530394bad56f3bbc689c61755c8d363c5ce6f1dd169f300889547b6a55f1e0"),
+        "weights/latent_stats.json": (None, "6bc41a12159260a3ed975a25dda9c4c2abee5598cbf41dc1b979ca54ba5fd5d3"),
+    }),
+}
+
+
+def extra_dir(name: str, download: bool = False) -> Path:
+    """Folder of an optional network's files. Raises with what to run when they are not there and download is False."""
+    from . import SERVER_ROOT
+
+    repo, files = EXTRAS[name]
+    folder = SERVER_ROOT / ".cache" / "models" / name
+    for file, (size, sha) in files.items():
+        p = folder / file
+        if p.exists() and (size is None or p.stat().st_size == size):
+            continue
+        if not download:
+            raise RuntimeError(f"the {name} files are not downloaded ({file}); run server/setup.ps1 -Extras download")
+        from urllib.request import urlopen
+
+        print(f"[models] downloading {repo}/{file}" + (f" ({size / 1e6:.0f} MB)" if size and size > 1e6 else ""))
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_name(p.name + ".tmp")
+        with urlopen(f"https://huggingface.co/{repo}/resolve/main/{file}") as r, open(tmp, "wb") as f:  # noqa: S310
+            while block := r.read(1 << 20):
+                f.write(block)
+        if _sha256(tmp) != sha:
+            tmp.unlink()
+            raise RuntimeError(f"{repo}/{file}: sha256 mismatch")
+        tmp.replace(p)
+    return folder

@@ -12,6 +12,7 @@ on disk are served by the HTTP threads directly, also while the networks are sti
     GET  /pregen?world=ID                        progress
     GET  /block?world=ID&bi=&bj=[&wait=0]        one block, raw float32 (see blocks.py); generated first if needed
     GET  /water?world=ID&bi=&bj=                 the block's Crest water levels, raw float32 (204: sea level everywhere)
+    GET  /fine?world=ID&u=&v=                    7.5 m ground of one unit (terrainsr.py), raw float32; made first if needed
     GET  /spawn?world=ID                         the start point picked on land (404 until known)
     POST /shutdown
 
@@ -37,12 +38,12 @@ from urllib.parse import parse_qs, urlparse
 
 import numpy as np
 
-from . import backend_onnx, backend_torch, blocks, cpu, drainage, hydrology, maptiles, models, profiles, valleys
+from . import autoencoder, backend_onnx, backend_torch, blocks, cpu, drainage, hydrology, maptiles, models, profiles, terrainsr, valleys
 from .pipeline import Layout, make_pipeline_class
 from .settings import WorldSettings
 
-VERSION = "0.13.0"
-API = 8
+VERSION = "0.14.0"
+API = 9
 log = logging.getLogger("sp2td")
 
 PRIO_WORLD, PRIO_INTERACTIVE, PRIO_PREGEN, PRIO_MAP = 0, 1, 2, 3
@@ -102,6 +103,7 @@ class World:
         self.pregen: dict | None = None
         self.no_land: set = set()  # blocks searched for a spawn without land
         self.spawn = self.store.spawn()
+        self.fine_radius = 0.0  # fine units wanted this far (m) around the start point, not queued yet
         self.map = maptiles.MapState(Path(folder), self.digest)
         self.hydro = hydrology.HydroStore(Path(folder), self.digest) if settings.hydrology > 0 else None
         self.gates = hydrology.GateStore(self.hydro.folder) if self.hydro is not None else None
@@ -133,6 +135,9 @@ class Server:
         self.region_lock = threading.RLock()  # one river plan at a time
         self.done_lock = threading.RLock()  # the bookkeeping of finished jobs (pre-generation, spawn); taken before cond
         self.precision = getattr(args, "precision", "fp32")
+        self.decoder = "diffusion"
+        self.fine_net: terrainsr.Net | None = None  # loaded by the first fine unit
+        self.fine_lock = threading.Lock()  # one unit at a time leans onto its neighbours and is written
 
         self.profile = profiles.pick() if args.profile == "auto" else profiles.PROFILES[args.profile]
         self.settings = dict(self.profile.settings)
@@ -257,14 +262,20 @@ class Server:
             # The coarse network takes 2 ms and decides the continents: it stays fp32. The CPU has no fast fp16.
             if self.precision == "fp16" and name != "coarse_model" and s.get("provider", "dml") == "dml":
                 variant = "fp16"
+            if name == "decoder_model" and self.decoder == "autoencoder":
+                path = autoencoder.prepared(self.decoder_tile, variant)
+                nets[name] = autoencoder.make_decoder(OrtNet("autoencoder", backend_onnx.make_session(path, s.get("provider", "dml"))))
+                continue
             path = backend_onnx.prepared_model(name, variant)
             dims = fixed[name] if s.get("fixed_shapes") else None
             sess = backend_onnx.make_session(path, s.get("provider", "dml"), dims)
             nets[name] = OrtNet(name, sess, dims["batch"] if dims else None)
         self.nets = nets
+        if self.fine_net is not None:  # the GPU device may be a new one
+            self.fine_net = terrainsr.Net(s.get("provider", "dml"))
         self.load_seconds = time.perf_counter() - t0
-        log.info("[PY] pipeline ready in %.1fs on %s, %s (profile %s: %s)", self.load_seconds, s.get("provider", "dml"),
-                 self.precision, self.profile.name, self.profile.about)
+        log.info("[PY] pipeline ready in %.1fs on %s, %s, %s decoder (profile %s: %s)", self.load_seconds, s.get("provider", "dml"),
+                 self.precision, self.decoder, self.profile.name, self.profile.about)
 
     def _make_pipeline(self, w: "World"):
         t = time.perf_counter()
@@ -291,9 +302,7 @@ class Server:
         if job.kind == "open":
             if self.nets is None:
                 raise RuntimeError(self.error or "the networks are not loaded")
-            if w.settings.precision != self.precision:
-                self.precision = w.settings.precision
-                self._load_networks()
+            self._networks_for(w)
             w.pipeline = self._make_pipeline(w)
             w.state = "ready"
             return
@@ -305,6 +314,8 @@ class Server:
             return self._run_hydro(w, job)
         if job.kind == "region":
             return self._run_region(w, job)
+        if job.kind == "fine":
+            return self._run_fine(w, job)
         if job.kind != "block":
             raise RuntimeError(f"unknown job {job.kind}")
         if w.store.has(job.bi, job.bj):
@@ -352,12 +363,81 @@ class Server:
                  d["max"], d["land"] * 100, water)
         job.source = "generated"
 
+    def _networks_for(self, w: World):
+        """The networks this world asks for, when others are loaded."""
+        want = (w.settings.precision, w.settings.decoder)
+        if want == (self.precision, self.decoder):
+            return
+        had = (self.precision, self.decoder)
+        self.precision, self.decoder = want
+        try:
+            self._load_networks()
+        except Exception:
+            self.precision, self.decoder = had  # the loaded ones are still these
+            raise
+
     def _ensure_pipeline(self, w: World):
         if w.pipeline is None:
             if self.nets is None:
                 raise RuntimeError(self.error or "the networks are not loaded")
+            self._networks_for(w)  # the job that opened the world may have failed
             w.pipeline = self._make_pipeline(w)
             w.state = "ready"
+
+    # --- fine ground (terrainsr.py): 7.5 m units near the aircraft, from finished blocks --------------------------------
+
+    def _run_fine(self, w: World, job: Job):
+        if w.store.fine_path(job.bi, job.bj).exists():
+            job.source = "disk"
+            return
+        t = time.perf_counter()
+        ground = terrainsr.window(w.store.read, job.bi, job.bj)
+        if ground is None:
+            raise RuntimeError(f"fine unit ({job.bi},{job.bj}): its blocks are not generated")
+        sea = np.zeros((blocks.SAMPLES, blocks.SAMPLES), np.float32)
+
+        def levels_of(bi, bj):
+            levels = w.store.read_levels(bi, bj) if w.hydro is not None else None
+            return sea if levels is None else levels
+
+        levels = terrainsr.window(levels_of, job.bi, job.bj)
+        fine = None
+        if terrainsr.needs_net(ground, levels):
+            if self.fine_net is None:
+                self.fine_net = terrainsr.Net(self.settings.get("provider", "dml"))
+                log.info("[FINE] TerrainSR loaded in %.1fs", self.fine_net.seconds)
+            # self.fine_net again on each try: a lost device loads a new one
+            fine = self._checked(w, f"fine unit ({job.bi},{job.bj})",
+                                 lambda: self.fine_net(ground, job.bi, job.bj, w.seed & 0x7FFFFFFF, w.spacing))
+        return functools.partial(self._finish_fine, w, job, ground, levels, fine, t, time.perf_counter() - t)
+
+    def _finish_fine(self, w: World, job: Job, ground, levels, fine, t: float, gpu: float):
+        h = terrainsr.finish(ground, levels, fine)
+        with self.fine_lock:
+            worst = terrainsr.lean(h, w.store.read_fine, job.bi, job.bj)
+            with self.cond:
+                if self.world is not w:
+                    raise WorldClosed("the world was closed while generating")
+                w.store.write_fine(job.bi, job.bj, h)
+        with self.done_lock:
+            self.stats["fine"] = self.stats.get("fine", 0) + 1
+            self.stats["fineSeconds"] = round(self.stats.get("fineSeconds", 0.0) + gpu, 3)
+        log.info("[FINE] unit (%d,%d) of %s in %.2fs (%.2f on the GPU thread)%s; %.0f..%.0f m, edges moved up to %.3f m", job.bi,
+                 job.bj, w.id, time.perf_counter() - t, gpu, "" if fine is not None else ", all water", float(h.min()), float(h.max()), worst)
+        job.source = "generated"
+
+    def queue_fine(self, w: World):
+        """The fine units around the start point, once it and their blocks are there (asked for by /pregen)."""
+        radius = w.fine_radius
+        if not radius or w.spawn is None or not (w.pregen and w.pregen["state"] == "done"):
+            return
+        w.fine_radius = 0.0
+        units = [k for k in terrainsr.near(w.spawn["x"], w.spawn["z"], radius, w.spacing)
+                 if not w.store.fine_path(*k).exists() and all(w.store.has(*b) for b in terrainsr.blocks_needed(*k))]
+        for n, (u, v) in enumerate(units):
+            self.block_job(w, u, v, PRIO_PREGEN, order=-1000.0 + n, kind="fine")
+        if units:
+            log.info("[FINE] %s: %d unit(s) within %.1f km of the start queued", w.id, len(units), radius / 1000)
 
     def _run_hydro(self, w: World, job: Job):
         if w.hydro is None or w.hydro.has(job.bi, job.bj):
@@ -686,7 +766,7 @@ class Server:
 
     def _account(self, job: Job):
         w = self.world
-        if job.kind in ("block", "lowres", "mapcoarse", "hydro", "region"):
+        if job.kind in ("block", "lowres", "mapcoarse", "hydro", "region", "fine"):
             key = (job.world_id, job.kind, job.bi, job.bj)
             with self.cond:
                 if self.pending.get(key) is job:
@@ -711,6 +791,7 @@ class Server:
                     self._try_spawn(w)
                 except Exception as e:
                     log.warning("[SPAWN] search failed: %s", e)
+            self.queue_fine(w)
         job.done.set()
         if job.again and not job.error and w is not None and w.id == job.world_id and job.wanted_until > time.time():
             ttl = None if job.wanted_until == float("inf") else job.wanted_until - time.time()
@@ -820,9 +901,12 @@ class Server:
         self._push(job, prio, float(bi * bi + bj * bj) if order is None else float(order))  # a second entry raises the priority
         return job
 
-    def start_pregen(self, w: World, radius: int) -> dict:
+    def start_pregen(self, w: World, radius: int, fine_km: float = 0.0) -> dict:
         with self.done_lock:
-            return self._start_pregen(w, radius)
+            w.fine_radius = max(0.0, min(float(fine_km), 20.0)) * 1000.0
+            status = self._start_pregen(w, radius)
+            self.queue_fine(w)
+            return status
 
     def _start_pregen(self, w: World, radius: int) -> dict:
         radius = max(0, min(int(radius), 16))
@@ -859,7 +943,7 @@ class Server:
         return {
             "ok": True, "version": VERSION, "api": API, "pid": os.getpid(), "parentPid": self.args.parent_pid,
             "state": self.state, "error": self.error,
-            "profile": self.profile.name, "precision": self.precision, "device": self.settings.get("provider", "dml"),
+            "profile": self.profile.name, "precision": self.precision, "decoder": self.decoder, "device": self.settings.get("provider", "dml"),
             "loadSeconds": self.load_seconds, "uptime": round(time.time() - self.started, 1), "queue": queued,
             "block": blocks.BLOCK, "spacing": self.spacing,
             "world": None if w is None else {"id": w.id, "seed": w.seed, "state": w.state, "spawn": w.spawn is not None,
@@ -918,6 +1002,8 @@ def make_handler(server: Server):
                     return self._block(q)
                 if url.path == "/lowres":
                     return self._lowres(q)
+                if url.path == "/fine":
+                    return self._fine(q)
                 if url.path == "/water":
                     return self._water(q)
                 if url.path == "/rivers":
@@ -971,6 +1057,38 @@ def make_handler(server: Server):
             self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("X-Block-Samples", str(blocks.SAMPLES))
+            self.send_header("X-Source", source)
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _fine(self, q: dict):
+            """A unit of fine ground. The blocks under its window are generated first when they are missing."""
+            w = self._world(q.get("world"))
+            if w is None:
+                return
+            u, v = int(q["u"]), int(q["v"])
+            data, source = w.store.read_fine_bytes(u, v), "disk"
+            if data is None:
+                if q.get("wait", "1") == "0":
+                    return self._json(404, {"error": "not generated"})
+                order = float(q.get("order", 0.0))
+                end = time.time() + server.args.block_timeout
+                ttl = server.args.block_timeout + 5.0
+                need = [server.block_job(w, bi, bj, PRIO_INTERACTIVE, order, ttl=ttl)
+                        for bi, bj in terrainsr.blocks_needed(u, v) if not w.store.has(bi, bj)]
+                for k in range(len(need) + 1):
+                    job = need[k] if k < len(need) else server.block_job(w, u, v, PRIO_INTERACTIVE, order, kind="fine", ttl=ttl)
+                    if not job.done.wait(max(0.0, end - time.time())):
+                        return self._json(504, {"error": "timed out"})
+                    if job.error:
+                        return self._json(500, {"error": job.error})
+                data, source = w.store.read_fine_bytes(u, v), job.source or "generated"
+                if data is None:
+                    return self._json(500, {"error": "fine unit missing after generation"})
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("X-Block-Samples", str(terrainsr.SAMPLES))
             self.send_header("X-Source", source)
             self.end_headers()
             self.wfile.write(data)
@@ -1096,7 +1214,8 @@ def make_handler(server: Server):
                     return self._json(200, {"ok": True})
                 if url.path == "/pregen":
                     w = self._world(body.get("world"))
-                    return w and self._json(200, server.start_pregen(w, int(body.get("radius", 2))))
+                    return w and self._json(200, server.start_pregen(w, int(body.get("radius", 2)),
+                                                                    float(body.get("fineKm", 0.0) or 0.0)))
                 if url.path == "/map/cancel":
                     return self._json(200, {"dropped": server.cancel_map(str(body.get("world", "")))})
                 if url.path == "/shutdown":
