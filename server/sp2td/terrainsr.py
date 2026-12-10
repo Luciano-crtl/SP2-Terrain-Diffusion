@@ -12,6 +12,8 @@ sample, river beds wide enough for them); blocks/g_<u>_<v>.f32, the water levels
 
 What the network adds is tied to the block it came from:
 - every 30 m cell keeps its mean height (the network moves it by ~2 m);
+- the network prints nearly the same relief into every cell, stronger on slopes: a grid of 30 m (`without_grid`). What its
+  terrainsr_grid.json (tools/terrainsr_grid.py) expects for the slope goes first, then what neighbouring cells still have in common;
 - beside lakes and the sea the ground is the smooth surface through the 30 m samples; the detail grows from NEAR to FAR px away;
 - the rivers' 30 m beds are taken out before the network sees the ground, and drawn again afterwards as curves with beds and
   water levels of their own (fineriver.py);
@@ -19,8 +21,10 @@ What the network adds is tied to the block it came from:
 """
 from __future__ import annotations
 
+import functools
 import json
 import time
+from pathlib import Path
 
 import numpy as np
 
@@ -39,6 +43,8 @@ CELL_M = 100.0  # what TerrainSR takes a cell for
 FACTOR = 10  # its samples per cell
 NEAR, FAR = 2.0, 7.0  # px from water: no detail / all of it
 SPIKE = 3.0  # m the detail may leave the range of the 30 m samples around it
+GRID_SLOPE = 0.8  # m/m: the steepest ground terrainsr_grid.json was measured on
+GRID_NEAR = 3.0  # cells (Gaussian) over which the rest of the network's grid is looked for
 LEAN = 16  # fine samples over which a unit leans onto a neighbour's edge
 
 
@@ -267,6 +273,48 @@ class Unit:
         return fineriver.Field(self.curves, *origin(self.u, self.v), sub, UNIT * sub + 1, self.spacing, self.vertical)
 
 
+def _spline(cells: int, at: np.ndarray) -> np.ndarray:
+    """The matrix that takes `cells` samples to the cubic spline through them at the places `at`."""
+    from scipy import ndimage
+
+    eye = np.eye(cells)
+    return np.stack([ndimage.map_coordinates(row, [at], order=3, mode="nearest") for row in eye], 1).astype(np.float32)
+
+
+@functools.lru_cache(maxsize=1)
+def _enlarge():
+    """(the window's 30 m samples, the decoder window's) -> the decoder window's 3 m samples along an axis; the grid's table."""
+    at = (np.arange(DECODE * FACTOR) + 0.5) / FACTOR - 0.5
+    table = json.loads((Path(__file__).parent / "terrainsr_grid.json").read_text())
+    return _spline(CELLS, at + EDGE - HALO), _spline(DECODE, at), np.array([table["rows"], table["columns"]], np.float32)
+
+
+def relief(ground: np.ndarray, fine: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The smooth surface through the 30 m samples at the decoder window's 3 m samples, and what the network adds to it, without a
+    mean in any cell."""
+    big, small, _ = _enlarge()
+    smooth = big @ (ground - ground.mean()) @ big.T + ground.mean()
+    r = fine - smooth
+    return smooth, r - small @ r.reshape(DECODE, FACTOR, DECODE, FACTOR).mean((1, 3)) @ small.T
+
+
+def slopes(ground: np.ndarray, spacing: float) -> np.ndarray:
+    """The decoder window's cells: m per cell southwards and eastwards, at most GRID_SLOPE."""
+    a = slice(EDGE - HALO, EDGE - HALO + DECODE)
+    g = np.stack([d[a, a] for d in np.gradient(ground)])
+    return g * np.minimum(1.0, GRID_SLOPE * spacing / np.maximum(np.hypot(*g), 1e-6))
+
+
+def without_grid(r: np.ndarray, slope: np.ndarray) -> np.ndarray:
+    """The network's relief r without the pattern that repeats from cell to cell."""
+    from scipy import ndimage
+
+    c = r.reshape(DECODE, FACTOR, DECODE, FACTOR).transpose(1, 3, 0, 2)  # one picture of the window per place in a cell
+    c = c - np.tensordot(_enlarge()[2], slope, (0, 0))
+    c = c - ndimage.gaussian_filter(c, (0, 0, GRID_NEAR, GRID_NEAR), mode="nearest")
+    return c.transpose(2, 0, 3, 1).reshape(r.shape)
+
+
 def finish(unit: Unit, fine: np.ndarray | None):
     """A unit's ground from the network's 3 m heights (None: water everywhere, nothing to add): heights every 7.5 m and every 15 m, and
     the water levels every 15 m (None: the plain sea level)."""
@@ -275,14 +323,9 @@ def finish(unit: Unit, fine: np.ndarray | None):
     ground = unit.ground
     s = ndimage.map_coordinates(ground, np.meshgrid(*[EDGE + np.arange(SAMPLES) / SUB] * 2, indexing="ij"), order=3, mode="nearest")
     if fine is not None:
-        import torch
-        from torch.nn import functional as F
-
-        b = slice(EDGE - HALO, EDGE - HALO + DECODE)
-        mean = fine.reshape(DECODE, FACTOR, DECODE, FACTOR).mean((1, 3))
-        off = torch.from_numpy((ground[b, b] - mean).astype(np.float32))[None, None]
-        fine = fine + F.interpolate(off, scale_factor=FACTOR, mode="bicubic", align_corners=False).numpy()[0, 0]
-        fine = ndimage.gaussian_filter(fine, 1.3, mode="nearest")  # 3 m samples read every 7.5 m; also hides its 15 m weave
+        smooth, r = relief(ground, fine)
+        fine = smooth + without_grid(r, slopes(ground, unit.spacing))
+        fine = ndimage.gaussian_filter(fine, 1.3, mode="nearest")  # 3 m samples read every 7.5 m
         k, t = _sample_axis()
         rows = fine[k] * (1 - t)[:, None] + fine[k + 1] * t[:, None]
         detail = rows[:, k] * (1 - t)[None, :] + rows[:, k + 1] * t[None, :]

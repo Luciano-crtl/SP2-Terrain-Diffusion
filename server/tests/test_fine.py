@@ -70,6 +70,21 @@ class FineGround(unittest.TestCase):
         self.assertLess(np.abs(h[::T.SUB, ::T.SUB] - g[a, a]).mean(), 2.0)
         self.assertLess(abs(float((h[::T.SUB, ::T.SUB] - g[a, a]).mean())), 0.1)
 
+    def test_grid_goes_detail_stays(self):
+        """The relief that repeats from cell to cell is taken out, also where the slope changes; other relief stays."""
+        rng = np.random.default_rng(5)
+        n = T.DECODE
+        table = T._enlarge()[2]
+        self.assertGreater(float(np.abs(table).max()), 0.02)
+        k = np.arange(n) / n
+        slope = np.stack([12.0 * np.sin(4 * k)[:, None] * np.ones(n), 12.0 * np.ones(n)[:, None] * np.cos(3 * k)])
+        printed = np.tensordot(table, slope, (0, 0)) + rng.normal(0, 0.1, (10, 10))[..., None, None]
+        printed = printed.transpose(2, 0, 3, 1).reshape(n * 10, n * 10)
+        rocks = rng.normal(0, 0.5, printed.shape)
+        left = T.without_grid(printed + rocks, slope) - rocks
+        self.assertLess(left.std(), 0.12 * 0.5)  # the rocks' own share of the mean over the cells around
+        self.assertLess(np.abs(T.without_grid(printed, slope)).max(), 1e-3)
+
     def test_edges_meet_in_any_order(self):
         rng = np.random.default_rng(3)
         n = T.SAMPLES - 1
@@ -195,6 +210,11 @@ class FineRivers(unittest.TestCase):
             store.fine_path(1, 3).write_bytes(b"0" * 4 * 513 * 513)  # an older version's
             self.assertFalse(store.has_fine(1, 3))
             self.assertIsNone(store.read_fine(1, 3))
+            store.write_fine(1, 3, h, h15, level)
+            self.assertEqual(store.open(), 0)
+            (store.folder / "fine.txt").write_text("another")
+            self.assertEqual(store.open(), 2)  # the unit's two files, no block
+            self.assertFalse(store.has_fine(1, 3))
 
 
 class Autoencoder(unittest.TestCase):

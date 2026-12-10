@@ -33,6 +33,7 @@ LOW_STEP = 8  # native px between the samples of a block's low-resolution grid (
 LOWRES = BLOCK // LOW_STEP + 1  # 65
 FINE, HALF = 513, 257  # samples of a fine unit (terrainsr.py) every 7.5 m and every 15 m
 FINE_BYTES = 4 * (FINE * FINE + HALF * HALF)
+FINE_VERSION = "2"  # bump when units come out different: only they are made again, not the blocks
 
 
 def origin(bi: int, bj: int) -> tuple[int, int]:
@@ -86,6 +87,12 @@ class BlockStore:
                 self.spawn_path.unlink()
                 removed += 1
             _write_atomic(key_path, json.dumps(self.key, indent=2).encode("utf-8"))
+        version = self.folder / "fine.txt"
+        if not version.exists() or version.read_text() != FINE_VERSION:
+            for f in list(self.folder.glob("f_*.f32")) + list(self.folder.glob("g_*.f32")):
+                f.unlink()
+                removed += 1
+            _write_atomic(version, FINE_VERSION.encode())
         return removed
 
     def path(self, bi: int, bj: int) -> Path:
