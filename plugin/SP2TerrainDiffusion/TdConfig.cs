@@ -67,6 +67,7 @@ namespace SP2TerrainDiffusion
         public static ConfigEntry<int> ServerCpuThreads;
         public static ConfigEntry<int> ServerFinishJobs;
         public static ConfigEntry<string> ServerPrecision;
+        public static ConfigEntry<bool> ServerMigraphx;
         // What the server understands, whatever was typed.
         public static string Precision => ServerPrecision.Value.Trim().ToLowerInvariant() == "fp32" ? "fp32" : "fp16";
         public static ConfigEntry<int> ServerMapJobs;
@@ -246,6 +247,10 @@ namespace SP2TerrainDiffusion
             ServerPrecision = config.Bind("Server", "Precision", "fp16",
                 "Number format of the terrain networks: fp32 or fp16. fp16 is faster and draws less GPU power, with fewer power peaks; the " +
                 "ground moves by a few metres, so worlds are generated again when this changes. Read when a world is opened.");
+            ServerMigraphx = config.Bind("Server", "Migraphx", false,
+                "Run the detail network on AMD's MIGraphX instead of DirectML (~1.5x faster for that network, a few per cent overall). Needs fp16, an " +
+                "RDNA 3 or newer GPU, Windows 11 24H2 or newer and one run of server\\setup.ps1 -Migraphx install; otherwise DirectML is used. " +
+                "The ground stays the same within centimetres. Read when the server starts.");
             ServerMapJobs = config.Bind("Server", "MapCpuJobs", 1,
                 "Map tiles (key M) the server draws on the CPU at the same time, on its lowest-priority threads. 1..8. Read when the server starts.");
             PregenRadius = config.Bind("Server", "PregenRadius", 2,

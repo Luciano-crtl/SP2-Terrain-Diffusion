@@ -208,6 +208,7 @@ namespace SP2TerrainDiffusion.Backend
                           TdConfig.ServerProfile.Value.Trim() + " --cpu-priority " + TdConfig.ServerCpuPriority.Value.Trim() +
                           " --cpu-threads " + Mathf.Clamp(TdConfig.ServerCpuThreads.Value, 1, 16) +
                           " --finish-jobs " + Mathf.Clamp(TdConfig.ServerFinishJobs.Value, 1, 8) + " --precision " + TdConfig.Precision +
+                          (TdConfig.ServerMigraphx.Value ? " --migraphx" : "") +
                           " --map-jobs " + Mathf.Clamp(TdConfig.ServerMapJobs.Value, 1, 8) + " --block-timeout " + TdConfig.BlockRequestTimeout.Value.ToString("0",
                               System.Globalization.CultureInfo.InvariantCulture) + " --log \"" + log + "\"";
             try

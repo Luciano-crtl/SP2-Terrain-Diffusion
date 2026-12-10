@@ -28,6 +28,12 @@ try:
 except (IndexError, ValueError):
     cpu.set_thread_pools(2)
 
+# The optional ONNX Runtime that can load AMD's MIGraphX must be found before the .venv's.
+if "--migraphx" in sys.argv:
+    from sp2td import migraphx  # noqa: E402
+
+    migraphx.use_site()
+
 from sp2td.server import main  # noqa: E402
 
 if __name__ == "__main__":

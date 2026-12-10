@@ -15,6 +15,9 @@
 
   - -Extras download gets the networks of two world options: the autoencoder (82 MB, MIT) and TerrainSR (19 MB, Apache 2.0),
     both checked by sha256 and kept in server\.cache\models.
+  - -Migraphx install prepares the faster detail network for AMD RDNA 3+ GPUs on Windows 11 24H2 or newer: Microsoft's ONNX
+    Runtime for Windows ML in server\.cache\winml (27 MB, from PyPI), AMD's provider through Windows (~550 MB on disk) and
+    one compilation of ~10 minutes. Then set [Server] Migraphx = true. Run it again after Windows updates the provider.
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File server\setup.ps1
@@ -25,6 +28,7 @@ param(
     [string]$Commit = "e8dcb4b1a834ab2f6b1a6f5256ed7c9f2f3e8230",
     [ValidateSet("none", "download")][string]$Onnx = "none",
     [ValidateSet("none", "download")][string]$Extras = "none",
+    [ValidateSet("none", "install")][string]$Migraphx = "none",
     [string]$LocalClone = (Join-Path $env:USERPROFILE "source\repos\RavenfieldMassBattle\mapgen\third_party\terrain-diffusion")
 )
 
@@ -113,4 +117,14 @@ for name in models.EXTRAS:
         print(name + ':', e)
 "@
 Invoke-Native "runtime check" { & $py -I -c $check }
+
+# 4. Optional: the detail network on AMD's MIGraphX (sp2td/migraphx.py)
+if ($Migraphx -eq "install") {
+    $site = Join-Path $server ".cache\winml"
+    if (-not (Test-Path (Join-Path $site "onnxruntime_windowsml-1.30.1.202610302006.dist-info"))) {
+        if (Test-Path $site) { Remove-Item -Recurse -Force $site }
+        Invoke-Native "pip install (Windows ML)" { & $py -m pip install --quiet --no-deps --only-binary :all: --target $site windowsml==2.6.93 onnxruntime-windowsml==1.30.1.202610302006 }
+    }
+    Invoke-Native "MIGraphX" { & $py -I -c "import sys; sys.path.insert(0, r'$server'); from sp2td import migraphx; migraphx.prepare()" }
+}
 Write-Host "Ready. Benchmark: $py -I $server\bench\bench_backends.py --help"

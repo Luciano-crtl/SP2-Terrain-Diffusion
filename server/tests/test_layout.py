@@ -4,9 +4,12 @@
 """
 from __future__ import annotations
 
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -322,6 +325,28 @@ class DeviceLostText(unittest.TestCase):
         text = str(cm.exception).lower()
         self.assertIn("887a0005", text)
         self.assertTrue(any(m in text for m in S.DEVICE_LOST_MARKERS))
+
+
+class MigraphxGuard(unittest.TestCase):
+    """The MIGraphX decoder is used only when it was compiled for this provider and network; else the caller gets a reason."""
+
+    def test_needs_a_matching_compilation(self):
+        from sp2td import migraphx
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "site" / "onnxruntime").mkdir(parents=True)
+            model = d / "m.onnx"
+            model.write_bytes(b"x")
+            with mock.patch.multiple(migraphx, SITE=d / "site", CACHE=d, READY=d / "ready.json", _library="v1",
+                                     _session=lambda m: "session"), mock.patch.object(sys, "path", [str(d / "site"), *sys.path]):
+                with self.assertRaisesRegex(RuntimeError, "not compiled"):
+                    migraphx.session(model)
+                (d / "a.mxr").write_bytes(b"x")
+                migraphx.READY.write_text(json.dumps(migraphx._stamp(model, "v1")))
+                self.assertEqual(migraphx.session(model), "session")
+                migraphx._library = "v2"  # Windows updated the provider
+                with self.assertRaisesRegex(RuntimeError, "another provider version"):
+                    migraphx.session(model)
 
 
 class GpuWait(unittest.TestCase):

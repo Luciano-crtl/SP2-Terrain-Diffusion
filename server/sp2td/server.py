@@ -38,7 +38,7 @@ from urllib.parse import parse_qs, urlparse
 
 import numpy as np
 
-from . import autoencoder, backend_onnx, backend_torch, blocks, cpu, drainage, hydrology, maptiles, models, profiles, terrainsr, valleys
+from . import autoencoder, backend_onnx, backend_torch, blocks, cpu, drainage, hydrology, maptiles, migraphx, models, profiles, terrainsr, valleys
 from .pipeline import Layout, make_pipeline_class
 from .settings import WorldSettings
 
@@ -135,6 +135,7 @@ class Server:
         self.region_lock = threading.RLock()  # one river plan at a time
         self.done_lock = threading.RLock()  # the bookkeeping of finished jobs (pre-generation, spawn); taken before cond
         self.precision = getattr(args, "precision", "fp32")
+        self.migraphx = bool(getattr(args, "migraphx", False))
         self.decoder = "diffusion"
         self.fine_net: terrainsr.Net | None = None  # loaded by the first fine unit
         self.fine_lock = threading.Lock()  # one unit at a time leans onto its neighbours and is written
@@ -257,6 +258,7 @@ class Server:
             "decoder_model": {"batch": 1, "height": self.decoder_tile, "width": self.decoder_tile},
         }
         nets = {}
+        on = "DirectML" if s.get("provider", "dml") == "dml" else "the CPU"
         for name in backend_onnx.NETS:
             variant = s.get("variant", "folded")
             # The coarse network takes 2 ms and decides the continents: it stays fp32. The CPU has no fast fp16.
@@ -268,14 +270,22 @@ class Server:
                 continue
             path = backend_onnx.prepared_model(name, variant)
             dims = fixed[name] if s.get("fixed_shapes") else None
+            if name == "decoder_model" and self.migraphx and variant == "fp16" and dims == migraphx.DIMS:
+                try:
+                    nets[name] = OrtNet(name, migraphx.session(path), 1)
+                    on = "MIGraphX"
+                    continue
+                except Exception as e:
+                    self.migraphx = False
+                    log.warning("[PY] the detail network stays on DirectML, MIGraphX is not usable: %s", e)
             sess = backend_onnx.make_session(path, s.get("provider", "dml"), dims)
             nets[name] = OrtNet(name, sess, dims["batch"] if dims else None)
         self.nets = nets
         if self.fine_net is not None:  # the GPU device may be a new one
             self.fine_net = terrainsr.Net(s.get("provider", "dml"))
         self.load_seconds = time.perf_counter() - t0
-        log.info("[PY] pipeline ready in %.1fs on %s, %s, %s decoder (profile %s: %s)", self.load_seconds, s.get("provider", "dml"),
-                 self.precision, self.decoder, self.profile.name, self.profile.about)
+        log.info("[PY] pipeline ready in %.1fs on %s, %s, %s decoder on %s (profile %s: %s)", self.load_seconds, s.get("provider", "dml"),
+                 self.precision, self.decoder, on, self.profile.name, self.profile.about)
 
     def _make_pipeline(self, w: "World"):
         t = time.perf_counter()
@@ -743,6 +753,7 @@ class Server:
                 log.warning("[GPU] %s: the GPU returned %s (a GPU fault?): dropping the pipeline's cache and loading "
                             "the networks again", what, bad)
             self.stats["gpuRecoveries"] = self.stats.get("gpuRecoveries", 0) + 1
+            self.migraphx = False  # its driver context may not survive a reset; DirectML makes a new device
             self._load_networks()
             w.pipeline = self._make_pipeline(w)
         raise AssertionError("unreachable")
@@ -1263,6 +1274,8 @@ def main(argv=None):
                     help="blocks finished on the CPU (rock relief, rivers, files) at the same time, beside the GPU thread")
     ap.add_argument("--precision", default="fp32", choices=["fp32", "fp16"],
                     help="number format of the networks loaded at start (each world then asks for its own)")
+    ap.add_argument("--migraphx", action="store_true",
+                    help="detail network on AMD's MIGraphX when setup.ps1 -Migraphx install has prepared it (fp16 worlds)")
     args = ap.parse_args(argv)
 
     handlers = []

@@ -443,8 +443,23 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
     `[FINE] TerrainSR loaded ...`, `[FINE] unit (u,v) ...`, `pipeline ready ... autoencoder decoder`.
   - Teste no jogo: costuras ao longe (sem furos?); ligar TerrainSR e comparar FPS e `hitches>16ms`; decolar e pousar (o chão não pode
     pular sob o avião); rio estreito com SR ligado; teleporte ao chão.
+- P8.4 decoder no MIGraphX, opcional (10/12/2026): **redes e 25 blocos medidos com o modelo, sem o jogo; o caminho novo do servidor
+  (`--migraphx`) e o `setup.ps1 -Migraphx install` ainda não rodaram na GPU; plugin só compilado**; 56/56 testes.
+  - No Windows ML 2 o MIGraphX vem dentro do `AMDGPUExecutionProvider` (pacote do Windows Update, opção `profile=migraphx`); exige
+    24H2+ e RDNA 3+. ONNX Runtime 1.30 da Microsoft em `server/.cache/winml` (a `.venv` não muda); o DirectML dela dá alturas idênticas
+    bit a bit às da 1.24.
+  - `sp2td/migraphx.py`, `[Server] Migraphx` (padrão false). Só o decoder fp16 de 512 px; sem `ready.json` desta versão do provider e da
+    rede, ou depois de uma recuperação da GPU, fica no DirectML. O servidor nunca compila (~10 min, ~13 núcleos).
+  - RX 7600, por chamada, DirectML fp16 / MIGraphX fp16 / MIGraphX int8: decoder 117 / 79 / 109 ms; base 33 / 37–40 / 44 ms. Lotes de 8 e
+    16 não ajudam a base. Potência média igual (~158 W). Alturas: |dH| p50 2 cm, máx. 1,1 m (a chave do mundo não muda).
+  - Ganho estimado, não medido no servidor: ~2,5 s dos 76 s de uma área nova (a base domina); ~0,1 s por bloco depois.
+  - int8 real só com `ConvInteger`/`QLinearConv` (QDQ é descartado e roda em fp32): mais lento que fp16 e erro 4–8 %. Descartado.
+  - Defeito do MIGraphX: `Einsum`-`Softmax`-`Einsum` (atenção da base) dá 50 % de erro; com `Transpose` + `MatMul` sai certo.
+  - Busca exaustiva (`compute_mode=maximum`) da base: interrompida aos 42 min por um corte de energia; sem resultado.
 - Desligamentos do PC: cortes de energia (Kernel-Power 41, BugcheckCode 0) com o modelo na GPU, um deles com o jogo fechado.
   Mais um em 10/12 11:51, com o fp8 emulado na GPU (picos de 387 W).
+  Outro em 10/12 18:14: treino curto na GPU (média 97 W, pico 242 W) com a CPU ocupada pela compilação do MIGraphX.
+  Não juntar GPU com compilação pesada na CPU; conferir se outra sessão está rodando algo.
   Antes de rodar o modelo por muito tempo: commit e log dos sensores em disco.
 
 ## Fatos do jogo usados (verificados no decompile)
