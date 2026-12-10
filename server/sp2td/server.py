@@ -42,7 +42,7 @@ from . import autoencoder, backend_onnx, backend_torch, blocks, cpu, drainage, h
 from .pipeline import Layout, make_pipeline_class
 from .settings import WorldSettings
 
-VERSION = "0.17.0"
+VERSION = "0.17.1"
 API = 10
 log = logging.getLogger("sp2td")
 

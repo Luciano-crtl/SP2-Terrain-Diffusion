@@ -490,13 +490,24 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   - Medido em 484 unidades sem a rede (36 blocos): meio do rio seco 0,03 % dos pontos a 7,5 m e 0,3 % a 15 m; água fora do leito 0,65 % da
     área dos rios (quase tudo < 0,4 m na própria margem); bordas entre unidades iguais. GPU: 0,65–0,85 s por unidade.
   - Largura mínima desenhada: 11 m a 7,5 m, 22 m a 15 m. Rio na emenda entre 15 e 30 m pode dar um salto de até ~60 m (longe).
-  - Sobra: com "Rivers and waves" desligado as fitas do `RiverStreamer` seguem o curso de 30 m e não o leito novo; trama fina do TerrainSR
-    nas encostas (antiga).
+  - Sobra: com "Rivers and waves" desligado as fitas do `RiverStreamer` seguem o curso de 30 m e não o leito novo.
   - Máscara de água nos canais do TerrainSR, desenhada pelas curvas: comparada em 4 unidades (CPU), diferença p95 <= 0,14 m junto da água e
     nenhuma à vista, porque o leito é escavado depois da rede. Fica desligada.
   - Logs: `[RIVERS] first water of the fine ground: unit ...`, `fine ones in n unit(s)` na linha `[WATER] inputs`.
   - Teste no jogo: mundo com TerrainSR, voar baixo sobre rio estreito e largo (curvas? água encosta nas margens? buraco seco?), ver a troca
     30 -> 15 -> 7,5 m ao se aproximar, pousar hidroavião num rio largo, FPS.
+- P10.1 malha do TerrainSR e vala dos rios (10/12/2026): **servidor testado com o modelo, sem o jogo**; plugin igual. 64/64 testes. Servidor
+  0.17.1, API 10, `GENERATOR` "p9.0". `blocks.FINE_VERSION` em `blocks/fine.txt`: trocar refaz só as unidades de 7,5 m, não os blocos.
+  - A rede imprime quase o mesmo relevo em toda célula de 30 m, proporcional à inclinação (e metade disso a 15 m). `terrainsr.without_grid`
+    subtrai a tabela `sp2td/terrainsr_grid.json` (feita por `tools/terrainsr_grid.py`) × inclinação e depois o que as células a ~3 de distância
+    têm em comum. Inclinação da malha de 30 m em 10 unidades: 0,0102 -> 0,0004; 98,5 % do detalhe fica.
+  - Trocar só a interpolação bicúbica por spline piora: a rede compensa parte da ondulação dela.
+  - `fineriver.without_rivers`: o vale em V é alisado sem encher o fundo. Degrau a 10–25 m da água em rios com mais de 3 % de declive, p50/p99:
+    3,1/6,9 -> 1,2/4,8 m. Sobra: 5–8 m nos rios de 16–18 % de declive; água fora do leito 0,56 -> 0,74 % da área dos rios, com uma mancha de
+    até 3,5 m de fundo numa confluência íngreme (unidade −22,−30).
+  - Testados abaixo de 7,5 m sobre esse chão (0,94 m, 6 trechos de 780 m), **não adotados**: ruído Phasor (22 e 7 m; 0,8 s de CPU por trecho;
+    desvio 0,3–0,5 m em serra) parece riscado de perto, com pontos onde a direção é indefinida; NepalDTM-G (4 passos, 1,1 s de GPU por trecho)
+    só afia quinas, desvio ~0,1 m, e 10 passos dão o mesmo. Phasor no lugar do TerrainSR perde o detalhe de planícies e colinas.
 - Desligamentos do PC: cortes de energia (Kernel-Power 41, BugcheckCode 0) com o modelo na GPU, um deles com o jogo fechado.
   Mais um em 10/12 11:51, com o fp8 emulado na GPU (picos de 387 W).
   Outro em 10/12 18:14: treino curto na GPU (média 97 W, pico 242 W) com a CPU ocupada pela compilação do MIGraphX.

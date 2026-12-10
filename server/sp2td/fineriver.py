@@ -203,10 +203,12 @@ class Field:
             _field(p, float(i0), float(j0), float(step), n, px, vertical, LEAST_HALF, self.dist, self.near, self.cap, self.low)
 
     @property
-    def reach(self) -> np.ndarray:
-        """px to the nearest river, also beyond what the field holds."""
-        wet = self.dist <= 0.5 * self.px
-        return ndimage.distance_transform_edt(~wet) if wet.any() else np.full(wet.shape, np.inf)
+    def reach(self) -> tuple[np.ndarray, np.ndarray]:
+        """px to the nearest water's edge and the level there, also beyond what the field holds."""
+        near = np.isfinite(self.dist)
+        far, (i, j) = ndimage.distance_transform_edt(self.dist > 0.6 * self.px, return_indices=True)
+        d = np.where(near, np.maximum(self.dist, 0.0) / self.px, far + np.maximum(self.dist[i, j], 0.0) / self.px)
+        return d, np.where(near, self.near[..., 0], self.near[i, j, 0])
 
     def carve(self, h: np.ndarray, lake: np.ndarray) -> np.ndarray:
         """Ground h with the beds and banks. lake: samples in or right beside a lake or the sea, where no bank is raised."""
@@ -238,8 +240,8 @@ def lakes(ground: np.ndarray, levels: np.ndarray, old: "Field") -> np.ndarray:
     return core
 
 
-def without_rivers(ground: np.ndarray, old: "Field", lake: np.ndarray) -> np.ndarray:
-    """The 30 m ground with the beds filled to the valley floor."""
+def without_rivers(ground: np.ndarray, old: "Field", new: "Field", lake: np.ndarray) -> np.ndarray:
+    """The 30 m ground with the beds filled to the valley floor, and the valleys along the new courses (new: their field)."""
     level = old.near[..., 0]
     floor = level + BANK * old.v
     with np.errstate(invalid="ignore"):
@@ -247,10 +249,20 @@ def without_rivers(ground: np.ndarray, old: "Field", lake: np.ndarray) -> np.nda
     # Only what the carving of the bed made: lower ground beside a river that runs above it stays.
     hit &= (ground >= level - 13.0 * old.v)
     g = np.where(hit, floor, ground)
-    # The sides of a valley cut along the old course have its steps: evened out, less and less up to 9 px from the river.
-    x = np.clip((9.0 - old.reach) / 4.0, 0.0, 1.0)
+    # The sides of a valley cut along the old course have its steps. Evening them out alone would fill the valley's bottom, so a V
+    # along the old course (as steep as the sides are on average) goes out first and comes back along the new one. Less and less
+    # up to 9 px from the river.
+    if not np.isfinite(old.dist).any() or not np.isfinite(new.dist).any():
+        return g.astype(np.float32)
+    (d0, l0), (d1, l1) = old.reach, new.reach
+    x = np.clip((9.0 - np.maximum(d0, d1)) / 4.0, 0.0, 1.0)
     x = np.where(ndimage.binary_dilation(lake, iterations=2), 0.0, x * x * (3 - 2 * x))
-    return (g + x * (ndimage.gaussian_filter(g, 1.2, mode="nearest") - g)).astype(np.float32)
+    w = np.where((d0 > 0.75) & (d0 < 5.0) & ~lake, 1.0, 1e-6)
+    side = np.clip((g - l0 - BANK * old.v) / np.maximum(d0, 0.75), 0.0, 1.5 * old.px)
+    side = ndimage.gaussian_filter(w * side, 4.0, mode="nearest") / ndimage.gaussian_filter(w, 4.0, mode="nearest")
+    v0, v1 = (side * np.minimum(d, 12.0) for d in (d0, d1))
+    out = g + x * (ndimage.gaussian_filter(g - v0, 1.2, mode="nearest") + v1 - g)
+    return np.maximum(out, np.minimum(g, l1 + BANK * old.v)).astype(np.float32)  # never down under the new river's own bank
 
 
 def levels(low: np.ndarray, field: "Field", lake_level: np.ndarray, inland: np.ndarray) -> np.ndarray | None:

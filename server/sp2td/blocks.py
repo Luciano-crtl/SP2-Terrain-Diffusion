@@ -33,7 +33,7 @@ LOW_STEP = 8  # native px between the samples of a block's low-resolution grid (
 LOWRES = BLOCK // LOW_STEP + 1  # 65
 FINE, HALF = 513, 257  # samples of a fine unit (terrainsr.py) every 7.5 m and every 15 m
 FINE_BYTES = 4 * (FINE * FINE + HALF * HALF)
-FINE_VERSION = "2"  # bump when units come out different: only they are made again, not the blocks
+FINE_VERSION = "3"  # bump when units come out different: only they are made again, not the blocks
 
 
 def origin(bi: int, bj: int) -> tuple[int, int]:

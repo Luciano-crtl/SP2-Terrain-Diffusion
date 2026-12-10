@@ -267,7 +267,8 @@ class Unit:
         self.curves = np.concatenate(curves + none)
         old = fineriver.Field(np.concatenate(straight + none), i0 - EDGE, j0 - EDGE, 1, CELLS, spacing, vertical)
         self.lake = fineriver.lakes(ground, levels, old)
-        self.ground = fineriver.without_rivers(ground, old, self.lake)  # what the network enlarges
+        new = fineriver.Field(self.curves, i0 - EDGE, j0 - EDGE, 1, CELLS, spacing, vertical)
+        self.ground = fineriver.without_rivers(ground, old, new, self.lake)  # what the network enlarges
 
     def field(self, sub: int) -> "fineriver.Field":
         return fineriver.Field(self.curves, *origin(self.u, self.v), sub, UNIT * sub + 1, self.spacing, self.vertical)
