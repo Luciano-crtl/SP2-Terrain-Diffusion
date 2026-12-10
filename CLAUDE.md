@@ -508,6 +508,16 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   - Testados abaixo de 7,5 m sobre esse chão (0,94 m, 6 trechos de 780 m), **não adotados**: ruído Phasor (22 e 7 m; 0,8 s de CPU por trecho;
     desvio 0,3–0,5 m em serra) parece riscado de perto, com pontos onde a direção é indefinida; NepalDTM-G (4 passos, 1,1 s de GPU por trecho)
     só afia quinas, desvio ~0,1 m, e 10 passos dão o mesmo. Phasor no lugar do TerrainSR perde o detalhe de planícies e colinas.
+- P10.2 sulcos nas encostas dos vales (10/12/2026): **servidor testado com o modelo, sem o jogo; plugin só compilado** (DLL no SP2_ALT).
+  65/65 testes. Servidor 0.18.0, API 11, `GENERATOR` "p9.0". Opção do mundo "Valley gullies" (`WorldDefinition.Gullies`, ligada por padrão, só
+  aparece com TerrainSR ligado; fora da chave). Vai como `gullies` no `/world/open`; trocar refaz só as unidades de 7,5 m (`blocks/fine.txt`).
+  - `sp2td/gullies.py`: ruído Phasor de 60 e 33 m, direção e declive do chão de 30 m suavizado, variação de profundidade, comprimento e
+    direção por ruído. Só onde o TerrainSR deixou a encosta lisa (rms < 0,35..0,8 m por célula), some a 24 m da água e perto de lagos.
+    A 15 m entra só o de 60 m.
+  - Medido: até ~4 m, desvio 0,3–0,6 m onde entra; muda 6–20 % das unidades de vale e 0,5–1 % das outras. Água dos rios igual com e sem.
+    Bordas entre unidades iguais (diferença antes do ajuste <= 2 cm). ~0,2 s de CPU por unidade.
+  - Essas encostas lisas são quase todas paredes cortadas por `valleys.py` para o rio passar (2,6 % do terreno em 10 unidades).
+  - Teste no jogo, New World 2: vales em X −111..−107, Z 96..100 km; X −119..−115, Z 104..108; X −142..−138, Z 92..96.
 - Desligamentos do PC: cortes de energia (Kernel-Power 41, BugcheckCode 0) com o modelo na GPU, um deles com o jogo fechado.
   Mais um em 10/12 11:51, com o fp8 emulado na GPU (picos de 387 W).
   Outro em 10/12 18:14: treino curto na GPU (média 97 W, pico 242 W) com a CPU ocupada pela compilação do MIGraphX.
