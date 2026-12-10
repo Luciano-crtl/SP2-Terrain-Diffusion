@@ -1,21 +1,25 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.IO;
 
 namespace SP2TerrainDiffusion.Ground
 {
     // Worlds with TerrainSR: the 7.5 m ground the server makes from finished blocks (server/sp2td/terrainsr.py). A unit (u, v) is 128 x 128
     // native px (3.84 km at scale 1), four to a 30 m tile, 4 samples per native px: 513² float32, north row first, starting at native
-    // pixel (u*128 - 256, v*128 - 256); units share their edge lines. Files blocks\f_<u>_<v>.f32, good while the blocks are.
+    // pixel (u*128 - 256, v*128 - 256); units share their edge lines. Then the same ground for 15 m tiles, 257² (its river beds are wide
+    // enough for 15 m samples). Files blocks\f_<u>_<v>.f32, good while the blocks are.
     internal sealed class FineStore
     {
         public const int Unit = 128;
         public const int Sub = 4;
         public const int Samples = Unit * Sub + 1;   // 513
+        public const int Half = Unit * Sub / 2 + 1;  // 257
 
         private readonly string folder;
         private readonly BlockTerrain full;
         private readonly ConcurrentDictionary<long, float[]> units = new ConcurrentDictionary<long, float[]>();
+        private readonly ConcurrentDictionary<long, float[]> halves = new ConcurrentDictionary<long, float[]>();
 
         public FineStore(string worldFolder, BlockTerrain full)
         {
@@ -29,11 +33,24 @@ namespace SP2TerrainDiffusion.Ground
 
         public bool Has(int u, int v) => units.ContainsKey(Key(u, v));
 
+        // Adds the keys of the units in memory.
+        public void Keys(HashSet<long> into)
+        {
+            foreach (KeyValuePair<long, float[]> kv in units) into.Add(kv.Key);
+        }
+
         // In memory only (any thread).
         public float[] Peek(int u, int v)
         {
             float[] h;
             return units.TryGetValue(Key(u, v), out h) ? h : null;
+        }
+
+        // The unit's ground every 15 m (Half² heights).
+        public float[] PeekHalf(int u, int v)
+        {
+            float[] h;
+            return halves.TryGetValue(Key(u, v), out h) ? h : null;
         }
 
         // Worker threads: from memory or the disk; false when it has to be made first.
@@ -55,9 +72,11 @@ namespace SP2TerrainDiffusion.Ground
 
         public bool Put(int u, int v, byte[] data)
         {
-            if (data == null || data.Length != Samples * Samples * 4 || !BitConverter.IsLittleEndian) return false;
-            float[] h = new float[Samples * Samples];
-            Buffer.BlockCopy(data, 0, h, 0, data.Length);
+            if (data == null || data.Length != (Samples * Samples + Half * Half) * 4 || !BitConverter.IsLittleEndian) return false;
+            float[] h = new float[Samples * Samples], half = new float[Half * Half];
+            Buffer.BlockCopy(data, 0, h, 0, h.Length * 4);
+            Buffer.BlockCopy(data, h.Length * 4, half, 0, half.Length * 4);
+            halves[Key(u, v)] = half;   // first: Has looks at units
             units[Key(u, v)] = h;
             return true;
         }
@@ -67,7 +86,9 @@ namespace SP2TerrainDiffusion.Ground
             foreach (long key in units.Keys)
             {
                 float[] dropped;
-                if (!keep((int)(key >> 32), (int)(uint)key)) units.TryRemove(key, out dropped);
+                if (keep((int)(key >> 32), (int)(uint)key)) continue;
+                units.TryRemove(key, out dropped);
+                halves.TryRemove(key, out dropped);
             }
         }
 

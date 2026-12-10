@@ -31,6 +31,8 @@ SAMPLES = BLOCK + 1
 FORMAT = "raw1"  # bump when what a block contains changes
 LOW_STEP = 8  # native px between the samples of a block's low-resolution grid (240 m)
 LOWRES = BLOCK // LOW_STEP + 1  # 65
+FINE, HALF = 513, 257  # samples of a fine unit (terrainsr.py) every 7.5 m and every 15 m
+FINE_BYTES = 4 * (FINE * FINE + HALF * HALF)
 
 
 def origin(bi: int, bj: int) -> tuple[int, int]:
@@ -77,7 +79,7 @@ class BlockStore:
             for f in (list(self.folder.glob("b_*.f32")) + list(self.folder.glob("l_*.f32"))
                       + list(self.folder.glob("v_*.f32")) + list(self.folder.glob("v_*.none"))
                       + list(self.folder.glob("w_*.f32")) + list(self.folder.glob("f_*.f32"))
-                      + list(self.folder.glob("r_*.bin"))):
+                      + list(self.folder.glob("g_*.f32")) + list(self.folder.glob("r_*.bin"))):
                 f.unlink()
                 removed += 1
             if self.spawn_path.exists():
@@ -175,19 +177,41 @@ class BlockStore:
     def fine_path(self, u: int, v: int) -> Path:
         return self.folder / f"f_{u}_{v}.f32"
 
+    def has_fine(self, u: int, v: int) -> bool:
+        try:
+            return self.fine_path(u, v).stat().st_size == FINE_BYTES  # files of older versions are made again
+        except FileNotFoundError:
+            return False
+
     def read_fine_bytes(self, u: int, v: int) -> bytes | None:
         try:
-            return self.fine_path(u, v).read_bytes()
+            data = self.fine_path(u, v).read_bytes()
         except FileNotFoundError:
             return None
+        return data if len(data) == FINE_BYTES else None
 
-    def read_fine(self, u: int, v: int) -> np.ndarray | None:
+    def read_fine(self, u: int, v: int) -> tuple[np.ndarray, np.ndarray] | None:
+        """A fine unit's heights every 7.5 m and every 15 m (terrainsr.py)."""
         data = self.read_fine_bytes(u, v)
-        n = round((len(data) / 4) ** 0.5) if data else 0
-        return np.frombuffer(data, dtype="<f4").reshape(n, n) if n and n * n * 4 == len(data) else None
+        if data is None:
+            return None
+        a = np.frombuffer(data, dtype="<f4")
+        return a[:FINE * FINE].reshape(FINE, FINE), a[FINE * FINE:].reshape(HALF, HALF)
 
-    def write_fine(self, u: int, v: int, h: np.ndarray) -> None:
-        _write_atomic(self.fine_path(u, v), np.ascontiguousarray(h, dtype="<f4").tobytes())
+    def write_fine(self, u: int, v: int, h: np.ndarray, h15: np.ndarray, levels: np.ndarray | None) -> None:
+        """Its ground, after its water levels every 15 m (g_; none: the plain sea level)."""
+        path = self.folder / f"g_{u}_{v}.f32"
+        if levels is None:
+            path.unlink(missing_ok=True)
+        else:
+            _write_atomic(path, np.ascontiguousarray(levels, dtype="<f4").tobytes())
+        _write_atomic(self.fine_path(u, v), b"".join(np.ascontiguousarray(a, dtype="<f4").tobytes() for a in (h, h15)))
+
+    def read_fine_levels(self, u: int, v: int) -> np.ndarray | None:
+        try:
+            return np.fromfile(self.folder / f"g_{u}_{v}.f32", dtype="<f4").reshape(HALF, HALF)
+        except FileNotFoundError:
+            return None
 
     def lowres_path(self, bi: int, bj: int) -> Path:
         return self.folder / f"l_{bi}_{bj}.f32"

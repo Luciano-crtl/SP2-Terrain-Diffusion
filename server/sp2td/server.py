@@ -12,7 +12,7 @@ on disk are served by the HTTP threads directly, also while the networks are sti
     GET  /pregen?world=ID                        progress
     GET  /block?world=ID&bi=&bj=[&wait=0]        one block, raw float32 (see blocks.py); generated first if needed
     GET  /water?world=ID&bi=&bj=                 the block's Crest water levels, raw float32 (204: sea level everywhere)
-    GET  /fine?world=ID&u=&v=                    7.5 m ground of one unit (terrainsr.py), raw float32; made first if needed
+    GET  /fine?world=ID&u=&v=                    7.5 m and 15 m ground of one unit (terrainsr.py), raw float32; made first if needed
     GET  /spawn?world=ID                         the start point picked on land (404 until known)
     POST /shutdown
 
@@ -42,8 +42,8 @@ from . import autoencoder, backend_onnx, backend_torch, blocks, cpu, drainage, h
 from .pipeline import Layout, make_pipeline_class
 from .settings import WorldSettings
 
-VERSION = "0.15.0"
-API = 9
+VERSION = "0.16.0"
+API = 10
 log = logging.getLogger("sp2td")
 
 PRIO_WORLD, PRIO_INTERACTIVE, PRIO_PREGEN, PRIO_MAP = 0, 1, 2, 3
@@ -399,7 +399,7 @@ class Server:
     # --- fine ground (terrainsr.py): 7.5 m units near the aircraft, from finished blocks --------------------------------
 
     def _run_fine(self, w: World, job: Job):
-        if w.store.fine_path(job.bi, job.bj).exists():
+        if w.store.has_fine(job.bi, job.bj):
             job.source = "disk"
             return
         t = time.perf_counter()
@@ -412,25 +412,35 @@ class Server:
             levels = w.store.read_levels(bi, bj) if w.hydro is not None else None
             return sea if levels is None else levels
 
+        def rivers_of(bi, bj):
+            data = w.store.read_rivers_bytes(bi, bj) if w.hydro is not None else None
+            return (valleys.unpack_lines(data), w.store.read(bi, bj)) if data else None
+
         levels = terrainsr.window(levels_of, job.bi, job.bj)
+        rivers = {k: rivers_of(*k) for k in terrainsr.blocks_needed(job.bi, job.bj)}
+        unit = terrainsr.Unit(ground, levels, {k: r for k, r in rivers.items() if r}, job.bi, job.bj, w.spacing, w.seed & 0x7FFFFFFF,
+                              w.settings.vertical_exaggeration)
         fine = None
-        if terrainsr.needs_net(ground, levels):
+        if terrainsr.needs_net(unit):
             if self.fine_net is None:
                 self.fine_net = terrainsr.Net(self.settings.get("provider", "dml"))
                 log.info("[FINE] TerrainSR loaded in %.1fs", self.fine_net.seconds)
             # self.fine_net again on each try: a lost device loads a new one
             fine = self._checked(w, f"fine unit ({job.bi},{job.bj})",
-                                 lambda: self.fine_net(ground, job.bi, job.bj, w.seed & 0x7FFFFFFF, w.spacing))
-        return functools.partial(self._finish_fine, w, job, ground, levels, fine, t, time.perf_counter() - t)
+                                 lambda: self.fine_net(unit.ground, job.bi, job.bj, w.seed & 0x7FFFFFFF, w.spacing))
+        return functools.partial(self._finish_fine, w, job, unit, fine, t, time.perf_counter() - t)
 
-    def _finish_fine(self, w: World, job: Job, ground, levels, fine, t: float, gpu: float):
-        h = terrainsr.finish(ground, levels, fine)
+    def _finish_fine(self, w: World, job: Job, unit, fine, t: float, gpu: float):
+        h, h15, levels = terrainsr.finish(unit, fine)
+        if not (np.isfinite(h).all() and np.isfinite(h15).all() and (levels is None or np.isfinite(levels).all())):
+            raise RuntimeError("finishing the fine unit gave non-finite heights; nothing saved")
         with self.fine_lock:
-            worst = terrainsr.lean(h, w.store.read_fine, job.bi, job.bj)
+            near = {(a, b): w.store.read_fine(a, b) for a in range(job.bi - 1, job.bi + 2) for b in range(job.bj - 1, job.bj + 2)}
+            worst = max(terrainsr.lean(x, lambda a, b: near[a, b] and near[a, b][k], job.bi, job.bj) for k, x in enumerate((h, h15)))
             with self.cond:
                 if self.world is not w:
                     raise WorldClosed("the world was closed while generating")
-                w.store.write_fine(job.bi, job.bj, h)
+                w.store.write_fine(job.bi, job.bj, h, h15, levels)
         with self.done_lock:
             self.stats["fine"] = self.stats.get("fine", 0) + 1
             self.stats["fineSeconds"] = round(self.stats.get("fineSeconds", 0.0) + gpu, 3)
@@ -446,7 +456,7 @@ class Server:
         w.fine_radius = 0.0
         # Whole 30 m tiles (2 x 2 units): the game takes a tile's fine ground all at once.
         units = [k for k in terrainsr.near_tiles(w.spawn["x"], w.spawn["z"], radius, w.spacing)
-                 if not w.store.fine_path(*k).exists() and all(w.store.has(*b) for b in terrainsr.blocks_needed(*k))]
+                 if not w.store.has_fine(*k) and all(w.store.has(*b) for b in terrainsr.blocks_needed(*k))]
         for n, (u, v) in enumerate(units):
             self.block_job(w, u, v, PRIO_PREGEN, order=-1000.0 + n, kind="fine")
         if units:

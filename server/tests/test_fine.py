@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from sp2td import autoencoder, blocks, terrainsr as T  # noqa: E402
+from sp2td import autoencoder, blocks, fineriver, terrainsr as T  # noqa: E402
 from sp2td.settings import WorldSettings  # noqa: E402
 
 
@@ -43,25 +43,29 @@ class FineGround(unittest.TestCase):
         self.assertAlmostEqual(m[1, 1], 0.25 * 10 + 0.25 * 20)
         self.assertAlmostEqual(m[3, 3], 100 + 0.25 * (20 - 100) + 0.25 * (10 - 100))
 
-    def test_beside_water_the_ground_is_the_blocks(self):
+    def test_no_detail_beside_lakes(self):
         g = T.window(block, 0, 0)
         levels = np.zeros_like(g)
-        levels[:, T.EDGE + 60] = 1000.0  # a river of one sample
+        levels[:, T.EDGE + 60] = 1000.0
         rng = np.random.default_rng(1)
         fine = np.repeat(np.repeat(g[48:193, 48:193], 10, 0), 10, 1) + rng.normal(0, 5, (1450, 1450))
-        h = T.finish(g, levels, fine)
-        a = slice(T.EDGE, T.EDGE + T.UNIT + 1)
-        m = T.mesh(g[a, a]).astype(np.float32)
+        unit = T.Unit(g, levels, {}, 0, 0, 30.0)
+        h, h15, water = T.finish(unit, fine)
+        smooth = T.finish(unit, None)[0]
         near = slice((60 - 2) * T.SUB, (60 + 2) * T.SUB + 1)
-        np.testing.assert_array_equal(h[:, near], m[:, near])
-        self.assertGreater(np.abs(h[:, :100] - m[:, :100]).max(), 0.5)
-        self.assertFalse(T.needs_net(g, np.full_like(g, 5000.0)))
-        np.testing.assert_array_equal(T.finish(g, levels, None), m)
+        np.testing.assert_array_equal(h[:, near], smooth[:, near])
+        a = slice(T.EDGE, T.EDGE + T.UNIT + 1)
+        np.testing.assert_allclose(smooth[::T.SUB, ::T.SUB], g[a, a], atol=0.01)  # through the 30 m samples
+        self.assertGreater(np.abs(h[:, :100] - smooth[:, :100]).max(), 0.5)
+        np.testing.assert_array_equal(h[::2, ::2], h15)
+        self.assertEqual(float(water[10, 120]), 1000.0)
+        self.assertFalse(T.needs_net(T.Unit(g, np.full_like(g, 5000.0), {}, 0, 0, 30.0)))
 
     def test_cells_keep_their_mean(self):
         g = T.window(block, 2, 1)
         fine = np.repeat(np.repeat(g[48:193, 48:193], 10, 0), 10, 1) + 7.0  # 7 m too high everywhere
-        h = T.finish(g, np.zeros_like(g), fine)
+        h, _, water = T.finish(T.Unit(g, np.zeros_like(g), {}, 2, 1, 30.0), fine)
+        self.assertIsNone(water)
         a = slice(T.EDGE, T.EDGE + T.UNIT + 1)
         self.assertLess(np.abs(h[::T.SUB, ::T.SUB] - g[a, a]).mean(), 2.0)
         self.assertLess(abs(float((h[::T.SUB, ::T.SUB] - g[a, a]).mean())), 0.1)
@@ -103,6 +107,94 @@ class FineGround(unittest.TestCase):
         u, v = T.near(5000.0, -9000.0, 1.0, s)[0]
         i0, j0 = T.origin(u, v)
         self.assertTrue(i0 <= 9000 / s <= i0 + T.UNIT and j0 <= 5000 / s <= j0 + T.UNIT)
+
+
+def stairs(n, di, dj, start):
+    """A river's line as the 30 m ground has it: one sample at a time towards (di, dj)."""
+    t = np.arange(n)
+    p = np.rint(np.array(start) + t[:, None] * np.array([di, dj]) / max(abs(di), abs(dj)))
+    return p
+
+
+class FineRivers(unittest.TestCase):
+    """Rivers drawn again on the fine ground (fineriver.py)."""
+
+    @classmethod
+    def setUpClass(cls):
+        # A plain that falls to the east, and a river of 20 m with a smaller one joining it, crossing blocks (0, 0) and (0, 1).
+        k = np.arange(blocks.SAMPLES)
+        cls.ground, cls.lines = {}, {}
+        for bj in (0, 1):
+            a = stairs(513, 0.35, 1.0, (100.0, 0.0)) if bj == 0 else stairs(513, -0.2, 1.0, (279.0, 0.0))
+            col = blocks.origin(0, bj)[1] + a[:, 1]
+            main = np.column_stack([a, 60.0 - 0.02 * (col + 256), np.full(len(a), 20.0)]).astype(np.float32)
+            lines = [main]
+            if bj == 0:
+                end = main[400]
+                b = stairs(200, 1.0, 0.0, (end[0] - 199, end[1]))
+                lines.append(np.column_stack([b, np.linspace(end[2] + 3, end[2], 200), np.full(200, 6.0)]).astype(np.float32))
+            g = np.repeat((62.0 - 0.02 * (blocks.origin(0, bj)[1] + k + 256))[None, :], len(k), 0)
+            for a in lines:
+                g[a[:, 0].astype(int), a[:, 1].astype(int)] = a[:, 2] - 1.0
+            cls.ground[0, bj], cls.lines[0, bj] = g.astype(np.float32), lines
+        cls.units = {k: cls.make(*k) for k in ((1, 2), (1, 3), (2, 3), (2, 4), (1, 4), (0, 3))}
+
+    @classmethod
+    def make(cls, u, v):
+        def ground(bi, bj):
+            return cls.ground[0, min(max(bj, 0), 1)]
+
+        g = T.window(ground, u, v)
+        near = {k: (cls.lines[k], cls.ground[k]) for k in T.blocks_needed(u, v) if k in cls.lines}
+        unit = T.Unit(g, np.where(g < 20, 100.0, 0.0), near, u, v, 30.0, 7)
+        return unit, T.finish(unit, None)
+
+    def test_curves(self):
+        c = fineriver.courses(self.lines[0, 0], self.ground[0, 0], 0, 0, 30.0, 7)
+        n = int(np.argmin(c[:, 7])) + 1
+        main = c[:n]
+        np.testing.assert_allclose(main[[0, -1], :2], self.lines[0, 0][0][[0, -1], :2], atol=1e-6)  # the block's edges
+        self.assertLessEqual(float(np.diff(main[:, 2]).max()), 0.0)  # never uphill
+        d = np.diff(main[:, :2], axis=0)
+        turn = np.abs(np.diff(np.unwrap(np.arctan2(d[:, 0], d[:, 1]))))
+        self.assertLess(float(np.degrees(turn).max()), 30.0)  # the line turns by 45 degrees at once
+        length = float(np.hypot(*d.T).sum())
+        self.assertGreater(length / float(np.hypot(*(main[-1, :2] - main[0, :2]))), 1.05)  # it winds
+        end = c[-1, :2]  # the smaller one ends on the larger one's new course
+        self.assertLess(float(np.hypot(*(main[:, :2] - end).T).min()), 0.3)
+
+    def test_water_ends_at_the_banks(self):
+        from scipy import ndimage
+
+        for k, (unit, (h, h15, level)) in self.units.items():
+            for ground, sub in ((h, T.SUB), (h15, T.SUB // 2)):
+                n = len(ground)
+                up = ndimage.map_coordinates(level, np.meshgrid(*[np.arange(n) * 2 / sub] * 2, indexing="ij"), order=1, mode="nearest")
+                f = unit.field(sub)
+                self.assertTrue(np.all(up[f.dist <= 0] > ground[f.dist <= 0]), k)
+                self.assertTrue(np.all(up[f.dist > 1] < ground[f.dist > 1]), k)
+            self.assertTrue((unit.field(T.SUB).dist <= 0).any(), k)
+
+    def test_units_meet(self):
+        for a, b, axis in (((1, 2), (1, 3), 1), ((1, 3), (2, 3), 0), ((1, 3), (1, 4), 1), ((1, 4), (2, 4), 0), ((2, 3), (2, 4), 1), ((0, 3), (1, 3), 0)):
+            for x, y in zip(self.units[a][1][:2], self.units[b][1][:2]):
+                np.testing.assert_allclose(np.take(x, -1, axis), np.take(y, 0, axis), atol=2e-3, err_msg=f"{a} {b}")
+
+    def test_files(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as d:
+            store = blocks.BlockStore(Path(d), {"a": 1})
+            store.open()
+            h, h15, level = self.units[1, 3][1]
+            store.write_fine(1, 3, h, h15, level)
+            self.assertTrue(store.has_fine(1, 3))
+            for x, y in zip(store.read_fine(1, 3), (h, h15)):
+                np.testing.assert_array_equal(x, y)
+            np.testing.assert_array_equal(store.read_fine_levels(1, 3), level)
+            store.fine_path(1, 3).write_bytes(b"0" * 4 * 513 * 513)  # an older version's
+            self.assertFalse(store.has_fine(1, 3))
+            self.assertIsNone(store.read_fine(1, 3))
 
 
 class Autoencoder(unittest.TestCase):

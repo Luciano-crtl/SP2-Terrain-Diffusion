@@ -7,12 +7,14 @@ the result, scaled back, is 3 m ground. `features`, `hash_noise` and the order o
 
 A unit (u, v) is UNIT x UNIT native px (3.84 km at scale 1), SUB fine samples per native px, (UNIT*SUB + 1)^2 heights, row 0 =
 north, starting at native pixel (u*UNIT - 256, v*UNIT - 256): a quarter of a quarter of a block, four to a 30 m tile. Units share
-their edge lines. Files: blocks/f_<u>_<v>.f32, little-endian float32.
+their edge lines. Files, little-endian float32: blocks/f_<u>_<v>.f32, the heights and then those for 15 m tiles (every other
+sample, river beds wide enough for them); blocks/g_<u>_<v>.f32, the water levels every 15 m (no file: the plain sea).
 
 What the network adds is tied to the block it came from:
 - every 30 m cell keeps its mean height (the network moves it by ~2 m);
-- beside water (sea, lakes, rivers) the ground is exactly the surface the game draws from the 30 m samples (`mesh`: two
-  triangles per cell), because river beds and shores are cut for that surface; the detail grows from NEAR to FAR px away;
+- beside lakes and the sea the ground is the smooth surface through the 30 m samples; the detail grows from NEAR to FAR px away;
+- the rivers' 30 m beds are taken out before the network sees the ground, and drawn again afterwards as curves with beds and
+  water levels of their own (fineriver.py);
 - the first unit written decides a shared edge, the next one leans onto it (millimetres: the windows overlap by ~1.6 km).
 """
 from __future__ import annotations
@@ -22,7 +24,7 @@ import time
 
 import numpy as np
 
-from . import SERVER_ROOT, blocks, models
+from . import SERVER_ROOT, blocks, fineriver, models
 
 UNIT = 128  # native px along a unit
 SUB = 4  # fine samples per native px
@@ -241,41 +243,79 @@ def _sample_axis() -> tuple[np.ndarray, np.ndarray]:
     return k, p - k
 
 
-def finish(ground: np.ndarray, levels: np.ndarray, fine: np.ndarray | None) -> np.ndarray:
-    """A unit's heights from its window of 30 m ground, the water levels over the same window (0 = the sea) and the network's
-    3 m heights (None: water everywhere, nothing to add)."""
+class Unit:
+    """The 30 m ground of a unit's window and the water on it, as the fine ground needs them. levels: the water levels over the window
+    (0 = the sea); rivers: {block: (its rivers, valleys.unpack_lines; its heights)}."""
+
+    def __init__(self, ground: np.ndarray, levels: np.ndarray, rivers: dict, u: int, v: int, spacing: float, seed: int = 0,
+                 vertical: float = 1.0):
+        self.u, self.v, self.spacing, self.vertical = u, v, spacing, vertical
+        i0, j0 = origin(u, v)
+        self.levels = levels
+        curves, straight = [], []
+        for (bi, bj), (a, h) in sorted(rivers.items()):
+            o = blocks.origin(bi, bj)
+            curves.append(fineriver.courses(a, h, *o, spacing, seed, vertical))
+            straight.append(fineriver.straight(a, *o))
+        none = [np.zeros((0, 8))]
+        self.curves = np.concatenate(curves + none)
+        old = fineriver.Field(np.concatenate(straight + none), i0 - EDGE, j0 - EDGE, 1, CELLS, spacing, vertical)
+        self.lake = fineriver.lakes(ground, levels, old)
+        self.ground = fineriver.without_rivers(ground, old, self.lake)  # what the network enlarges
+
+    def field(self, sub: int) -> "fineriver.Field":
+        return fineriver.Field(self.curves, *origin(self.u, self.v), sub, UNIT * sub + 1, self.spacing, self.vertical)
+
+
+def finish(unit: Unit, fine: np.ndarray | None):
+    """A unit's ground from the network's 3 m heights (None: water everywhere, nothing to add): heights every 7.5 m and every 15 m, and
+    the water levels every 15 m (None: the plain sea level)."""
     from scipy import ndimage
 
-    a = slice(EDGE, EDGE + UNIT + 1)
-    base = mesh(ground[a, a])
-    if fine is None:
-        return base.astype(np.float32)
-    import torch
-    from torch.nn import functional as F
+    ground = unit.ground
+    s = ndimage.map_coordinates(ground, np.meshgrid(*[EDGE + np.arange(SAMPLES) / SUB] * 2, indexing="ij"), order=3, mode="nearest")
+    if fine is not None:
+        import torch
+        from torch.nn import functional as F
 
-    b = slice(EDGE - HALO, EDGE - HALO + DECODE)
-    mean = fine.reshape(DECODE, FACTOR, DECODE, FACTOR).mean((1, 3))
-    off = torch.from_numpy((ground[b, b] - mean).astype(np.float32))[None, None]
-    fine = fine + F.interpolate(off, scale_factor=FACTOR, mode="bicubic", align_corners=False).numpy()[0, 0]
-    fine = ndimage.gaussian_filter(fine, 1.3, mode="nearest")  # 3 m samples read every 7.5 m; also hides its 15 m weave
-    k, t = _sample_axis()
-    rows = fine[k] * (1 - t)[:, None] + fine[k + 1] * t[:, None]
-    s = rows[:, k] * (1 - t)[None, :] + rows[:, k + 1] * t[None, :]
+        b = slice(EDGE - HALO, EDGE - HALO + DECODE)
+        mean = fine.reshape(DECODE, FACTOR, DECODE, FACTOR).mean((1, 3))
+        off = torch.from_numpy((ground[b, b] - mean).astype(np.float32))[None, None]
+        fine = fine + F.interpolate(off, scale_factor=FACTOR, mode="bicubic", align_corners=False).numpy()[0, 0]
+        fine = ndimage.gaussian_filter(fine, 1.3, mode="nearest")  # 3 m samples read every 7.5 m; also hides its 15 m weave
+        k, t = _sample_axis()
+        rows = fine[k] * (1 - t)[:, None] + fine[k + 1] * t[:, None]
+        detail = rows[:, k] * (1 - t)[None, :] + rows[:, k + 1] * t[None, :]
+        s = s + detail_weight(unit.lake) * (detail - s)
     # No spikes: within the heights of the 30 m samples around.
+    a = slice(EDGE, EDGE + UNIT + 1)
     lo, hi = (mesh(f(ground, 3, mode="nearest")[a, a]) for f in (ndimage.minimum_filter, ndimage.maximum_filter))
     s = np.clip(s, lo - SPIKE, hi + SPIKE)
-    return (base + detail_weight(ground, levels) * (s - base)).astype(np.float32)
+
+    at = [np.rint(EDGE + np.arange(SAMPLES) / SUB).astype(int)] * 2
+    beside = ndimage.binary_dilation(unit.lake, np.ones((3, 3)))[np.ix_(*at)]
+    half = slice(None, None, 2)
+    rivers, wide = unit.field(SUB), unit.field(SUB // 2)
+    h = rivers.carve(s, beside)
+    h15 = wide.carve(s[half, half], beside[half, half])
+    return h.astype(np.float32), h15.astype(np.float32), _levels(unit, h, h15, wide, at[0][half])
 
 
-def wet(ground: np.ndarray, levels: np.ndarray) -> np.ndarray:
-    return ground < np.maximum(levels, 0.0)
-
-
-def detail_weight(ground: np.ndarray, levels: np.ndarray) -> np.ndarray:
-    """0 within NEAR px of water, 1 from FAR px on, at the unit's fine samples."""
+def _levels(unit: Unit, fine: np.ndarray, h: np.ndarray, wide, at: np.ndarray) -> np.ndarray | None:
     from scipy import ndimage
 
-    w = wet(ground, levels)
+    lv = np.where(unit.lake & (unit.levels != 0.0), unit.levels, -np.inf)
+    lake = ndimage.grey_dilation(lv, size=3)[np.ix_(at, at)]
+    sea = ndimage.binary_dilation(unit.lake & (unit.levels == 0.0), np.ones((3, 3)))[np.ix_(at, at)]
+    inland = (h < 0.0) & ~sea  # detail may dip below 0 in low land too
+    around = np.minimum(ndimage.grey_erosion(fine, size=5)[::2, ::2], ndimage.grey_erosion(h, size=3))
+    return fineriver.levels(np.stack([around, h]), wide, np.where(np.isfinite(lake), lake, np.nan), inland)
+
+
+def detail_weight(w: np.ndarray) -> np.ndarray:
+    """0 within NEAR px of a lake or the sea (w: their samples in the window), 1 from FAR px on, at the unit's fine samples."""
+    from scipy import ndimage
+
     if not w.any():
         return np.ones((SAMPLES, SAMPLES))
     d = ndimage.distance_transform_edt(~w)
@@ -288,15 +328,15 @@ def detail_weight(ground: np.ndarray, levels: np.ndarray) -> np.ndarray:
     return x * x * (3 - 2 * x)
 
 
-def needs_net(ground: np.ndarray, levels: np.ndarray) -> bool:
-    return bool((detail_weight(ground, levels) > 0).any())
+def needs_net(unit: Unit) -> bool:
+    return bool((detail_weight(unit.lake) > 0).any())
 
 
 def lean(h: np.ndarray, read, u: int, v: int) -> float:
     """Makes the unit's edges those of the neighbours that are written already (read(u, v) -> heights or None). Changes h in
     place; returns the largest difference there was (m)."""
-    n = SAMPLES - 1
-    ramp = np.clip(1.0 - np.arange(SAMPLES) / LEAN, 0.0, 1.0)
+    n = len(h) - 1
+    ramp = np.clip(1.0 - np.arange(n + 1) / (LEAN * n / (SAMPLES - 1)), 0.0, 1.0)
     worst = 0.0
     # Corners first (a diagonal neighbour may be the only one there); then an edge's difference is 0 at both its ends.
     for du, dv in ((-1, -1), (-1, 1), (1, -1), (1, 1)):

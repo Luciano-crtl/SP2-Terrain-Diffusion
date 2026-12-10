@@ -196,6 +196,17 @@ namespace SP2TerrainDiffusion.Ground
                    Covered(new Node(n.L - 1, n.I * 2 + 1, n.J * 2)) && Covered(new Node(n.L - 1, n.I * 2 + 1, n.J * 2 + 1));
         }
 
+        // The same for a fine unit (128 px) at 15 m or finer.
+        public bool IsFineShown(int u, int v) => fine != null && Covered(new Node(-1, u, v));
+
+        // The fine units in memory (none without TerrainSR).
+        public void FineUnits(HashSet<long> into)
+        {
+            if (fine != null) fine.Keys(into);
+        }
+
+        public bool HasFineUnit(int u, int v) => fine != null && fine.Has(u, v);
+
         // Fine ground is there for every 30 m tile within radius of p (always true without TerrainSR).
         public bool FineReady(Vector2 p, float radius)
         {
@@ -538,9 +549,9 @@ namespace SP2TerrainDiffusion.Ground
 
             if (n.L < 0)
             {
-                int stride = n.L == -1 ? 2 : 1;
+                int stride = n.L == -1 ? 2 : 1, samples = n.L == -1 ? FineStore.Half : FineStore.Samples;
                 int u = n.L == -1 ? n.I : LowGridStore.FloorDiv(n.I, 2), v = n.L == -1 ? n.J : LowGridStore.FloorDiv(n.J, 2);
-                float[] unit = fine != null ? fine.Peek(u, v) : null;
+                float[] unit = fine == null ? null : n.L == -1 ? fine.PeekHalf(u, v) : fine.Peek(u, v);
                 if (unit == null)   // dropped meanwhile: the next selection goes without it
                 {
                     r.Ms = clock.Elapsed.TotalMilliseconds;
@@ -549,8 +560,8 @@ namespace SP2TerrainDiffusion.Ground
                 int oi = n.Row0Q - (u * FineStore.Unit * Q - HalfQ), oj = n.Col0Q - (v * FineStore.Unit * Q - HalfQ);
                 for (int zr = 0; zr < res; zr++)
                 {
-                    int row = (oi + (res - 1 - zr) * stride) * FineStore.Samples + oj;
-                    for (int xc = 0; xc < res; xc++) h[zr, xc] = unit[row + xc * stride];
+                    int row = (oi / stride + res - 1 - zr) * samples + oj / stride;
+                    for (int xc = 0; xc < res; xc++) h[zr, xc] = unit[row + xc];
                 }
             }
             else if (n.L == 0)
@@ -969,9 +980,9 @@ namespace SP2TerrainDiffusion.Ground
             if (rr < 0 || cc < 0 || rr > c.NQ || cc > c.NQ) return false;
             if (c.L < 0)   // L-1: its unit
             {
-                float[] unit = c.L == -1 && fine != null ? fine.Peek(c.I, c.J) : null;
+                float[] unit = c.L == -1 && fine != null ? fine.PeekHalf(c.I, c.J) : null;
                 if (unit == null) return false;
-                v = unit[rr * FineStore.Samples + cc];
+                v = unit[rr / 2 * FineStore.Half + cc / 2];
             }
             else if (c.L == 0)
             {
