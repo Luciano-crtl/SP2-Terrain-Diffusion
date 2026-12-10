@@ -67,8 +67,8 @@ class World:
         """A fresh plan store with the 240 m ground of the regions (0, 0) and (0, 1) and around them."""
         plans = D.PlanStore(Path(tempfile.mkdtemp(prefix="sp2td_plans_")))
         n = np.arange(D.GROUND)
-        for a in range(-1, 3):
-            for b in range(-1, 5):
+        for a in range(-1, 5):
+            for b in range(-1, 9):
                 i = (D.ground_start(a) + n) * D.CELL + 3.5
                 j = (D.ground_start(b) + n) * D.CELL + 3.5
                 plans.put_ground(a, b, terrain(i[:, None], j[None, :]))

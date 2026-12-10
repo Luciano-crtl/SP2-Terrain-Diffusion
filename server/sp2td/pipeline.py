@@ -13,6 +13,8 @@ a coarse cell is CELL_PX native pixels.
 from __future__ import annotations
 
 import functools
+import threading
+from collections import OrderedDict
 
 import numpy as np
 
@@ -20,10 +22,13 @@ from .climate import Climate
 from .geology import PAD as ROCK_PAD, Geology
 from .lake import LakeField
 from . import blocks, relief, valleys
-from .noise import fbm, smoothstep
+from .fastnoise import fbm
+from .noise import smoothstep
 from .settings import WorldSettings
 from .tectonics import Tectonics
 
+CELL_CHUNK = 32  # coarse cells per side of a cached chunk of a per-cell field
+CELL_CHUNKS = 1500  # chunks kept (an elevation chunk is 8 KB)
 CELL_PX = 256  # native pixels per coarse cell (latent compression 8 x 32)
 
 
@@ -36,6 +41,8 @@ class Layout:
         self.tect = Tectonics(seed, settings)
         self.lake = LakeField(seed, settings, self.tect)
         self.spacing = settings.spacing
+        self._cells = OrderedDict()  # (kind, A, B) -> CELL_CHUNK^2 cells of a field, see _cell_window
+        self._cells_lock = threading.Lock()
         self.climate = Climate(self)
         self.geology = Geology(self)
 
@@ -64,7 +71,7 @@ class Layout:
         xk, zk = self.cell_centres_km(ci0, ci1, cj0, cj1)
         ci = (ci0 + np.arange(ci1 - ci0))[:, None] * np.ones((1, cj1 - cj0), dtype=np.int64)
         cj = (cj0 + np.arange(cj1 - cj0))[None, :] * np.ones((ci1 - ci0, 1), dtype=np.int64)
-        elev = self.conditioning_elevation(ci, cj)
+        elev = self.cell_elevation(ci0, ci1, cj0, cj1)
 
         P = self.s.plate_size_km
         dtype = raw.dtype
@@ -81,16 +88,78 @@ class Layout:
             sel = weight > 1e-3
             if not sel.any():
                 continue
-            x, z, h0 = xk[sel], zk[sel], here[sel]
-            upwind30 = np.maximum(self.tect.elevation(x + 30.0 * ux, z + 30.0 * uz), 0.0)
+            ri, rj, h0 = ci[sel], cj[sel], here[sel]
+            upwind30 = np.maximum(self._elevation_off(ri, rj, 30.0 * ux, 30.0 * uz), 0.0)
             rise = np.clip((h0 - upwind30) / 1500.0, -1.0, 1.0)
             shadow = np.zeros_like(h0)
             for dist in (50.0, 100.0, 170.0, 260.0):
-                up = self.tect.elevation(x + dist * ux, z + dist * uz)
+                up = self._elevation_off(ri, rj, dist * ux, dist * uz)
                 shadow = np.maximum(shadow, up - h0 - 300.0)
             wet[sel] += weight[sel] * np.clip(1.0 + 0.6 * rise, 0.4, 1.8) * np.exp(-np.maximum(shadow, 0.0) / 1800.0)
         raw[3] = np.clip(raw[3] * self.s.humidity * wet, 0.0, 9000.0)
         return raw.astype(dtype, copy=False), state
+
+    # The conditioning asks for the same cells many times (overlapping coarse tiles, the rain's upwind samples, the
+    # geology and the relief of the same cells) and one tectonic evaluation costs ~10-30 us, so per-cell fields are
+    # cached in aligned chunks. A chunk is a function of the world, so nothing depends on what was asked before.
+
+    def _cell_window(self, kind: str, i0: int, i1: int, j0: int, j1: int) -> np.ndarray:
+        n = CELL_CHUNK
+        out = None
+        for A in range(i0 // n, (i1 - 1) // n + 1):
+            for B in range(j0 // n, (j1 - 1) // n + 1):
+                c = self._cell_chunk(kind, A, B)
+                if out is None:
+                    out = np.empty((i1 - i0, j1 - j0) + c.shape[2:], dtype=c.dtype)
+                a0, a1 = max(i0, A * n), min(i1, A * n + n)
+                b0, b1 = max(j0, B * n), min(j1, B * n + n)
+                out[a0 - i0:a1 - i0, b0 - j0:b1 - j0] = c[a0 - A * n:a1 - A * n, b0 - B * n:b1 - B * n]
+        return out
+
+    def _cell_chunk(self, kind: str, A: int, B: int) -> np.ndarray:
+        key = (kind, A, B)
+        with self._cells_lock:
+            got = self._cells.get(key)
+            if got is not None:
+                self._cells.move_to_end(key)
+                return got
+        n = CELL_CHUNK
+        if kind == "elev":
+            r = np.arange(n, dtype=np.int64)
+            ci, cj = np.broadcast_arrays((A * n + r)[:, None], (B * n + r)[None, :])
+            out = self.conditioning_elevation(ci, cj)
+        else:  # the border each cell belongs to: relief.classify's group and distance, and the distance in game km
+            xk, zk = self.cell_centres_km(A * n, A * n + n, B * n, B * n + n)
+            view = self.tect.plates_view(xk, zk)
+            group, dist = relief.table().classify(view, self.tect.k * self.tect.g)
+            out = np.stack([np.asarray(group, dtype=np.float64), dist, view["border_km"]], axis=-1)
+        with self._cells_lock:
+            self._cells[key] = out
+            while len(self._cells) > CELL_CHUNKS:
+                self._cells.popitem(last=False)
+        return out
+
+    def cell_elevation(self, ci0: int, ci1: int, cj0: int, cj1: int) -> np.ndarray:
+        """conditioning_elevation of the cells [ci0, ci1) x [cj0, cj1), cached."""
+        return self._cell_window("elev", int(ci0), int(ci1), int(cj0), int(cj1))
+
+    def cell_borders(self, ci0: int, ci1: int, cj0: int, cj1: int):
+        """(group, distance, border_km) of the cells [ci0, ci1) x [cj0, cj1): relief.classify's two, and the distance
+        to the nearest plate border in game km. Cached."""
+        w = self._cell_window("border", int(ci0), int(ci1), int(cj0), int(cj1))
+        return w[..., 0].astype(np.int64), w[..., 1], w[..., 2]
+
+    def _elevation_off(self, ci: np.ndarray, cj: np.ndarray, dx_km: float, dz_km: float) -> np.ndarray:
+        """The elevation dx_km east and dz_km north of cells (ci, cj), bilinear between cell centres."""
+        cs = CELL_PX * self.spacing / 1000.0
+        fi, fj = -dz_km / cs, dx_km / cs
+        a, b = int(np.floor(fi)), int(np.floor(fj))
+        ta, tb = fi - a, fj - b
+        i0, j0 = int(ci.min()) + a, int(cj.min()) + b
+        e = self.cell_elevation(i0, int(ci.max()) + a + 2, j0, int(cj.max()) + b + 2)
+        r, c = ci + a - i0, cj + b - j0
+        return ((e[r, c] * (1 - tb) + e[r, c + 1] * tb) * (1 - ta)
+                + (e[r + 1, c] * (1 - tb) + e[r + 1, c + 1] * tb) * ta)
 
     def conditioning_elevation(self, ci: np.ndarray, cj: np.ndarray) -> np.ndarray:
         """Elevation channel the coarse model is conditioned on (m, before the signed square root and before the
@@ -113,9 +182,8 @@ class Layout:
         if s <= 0.0:
             return None
         h, w = sample.shape[-2:]
-        xk, zk = self.cell_centres_km(ci0, ci0 + h, cj0, cj0 + w)
         tab = relief.table()
-        group, dist = tab.classify(self.tect.plates_view(xk, zk), self.tect.k * self.tect.g)
+        group, dist, _ = self.cell_borders(ci0, ci0 + h, cj0, cj0 + w)
         lr = tab.log_ratio(group, dist, sample[0])
         rock = self.geology.coarse_classes(ci0, ci0 + h, cj0, cj0 + w)
         lr = lr + self.geology.tab.relief_log_ratio(rock, np.sign(sample[0]) * sample[0] ** 2)

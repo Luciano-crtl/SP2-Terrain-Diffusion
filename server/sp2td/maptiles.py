@@ -35,7 +35,8 @@ from PIL import Image, ImageDraw
 from scipy import ndimage
 
 from . import blocks, drainage, geology, hydrology, valleys
-from .noise import fbm, smoothstep
+from .fastnoise import fbm
+from .noise import smoothstep
 from .pipeline import CELL_PX
 
 TILE = 256

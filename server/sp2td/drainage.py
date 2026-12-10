@@ -26,7 +26,7 @@ plan only gives each crossing a band [lo, hi]: the bands of successive crossings
 halfway between the plan's levels), so whatever level the fine ground suggests inside its band, the river never climbs.
 
 Geometry: cell p covers native px 8p .. 8p + 7 (centre 8p + 3.5); block b starts at cell SIDE b - SIDE/2; region U holds
-blocks REGION U - REGION/2 ... Ground tiles are GROUND cells wide, two per region side.
+blocks REGION U - REGION/2 ... Ground tiles are GROUND cells wide, N // GROUND per region side.
 """
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ CELL = 8                  # native px per cell (the latents' spacing)
 SIDE = 64                 # cells per block side
 REGION = 8                # blocks per region side
 N = SIDE * REGION         # cells per region side (123 km at 30 m)
-GROUND = N // 2           # cells per ground tile side
+GROUND = N // 4           # cells per ground tile side
 EDGE = GROUND             # how far an edge's window reaches to each side of it (and past its ends)
 Q_MIN = 0.3               # m3/s: the smallest river
 RIM = 5                   # cells: no lake this close to a region's border
@@ -746,7 +746,7 @@ class PlanStore:
     """A world's ground tiles, borders and region plans: memory (LRU) + disk, in the hydrology folder of its settings:
     g_<a>_<b>.npy ground (m, before the vertical exaggeration), e_<axis>_<u>_<v>.npz a border, p_<u>_<v>.npz a plan."""
 
-    KEEP = {"g": 64, "e": 48, "p": 9}
+    KEEP = {"g": 256, "e": 48, "p": 9}
 
     def __init__(self, folder: Path):
         self.folder = Path(folder)
@@ -843,7 +843,8 @@ class PlanStore:
 
     def missing_ground(self, u: int, v: int) -> list[tuple[int, int]]:
         """Ground tiles region (u, v) and its borders still need."""
-        return [(a, b) for a in range(2 * u - 1, 2 * u + 3) for b in range(2 * v - 1, 2 * v + 3)
+        k = N // GROUND
+        return [(a, b) for a in range(k * u - 1, k * u + k + 1) for b in range(k * v - 1, k * v + k + 1)
                 if not self.has_ground(a, b)]
 
 

@@ -186,14 +186,21 @@ class Geology:
 
     # --- cell fields ----------------------------------------------------------------------------------------------
 
-    def _cell_fields(self, ci: np.ndarray, cj: np.ndarray) -> np.ndarray:
-        """(..., NK + 2) at coarse cells (2-D, regularly spaced): log shares, border distance (game km) and dip."""
+    def _cell_fields(self, ci: np.ndarray, cj: np.ndarray, block: bool = False) -> np.ndarray:
+        """(..., NK + 2) at coarse cells (2-D, regularly spaced): log shares, border distance (game km) and dip.
+        block: the cells are one solid rectangle, whose elevation and borders the layout caches."""
         xk = (cj + 0.5) * self.cs
         zk = -(ci + 0.5) * self.cs
         lay = self.layout
-        elev = lay.conditioning_elevation(ci, cj)
-        view = lay.tect.plates_view(xk, zk)
-        group, dist = relief.table().classify(view, self.unit_km)
+        if block:
+            win = (ci[0, 0], ci[-1, 0] + 1, cj[0, 0], cj[0, -1] + 1)
+            elev = lay.cell_elevation(*win)
+            group, dist, border_km = lay.cell_borders(*win)
+        else:
+            elev = lay.conditioning_elevation(ci, cj)
+            view = lay.tect.plates_view(xk, zk)
+            group, dist = relief.table().classify(view, self.unit_km)
+            border_km = view["border_km"]
         # Rain: the model's own comes from noise inside the pipeline, out of reach here (the map draws geology without
         # it), so a stand-in with the Earth's spread on land (median ~700 mm, p10 ~200, p90 ~2500), shaped by the
         # climate's zones and geography like the map's outline.
@@ -203,7 +210,7 @@ class Geology:
             rain = clim.outline(ci + 0.5, cj + 0.5, zk, 15.0 * np.ones_like(xk), rain * (900.0 / 700.0))[1]
         rain = rain * lay.s.humidity
         shares = self.tab.shares(group, dist, elev, rain).reshape(ci.shape + (NK,))
-        return np.concatenate([np.log(shares), view["border_km"][..., None], dip_tangent(group, dist)[..., None]],
+        return np.concatenate([np.log(shares), border_km[..., None], dip_tangent(group, dist)[..., None]],
                               axis=-1)
 
     def _chunk(self, A: int, B: int) -> np.ndarray:
@@ -217,7 +224,7 @@ class Geology:
         n = self.CHUNK
         ci = (A * n + np.arange(n, dtype=np.int64))[:, None] * np.ones((1, n), dtype=np.int64)
         cj = (B * n + np.arange(n, dtype=np.int64))[None, :] * np.ones((n, 1), dtype=np.int64)
-        out = self._cell_fields(ci, cj)
+        out = self._cell_fields(ci, cj, block=True)
         with self._lock:
             self._chunks[key] = out
             while len(self._chunks) > self.MAX_CHUNKS:

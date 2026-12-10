@@ -28,7 +28,8 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from .noise import fbm, smoothstep, u01
+from .fastnoise import fbm, u01
+from .noise import smoothstep
 from .settings import WorldSettings
 
 

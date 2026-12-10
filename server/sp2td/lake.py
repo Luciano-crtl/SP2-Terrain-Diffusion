@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import numpy as np
 
-from .noise import fbm, smoothstep
+from .fastnoise import fbm
+from .noise import smoothstep
 from .settings import WorldSettings, Zone
 
 STEP = 8  # native px between the shore samples of a block (they are interpolated in between)
