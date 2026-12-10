@@ -5,8 +5,8 @@ Measured on an RX 7600 (BENCH.md, "Perfis de VRAM"), ORT DirectML, VRAM held by 
     base network                  ~1.0 GB weights + ~0.5 GB at latent batch 4 (~0.13 GB at batch 1)
     decoder network, 512 px tile  ~0.12 GB weights + ~2.1 GB activations  <- the big one
     decoder network, 256 px tile  ~0.12 GB weights + ~0.5 GB activations
-fp16 models were tried and dropped: the decoder's activations stay the same size and the terrain moves by tens of
-metres.
+fp16 (each world's `precision`): the decoder's activations stay the same size, but the networks run ~1.3-1.5x faster
+on ~40 % less energy; the ground moves by 2 m (median; 46 m at p99) with the same roughness at 30 m.
 
 The game shares the GPU, so a profile is picked only when its peak is about half the card or less.
 "high" and "medium" give the same terrain (batch size does not change results). "low" uses 256 px decoder tiles,

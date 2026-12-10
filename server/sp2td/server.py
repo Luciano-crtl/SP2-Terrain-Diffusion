@@ -26,11 +26,11 @@ import itertools
 import json
 import logging
 import os
+import queue
 import sys
 import threading
 import time
 import traceback
-from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -50,6 +50,7 @@ MAP_QUEUE_CAP = 48  # queued map jobs kept (newest first); older ones are droppe
 # A map job nobody asked for again in this long is dropped (the map client asks again every few seconds while a tile is
 # on screen and not final): closing the map or leaving the world must not keep the GPU busy for minutes.
 MAP_JOB_TTL = 30.0
+FINISH_AHEAD = 6  # CPU halves that may wait for a finisher thread
 DEVICE_LOST_MARKERS = ("887a0005", "887a0006", "887a0007", "device removed", "device_removed", "dxgi_error",
                        "device was removed", "device hung", "e_outofmemory", backend_onnx.RUN_FAILED)
 
@@ -80,6 +81,7 @@ class Job:
         self.error: str | None = None
         self.source = ""  # "disk" or "generated"
         self.seconds = 0.0
+        self.rank = (PRIO_PREGEN, 0.0)  # priority and order it was taken with
         self.again = False  # did a part of the work: queue it again
         self.wanted_until = float("inf")  # dropped unstarted after this (time.time()) unless asked for again
 
@@ -121,10 +123,14 @@ class Server:
         self.started = time.time()
         self.stats = {"generated": 0, "generateSeconds": 0.0, "servedFromDisk": 0}
 
-        # Blocks whose heights are there, on their way to the disk. The slots bound how many wait in memory.
+        # The CPU halves of jobs (blocks on their way to the disk, river plans), what the flight waits for first. The slots
+        # bound how many wait: enough for the GPU thread to go on, few enough for a new request not to wait long.
+        self.finish_queue: queue.PriorityQueue = queue.PriorityQueue()
         jobs = max(1, int(getattr(args, "finish_jobs", 2)))
-        self.finishers = ThreadPoolExecutor(jobs, thread_name_prefix="finish")
-        self.finish_slots = threading.BoundedSemaphore(jobs + 1)
+        self.finish_slots = threading.BoundedSemaphore(jobs + FINISH_AHEAD)
+        for k in range(jobs):
+            threading.Thread(target=self._finisher, daemon=True, name=f"finish{k}").start()
+        self.region_lock = threading.RLock()  # one river plan at a time
         self.done_lock = threading.RLock()  # the bookkeeping of finished jobs (pre-generation, spawn); taken before cond
         self.precision = getattr(args, "precision", "fp32")
 
@@ -177,7 +183,12 @@ class Server:
                 self.finish_slots.acquire()
                 self.stats["finishWaitSeconds"] = round(self.stats.get("finishWaitSeconds", 0.0)
                                                         + time.perf_counter() - waited, 3)
-                self.finishers.submit(self._run_finish, job, finish, t)
+                self.finish_queue.put((job.rank, next(self.seq), job, finish, t))
+
+    def _finisher(self):
+        while True:
+            _, _, job, finish, t = self.finish_queue.get()
+            self._run_finish(job, finish, t)
 
     def _run_finish(self, job: Job, finish, t: float):
         """The CPU half of a job, on a finisher thread."""
@@ -208,7 +219,7 @@ class Server:
                         log.info("[GEN] %d queued job(s) dropped: nobody waits for them anymore", dropped)
                         dropped = 0
                     self.cond.wait()
-                _, _, _, job = heapq.heappop(self.queue)
+                prio, order, _, job = heapq.heappop(self.queue)
                 if job.taken or job.done.is_set():
                     continue
                 if job.wanted_until < time.time():
@@ -222,6 +233,7 @@ class Server:
                 if dropped:
                     log.info("[GEN] %d queued job(s) dropped: nobody waits for them anymore", dropped)
                 job.taken = True
+                job.rank = (prio, order)
                 return job
 
     def _push(self, job: Job, prio: int, order: float = 0.0) -> None:
@@ -397,25 +409,27 @@ class Server:
 
     # --- regions (drainage.py): where the rivers and lakes of 8 x 8 blocks run ---------------------------------------
 
-    def _region_step(self, w: World, u: int, v: int, tiles: int | None = None) -> bool:
-        """One step (tiles: at most that many tiles; None = all of it) towards the plan of region (u, v). True when the
-        plan is there."""
+    def _region_step(self, w: World, u: int, v: int):
+        """Everything the plan of region (u, v) needs, then the plan: for a block that waits for it."""
         if w.plans.has_region(u, v):
-            return True
+            return
         self._ensure_pipeline(w)
-        left = tiles if tiles is not None else 1 << 30
         for a, b in w.hydro.missing(*drainage.cells_needed(u, v)):
-            if left <= 0:
-                return False
             self._hydro_tile(w, a, b)
-            left -= 1
         for a, b in w.plans.missing_ground(u, v):
-            if left <= 0:
-                return False
             self._ground_tile(w, a, b)
-            left -= 1
-        if left <= 0:
-            return False
+        self._make_region(w, u, v)
+
+    def _make_region(self, w: World, u: int, v: int):
+        """The river plan of a region whose ground is there (CPU only). The GPU thread waits here when a block needs a plan
+        that a finisher is making."""
+        with self.region_lock:
+            if self.world is not w:
+                raise WorldClosed("the world was closed while generating")
+            if not w.plans.has_region(u, v):
+                self._plan_region(w, u, v)
+
+    def _plan_region(self, w: World, u: int, v: int):
         t = time.perf_counter()
         plan = drainage.make_region(w.plans, w.hydro, w.layout, u, v)
         i = plan["info"]
@@ -424,7 +438,6 @@ class Server:
                  time.perf_counter() - t, i["riverKm"], i["largest"], i["lakes"], i["lakeKm2"], i["gates"],
                  i["lostExits"], i["sinks"], i["climbs"])
         self.stats["regions"] = self.stats.get("regions", 0) + 1
-        return True
 
     def _ground_tile(self, w: World, a: int, b: int):
         """The 240 m ground of a tile from the latents' low-frequency channel (no decoding)."""
@@ -455,8 +468,19 @@ class Server:
         if w.plans is None or w.plans.has_region(job.bi, job.bj):
             job.source = "disk"
             return
-        job.again = not self._region_step(w, job.bi, job.bj, 2)
         job.source = "generated"
+        left = 2
+        self._ensure_pipeline(w)
+        job.again = False
+        for step, missing in ((self._hydro_tile, w.hydro.missing(*drainage.cells_needed(job.bi, job.bj))),
+                              (self._ground_tile, w.plans.missing_ground(job.bi, job.bj))):
+            for a, b in missing:
+                if left == 0:
+                    job.again = True
+                    return None
+                step(w, a, b)
+                left -= 1
+        return functools.partial(self._make_region, w, job.bi, job.bj)
 
     def _prefetch_regions(self, w: World, bi: int, bj: int, near: int = 2):
         """Plans the regions within `near` blocks ahead of time (a new region costs several seconds of GPU)."""

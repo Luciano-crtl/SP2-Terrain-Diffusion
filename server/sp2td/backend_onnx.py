@@ -28,6 +28,7 @@ _NP_TYPES = {"tensor(float)": np.float32, "tensor(float16)": np.float16, "tensor
 NETS = ("coarse_model", "base_model", "decoder_model")
 CACHE = SERVER_ROOT / ".cache" / "onnx" / models.ONNX_REVISION[:8]
 # Ops kept in fp32 inside fp16 models: the magnitude-preserving pixel norm sums squares over channels.
+GPU_SLEEP = 0.85  # part of a GPU call's expected time spent asleep (OrtNet._wait_asleep)
 FP16_BLOCK = ["ReduceL2", "ReduceSum", "ReduceMean", "Pow", "Sqrt"]
 
 
@@ -129,11 +130,14 @@ def _ort_net_class():
             self.inputs = [(i.name, _NP_TYPES.get(i.type, np.float32)) for i in session.get_inputs()]
             self.output_names = [session.get_outputs()[0].name]
             self.anchor = torch.nn.Parameter(torch.zeros(1), requires_grad=False)
+            providers = getattr(session, "get_providers", list)()
+            self.on_gpu = bool(providers) and providers[0] == "DmlExecutionProvider"
+            self.expected = None  # seconds a GPU call takes
 
         def _run(self, arrays):
             feeds = {name: np.ascontiguousarray(a, dtype=dt) for (name, dt), a in zip(self.inputs, arrays)}
             try:
-                return self.session.run(self.output_names, feeds)[0]
+                return self._wait_asleep(feeds) if self.on_gpu else self.session.run(self.output_names, feeds)[0]
             except UnicodeDecodeError as e:
                 # On a non-English Windows the DirectML error text (e.g. "device removed" after a driver reset) is in
                 # the ANSI code page and ORT's UTF-8 decoding of it fails: recover the text, and say what it is.
@@ -141,6 +145,24 @@ def _ort_net_class():
                 raise RuntimeError(f"{self.name}: {RUN_FAILED}: {text}") from None
             except Exception as e:
                 raise RuntimeError(f"{self.name}: {RUN_FAILED}: {e}") from e
+
+        def _wait_asleep(self, feeds):
+            """session.run on DirectML keeps a CPU core spinning until the GPU is done (ep.dml.enable_cpu_sync_spinning does
+            not change that). With the output left on the GPU the call returns once the work is submitted; then most of the
+            expected time is slept and only the rest is spent spinning in the copy back. Same output, same time."""
+            t = time.perf_counter()
+            io = self.session.io_binding()
+            for name, a in feeds.items():
+                io.bind_cpu_input(name, a)
+            io.bind_output(self.output_names[0], "dml", 0)
+            self.session.run_with_iobinding(io)
+            if self.expected is not None:
+                time.sleep(max(0.0, GPU_SLEEP * self.expected - (time.perf_counter() - t)))
+            out = io.copy_outputs_to_cpu()[0]
+            took = time.perf_counter() - t
+            # Follows a faster GPU at once and a slower one little by little (it would spin meanwhile, not oversleep).
+            self.expected = took if self.expected is None else min(took, 1.05 * self.expected)
+            return out
 
         def forward(self, x, noise_labels, conditional_inputs=()):
             arrays = [t.detach().to("cpu").numpy() for t in (x, noise_labels, *conditional_inputs)]

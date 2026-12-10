@@ -324,6 +324,72 @@ class DeviceLostText(unittest.TestCase):
         self.assertTrue(any(m in text for m in S.DEVICE_LOST_MARKERS))
 
 
+class GpuWait(unittest.TestCase):
+    """OrtNet on DirectML: the call sleeps through most of the GPU's work and returns the bound output."""
+
+    def test_sleeps(self):
+        import time
+        import types
+        from sp2td import backend_onnx
+
+        class Io:
+            def bind_cpu_input(self, name, a): self.x = a
+            def bind_output(self, name, device, index): self.device = device
+
+            def copy_outputs_to_cpu(self):  # spins until the "GPU" is done
+                while time.perf_counter() < self.ready:
+                    pass
+                return [self.x * 2]
+
+        class Session:
+            def get_providers(self): return ["DmlExecutionProvider", "CPUExecutionProvider"]
+            def get_inputs(self): return [types.SimpleNamespace(name="x", type="tensor(float)")]
+            def get_outputs(self): return [types.SimpleNamespace(name="y")]
+            def io_binding(self): return Io()
+            def run_with_iobinding(self, io): io.ready = time.perf_counter() + 0.1
+
+        net = backend_onnx._ort_net_class()("base", Session())
+        net._run([np.ones(1, np.float32)])
+        cpu, wall = time.thread_time(), time.perf_counter()
+        for _ in range(5):
+            self.assertEqual(float(net._run([np.ones(1, np.float32)])[0]), 2.0)
+        wall = time.perf_counter() - wall
+        self.assertLess(time.thread_time() - cpu, 0.5 * wall)
+        self.assertLess(wall, 0.8)
+
+
+class FinisherThreads(unittest.TestCase):
+    """The CPU halves of jobs: an error ends only its job, and the slot comes back whatever happens."""
+
+    def test_errors_and_slots(self):
+        import threading
+        import types
+        from sp2td import server as S
+
+        finished = []
+        fake = types.SimpleNamespace(finish_slots=threading.BoundedSemaphore(1), _finish=finished.append)
+
+        def fail():
+            raise ValueError("boom")
+
+        def closed():
+            raise S.WorldClosed("the world was closed")
+
+        for work, error in ((fail, "boom"), (closed, "the world was closed"), (lambda: None, None)):
+            fake.finish_slots.acquire()
+            job = S.Job("block", "w")
+            S.Server._run_finish(fake, job, work, 0.0)
+            self.assertEqual(job.error, error)
+            self.assertIs(finished[-1], job)
+        self.assertTrue(fake.finish_slots.acquire(blocking=False))
+
+    def test_precision_key(self):
+        a, b = WorldSettings.from_json({}), WorldSettings.from_json({"precision": "fp16"})
+        self.assertEqual(a.digest(), WorldSettings().digest())
+        self.assertNotIn("precision", a.to_json())  # the keys of the worlds made before the option stay
+        self.assertNotEqual(a.digest(), b.digest())
+
+
 class GeologyAndRock(unittest.TestCase):
     """geology.py: rock classes from the Earth's tables in nested units, and the rock relief on blocks."""
 
