@@ -476,6 +476,25 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   - TerrainSR: o mapa de água nos canais de condicionamento funciona sem treino, mas o efeito é pequeno (margens +0,4 a +0,6 m). Ainda não
     ligado no servidor: junto da água `finish` mantém a malha de 30 m, então antes é preciso escavar o leito a 7,5 m.
   - Treino do decoder na RX 7600 (DirectML): gradiente igual ao da CPU, ~6 recortes de 128² por segundo, lote máximo 8.
+- P10 rios redesenhados no chão de 7,5 m (10/12/2026): **servidor testado com o modelo (12 unidades na GPU, blocos prontos), sem o jogo;
+  plugin só compilado** (DLL no SP2_ALT). 63/63 testes. Servidor 0.16.0, API 10, `GENERATOR` continua "p9.0". Só em mundos com TerrainSR
+  (`FineGround`): sem ele, e além de ~3 km, vale o rio de 30 m.
+  - `sp2td/fineriver.py`: `courses` (linhas do bloco -> curvas; meandros de ~11 larguras onde o declive é < 3 % e o chão ao lado é baixo, até
+    2 px; pontas fixas na borda do bloco; afluente segue o rio principal), `without_rivers` (tira o leito de 30 m e alisa os degraus das
+    paredes do vale antes da rede), `Field.carve` (leito, margem íngreme por fora da curva e praia por dentro), `levels` (água a cada 15 m).
+  - Junto de lagos e mar o chão agora é a spline pelas amostras de 30 m, não mais a malha de triângulos.
+  - Arquivos: `blocks/f_u_v.f32` = 513² a 7,5 m + 257² a 15 m (leitos largos o bastante para 15 m; tamanho antigo = refeito);
+    `blocks/g_u_v.f32` = níveis 257² a cada 15 m, gravado antes do `f_` (sem arquivo = só o mar).
+  - Plugin: `FineStore.PeekHalf` (tiles de 15 m), `WaterStreamer.SelectUnits/ShowUnits` (um input do Crest por unidade, queue + 2, ligado só
+    com o chão de 15 m ou mais fino à vista).
+  - Medido em 484 unidades sem a rede (36 blocos): meio do rio seco 0,03 % dos pontos a 7,5 m e 0,3 % a 15 m; água fora do leito 0,65 % da
+    área dos rios (quase tudo < 0,4 m na própria margem); bordas entre unidades iguais. GPU: 0,65–0,85 s por unidade.
+  - Largura mínima desenhada: 11 m a 7,5 m, 22 m a 15 m. Rio na emenda entre 15 e 30 m pode dar um salto de até ~60 m (longe).
+  - Sobra: com "Rivers and waves" desligado as fitas do `RiverStreamer` seguem o curso de 30 m e não o leito novo; trama fina do TerrainSR
+    nas encostas (antiga).
+  - Logs: `[RIVERS] first water of the fine ground: unit ...`, `fine ones in n unit(s)` na linha `[WATER] inputs`.
+  - Teste no jogo: mundo com TerrainSR, voar baixo sobre rio estreito e largo (curvas? água encosta nas margens? buraco seco?), ver a troca
+    30 -> 15 -> 7,5 m ao se aproximar, pousar hidroavião num rio largo, FPS.
 - Desligamentos do PC: cortes de energia (Kernel-Power 41, BugcheckCode 0) com o modelo na GPU, um deles com o jogo fechado.
   Mais um em 10/12 11:51, com o fp8 emulado na GPU (picos de 387 W).
   Outro em 10/12 18:14: treino curto na GPU (média 97 W, pico 242 W) com a CPU ocupada pela compilação do MIGraphX.
