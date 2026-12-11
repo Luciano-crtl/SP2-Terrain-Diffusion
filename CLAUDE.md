@@ -518,6 +518,19 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
     Bordas entre unidades iguais (diferença antes do ajuste <= 2 cm). ~0,2 s de CPU por unidade.
   - Essas encostas lisas são quase todas paredes cortadas por `valleys.py` para o rio passar (2,6 % do terreno em 10 unidades).
   - Teste no jogo, New World 2: vales em X −111..−107, Z 96..100 km; X −119..−115, Z 104..108; X −142..−138, Z 92..96.
+- P10.3 memória da placa (11/12/2026): **servidor testado com o modelo, sem o jogo; plugin só compilado** (DLL no SP2_ALT). 66/66 testes.
+  Servidor 0.19.0, API 11, `GENERATOR` "p9.0" (mundos salvos continuam). Motivo: mundo novo levava mais de 20 min no jogo.
+  - Com jogo, dwm, Opera e Discord na placa, o gerador (2,9 GB) passava do limite do Windows (7,19 de 7,96 GB) e o bloco único de 2 GB do decoder
+    ia para a RAM: 18–99 s por pedaço de chão contra 1–3 s. Contador: placa 0,86 GB, RAM 2,56 GB (o normal na RAM é 0,57 GB).
+  - O DirectML arredonda esse bloco para potência de 2, e o decoder passava pouco de 1 GB. `backend_onnx.plain_sums` troca as somas
+    empilhadas e convertidas para fp32 por `Add`: 1 GB em vez de 2, 115 ms em vez de 134. Gerador 1,9 GB. Arquivos `*.fp16-sums.onnx`; o
+    MIGraphX continua com o `fp16-export`. fp32 não mudou (2 GB).
+  - 9 blocos de um mundo novo: 73 s (antes 83 s com a placa livre); pico 216 W contra 340. Blocos contra os de antes: |dH| p50 0,28 m, p99
+    1,4 m, máx. 42 m (3 % dos pontos > 1 m; não verificado se são rios). Com a placa ocupada por outros 5 GB: 86 s; a rede antiga não fez nem
+    1 dos 36 pedaços em 70 s.
+  - O plano dos rios ainda exige 36 pedaços (184 km) antes do 1º bloco: ~60 s. Não dá para adiar a borda sem perder a emenda entre regiões.
+  - `gpu.ProcessMemory` (PDH) a cada 5 s: RAM > placa = `slowMemory` em `/pregen` e `/health` e aviso `[GPU] the card's memory is full`. O menu
+    mostra `planning rivers n/36` e `SLOW: graphics memory full`.
 - Desligamentos do PC: cortes de energia (Kernel-Power 41, BugcheckCode 0) com o modelo na GPU, um deles com o jogo fechado.
   Mais um em 10/12 11:51, com o fp8 emulado na GPU (picos de 387 W).
   Outro em 10/12 18:14: treino curto na GPU (média 97 W, pico 242 W) com a CPU ocupada pela compilação do MIGraphX.

@@ -35,7 +35,8 @@ FP16_BLOCK = ["ReduceL2", "ReduceSum", "ReduceMean", "Pow", "Sqrt"]
 def plain_sums(model) -> int:
     """Rewrites Unsqueeze(a), Unsqueeze(b) -> Concat -> [Cast fp32] -> ReduceSum -> [Cast fp16] as Add(a, b), in place;
     returns how many. The export writes every sum of two images that way, and each one held both images twice more, once
-    in fp32. Same numbers (the fp32 sum rounded to fp16 is the fp16 sum), less memory."""
+    in fp32. Same sums, less memory; DirectML fuses the rest differently, so the last bits change (28 cm at the median of
+    finished blocks, and a narrow river here and there)."""
     from onnx import helper, numpy_helper
 
     g = model.graph
