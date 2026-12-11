@@ -81,6 +81,7 @@ namespace SP2TerrainDiffusion.Ui
                     BuildPicture();
                     BuildGenerator();
                     BuildDistances();
+                    BuildTrees();
                 }
             }
             catch (Exception e)
@@ -318,6 +319,23 @@ namespace SP2TerrainDiffusion.Ui
             if (label == null || label.TextMeshPro == null) return null;
             label.TextMeshPro.richText = true;
             return label.TextMeshPro;
+        }
+
+        private void BuildTrees()
+        {
+            builder.Header("Trees");
+            builder.Toggle("Trees", "The game's own trees, where the climate lets them grow. They have no collisions yet.", TdConfig.TreesEnabled.Value,
+                           x => TdConfig.TreesEnabled.Value = x);
+            builder.Slider("Distance", "How far from you trees are drawn. Twice as far = four times as many.", 0.5f, 10f, 0, TdConfig.TreeDistanceKm.Value, "km",
+                x => x.ToString("0.#", CultureInfo.InvariantCulture), x => { }, x => TdConfig.TreeDistanceKm.Value = Mathf.Round(x * 2f) / 2f);
+            builder.Slider("Density", "Trees on a hectare (100 x 100 m) of closed wood.", 10f, 300f, 0, TdConfig.TreesPerHectare.Value, "/ha",
+                x => x.ToString("0", CultureInfo.InvariantCulture), x => { }, x => TdConfig.TreesPerHectare.Value = Mathf.Round(x / 10f) * 10f);
+            Live("Planted", () =>
+            {
+                TreeStreamer t = TdFlight.Trees;
+                if (t == null) return TdConfig.TreesEnabled.Value ? "not possible here (see the log)" : "off";
+                return t.Trees.ToString("#,0", CultureInfo.InvariantCulture) + " trees" + (t.Waiting > 0 ? ", planting" : "");
+            });
         }
 
         private static string Metres(float m) => m.ToString("0.#", CultureInfo.InvariantCulture) + " m";

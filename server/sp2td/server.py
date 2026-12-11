@@ -42,8 +42,8 @@ from . import autoencoder, backend_onnx, backend_torch, blocks, cpu, drainage, g
 from .pipeline import Layout, make_pipeline_class
 from .settings import WorldSettings
 
-VERSION = "0.22.0"
-API = 13
+VERSION = "0.23.0"
+API = 14
 log = logging.getLogger("sp2td")
 
 PRIO_WORLD, PRIO_INTERACTIVE, PRIO_PREGEN, PRIO_MAP = 0, 1, 2, 3
@@ -1096,6 +1096,8 @@ def make_handler(server: Server):
                     return self._fine(q)
                 if url.path == "/water":
                     return self._water(q)
+                if url.path == "/climate":
+                    return self._climate(q)
                 if url.path == "/rivers":
                     return self._rivers(q)
                 if url.path == "/map/tile":
@@ -1253,6 +1255,24 @@ def make_handler(server: Server):
             self.send_header("Content-Length", str(len(data)))
             self.send_header("X-Block-Samples", str(blocks.LOWRES))
             self.send_header("X-Source", source)
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _climate(self, q: dict):
+            """The coarse map's unit (u, v) as it is kept (maptiles.UNIT² cells): elevation, temperature, rain, p5, seasonality
+            x 100, rain variability, float32. 404 while it is not made (asking queues it): ask again later."""
+            w = self._world(q.get("world"))
+            if w is None:
+                return
+            u, v = int(q["u"]), int(q["v"])
+            unit = w.map.unit(u, v)
+            if unit is None:
+                server.block_job(w, u, v, PRIO_PREGEN, order=-1.0, kind="mapcoarse", ttl=60.0)
+                return self._json(404, {"error": "not made yet", "queued": True})
+            data = np.ascontiguousarray(unit, dtype="<f4").tobytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
 

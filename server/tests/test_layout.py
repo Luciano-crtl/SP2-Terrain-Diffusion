@@ -205,7 +205,7 @@ class ModelInputView(unittest.TestCase):
         raw = np.zeros((5, 32, 32))
         raw[3] = 800.0
         cond = layout.conditioning_raw(raw, -16, 16, -16, 16)[0]
-        w = types.SimpleNamespace(layout=layout, spacing=layout.spacing)
+        w = types.SimpleNamespace(layout=layout, spacing=layout.spacing, map=types.SimpleNamespace(unit=lambda u, v: None))
         # level 5: a tile spans 32 x 32 cells; tile (-1, -1) starts at cell (-32, -32)
         cells, px = maptiles.input_cells(w, 5, -1, -1)
         self.assertEqual(px, maptiles.TILE // 32)
@@ -506,7 +506,8 @@ class GeologyAndRock(unittest.TestCase):
         import types
         from sp2td import geology as G, maptiles
         layout = Layout(SEED, WorldSettings(**self.SMALL))
-        cache = types.SimpleNamespace(fields=None, _lru_get=lambda c, k: None, _lru_put=lambda c, k, v, n: None)
+        cache = types.SimpleNamespace(fields=None, _lru_get=lambda c, k: None, _lru_put=lambda c, k, v, n: None,
+                                      unit=lambda u, v: None)
         w = types.SimpleNamespace(layout=layout, spacing=layout.spacing, map=cache)
         level, tx, ty = 7, 0, -1
         p = 2 ** level

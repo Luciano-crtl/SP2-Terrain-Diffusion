@@ -85,6 +85,11 @@ namespace SP2TerrainDiffusion
         public static ConfigEntry<float> BlockRequestTimeout;
         public static ConfigEntry<bool> ShutdownServerOnQuit;
 
+        public static ConfigEntry<bool> Biomes;
+        public static ConfigEntry<bool> TreesEnabled;
+        public static ConfigEntry<float> TreeDistanceKm, TreesPerHectare, TreeUpdateSeconds;
+        public static ConfigEntry<int> TreeWorkers;
+
         // ---- Streaming (P5) ----
         public static ConfigEntry<float> ViewDistanceKm;
         public static ConfigEntry<string> SplitDistancesKm;
@@ -355,7 +360,17 @@ namespace SP2TerrainDiffusion
 
             Ground.DetailDistances.Bind();
 
-            SnowLine = config.Bind("Splat", "SnowLine", 2400f, "Height (m) above which flat ground is snow.");
+            Biomes = config.Bind("Splat", "Biomes", true,
+                "The ground's textures follow the world's climate (forest floor, green or dry grass, desert, tundra, permanent snow). Off = only height " +
+                "and slope. Takes effect on ground drawn from then on.");
+            TreesEnabled = config.Bind("Trees", "Enabled", true,
+                "The game's own trees on the generated ground, where the climate lets them grow. Without collisions for now.");
+            TreeDistanceKm = config.Bind("Trees", "DistanceKm", 3f, "How far trees are planted and drawn (km). 0.5..10.");
+            TreesPerHectare = config.Bind("Trees", "PerHectare", 40f, "Trees on a hectare (100 x 100 m) of closed wood. 1..400.");
+            TreeUpdateSeconds = config.Bind("Trees", "UpdateSeconds", 1f,
+                "While flying, the list of trees is handed to the graphics card at most this often (a few milliseconds each time).");
+            TreeWorkers = config.Bind("Trees", "Workers", 2, "Squares of 480 m planted at once on worker threads. 1..8.");
+            SnowLine = config.Bind("Splat", "SnowLine", 2400f, "Height (m) above which flat ground is snow, where the climate is not used or known.");
             RockSlope = config.Bind("Splat", "RockSlope", 0.45f, "Slope (rise over run) where grass turns to rock.");
             CliffSlope = config.Bind("Splat", "CliffSlope", 0.8f, "Slope where rock turns to cliff.");
             BeachHeight = config.Bind("Splat", "BeachHeight", 4f, "Height (m) up to which the coast is sand.");

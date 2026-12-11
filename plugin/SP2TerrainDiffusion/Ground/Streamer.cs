@@ -91,6 +91,7 @@ namespace SP2TerrainDiffusion.Ground
             public float BaseY, SizeY, Min, Max;
             public List<long> MissingFull, MissingLow;
             public bool UsedLatent;
+            public bool NoClimate;   // painted without the climate of a part of it
             public double Ms;
             public int[] Stitch;     // per side (N, S, W, E): the coarser level stitched to, or NoStitch
             public bool SeamOnly;   // redrawn only because a side changed
@@ -104,6 +105,7 @@ namespace SP2TerrainDiffusion.Ground
             public Terrain Terrain;
             public TerrainData Data;
             public bool UsedLatent;
+            public bool NoClimate;
             public bool Registered;
             public int[] Stitch;
             public float BaseY, SizeY;
@@ -132,6 +134,8 @@ namespace SP2TerrainDiffusion.Ground
         private readonly HybridMask mask;
         private readonly GameObject root;
         private readonly Splat splat;
+        private readonly Biomes biomes;
+        private int climateSeen;           // Biomes.Version the tiles on screen were checked against
         private readonly float[] split = new float[MaxLevel + 1];
         private readonly float[] fineSplit = new float[4];   // L0 -> L-1, L-1 -> L-2, L-2 -> L-3, L-3 -> L-4
         private int finest;                // the finest level this world uses: -4, or -2 without the rivers' own ground
@@ -183,6 +187,7 @@ namespace SP2TerrainDiffusion.Ground
             ReadDistances();
             Field = new StreamField(full, lows, mask, fine);
             splat = Splat.Create();
+            biomes = new Biomes(world, full);
             for (int l = 0; l < pool.Length; l++) pool[l] = new Stack<Tile>();
             if (splat != null) Log.Info("[STREAM] splat layers: " + splat.Describe());
             if (fine != null)
@@ -193,6 +198,8 @@ namespace SP2TerrainDiffusion.Ground
         }
 
         public BlockTerrain Full => full;
+
+        public Biomes Climate => biomes;
 
         // The settings' distances: at the start and when one changed (the flight panel).
         private void ReadDistances()
@@ -361,6 +368,7 @@ namespace SP2TerrainDiffusion.Ground
             {
                 above = 0f;
                 LoadFineNow(p);
+                biomes.LoadNow(p, DetailDistances.Km(MaxLevel) * 1000f + 10000f);
             }
             Select();
             if (!sync) return;
@@ -404,6 +412,7 @@ namespace SP2TerrainDiffusion.Ground
             above = 0f;
             lowAircraft = null;
             LoadFineNow(p);
+            biomes.LoadNow(p, radius + 10000f);
             Select();
             List<Node> nodes = desired.Where(n => n.L <= 0 && n.Distance(p) <= radius && !shown.ContainsKey(n)).ToList();
             Task<Prepared>[] jobs = nodes.Select(n => Task.Run(() => Prepare(n, null, false))).ToArray();
@@ -446,6 +455,13 @@ namespace SP2TerrainDiffusion.Ground
             pos = camera;
             if (!started) Start(camera, false);
 
+            biomes.Tick(camera, DetailDistances.Km(MaxLevel) * 1000f + 10000f, now);
+            if (biomes.Version != climateSeen)
+            {
+                climateSeen = biomes.Version;
+                foreach (KeyValuePair<Node, Tile> kv in shown)
+                    if (kv.Value.NoClimate) rebuild.Add(kv.Key);
+            }
             CollectPrepared();
             CollectRequests(now);
             if (now >= nextSelect)
@@ -835,8 +851,13 @@ namespace SP2TerrainDiffusion.Ground
                 Widen(r, h[xc, zr]);
             }
             if (splat != null && !seamOnly)
+            {
+                bool complete;
                 r.Alpha = splat.Paint(h, n.Size, n.L <= 0 ? Mathf.Clamp(TdConfig.AlphamapNear.Value, 16, 512) : Mathf.Clamp(TdConfig.AlphamapFar.Value, 16, 256),
-                                      r.Detail != null ? r.Detail.Bed : null);
+                                      r.Detail != null ? r.Detail.Bed : null, TdConfig.Biomes.Value && biomes != null ? new Biomes.Reader(biomes) : null,
+                                      n.XMin, n.ZMin, out complete);
+                r.NoClimate = !complete;
+            }
             r.Min = min;
             r.Max = max;
             for (int zr = 0; zr < res; zr++)
@@ -889,6 +910,7 @@ namespace SP2TerrainDiffusion.Ground
             t.Go.transform.localPosition = new Vector3(n.XMin, r.BaseY, n.ZMin);
             UpdateSkirt(t, n, r.Normalized, r.SizeY);
             t.UsedLatent = r.UsedLatent;
+            t.NoClimate = r.NoClimate;
             t.Detail = r.Detail;
             t.Stitch = r.Stitch;
             t.BaseY = r.BaseY;

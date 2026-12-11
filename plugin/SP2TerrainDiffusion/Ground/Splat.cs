@@ -9,7 +9,7 @@ namespace SP2TerrainDiffusion.Ground
     internal sealed class Splat
     {
         public readonly int Layers;
-        private readonly int sand, grass, moss, dirt, rock, cliff, snow, mud;
+        private readonly int sand, grass, moss, dirt, rock, cliff, snow, mud, earth, litter;
         private readonly float snowLine, rockSlope, cliffSlope, beach;
 
         private Splat(TerrainLayer[] layers)
@@ -23,6 +23,8 @@ namespace SP2TerrainDiffusion.Ground
             cliff = Find(layers, "Cliff_16", "Cliff");
             snow = Find(layers, "snow");
             mud = Find(layers, "Mud");
+            earth = Find(layers, "Dirt_2", "Dirt");
+            litter = Find(layers, "Mossy_Dirt_6", "Mossy");
             snowLine = TdConfig.SnowLine.Value;
             rockSlope = Mathf.Max(0.05f, TdConfig.RockSlope.Value);
             cliffSlope = Mathf.Max(rockSlope + 0.05f, TdConfig.CliffSlope.Value);
@@ -49,13 +51,15 @@ namespace SP2TerrainDiffusion.Ground
             TerrainLayer[] l = TerrainLook.Layers;
             Func<int, string> n = i => l != null && i < l.Length ? l[i].name.Replace("microsplat_layer_", "") : "?";
             return "sand " + n(sand) + ", grass " + n(grass) + ", moss " + n(moss) + ", dirt " + n(dirt) + ", rock " + n(rock) + ", cliff " +
-                   n(cliff) + ", snow " + n(snow) + ", mud " + n(mud);
+                   n(cliff) + ", snow " + n(snow) + ", mud " + n(mud) + ", earth " + n(earth) + ", forest floor " + n(litter);
         }
 
         // heights: absolute metres [z, x], res² samples spanning size metres. Returns [res a, res a, layers].
-        // bed: how much of each sample is a stream's gravel (north row first), or null.
-        public float[,,] Paint(float[,] heights, float size, int alphaRes, float[] bed = null)
+        // bed: how much of each sample is a stream's gravel (north row first), or null. climate: of the tile whose south-west corner is at
+        // (x0, z0), or null; complete: false when it was missing somewhere (painted by height alone there).
+        public float[,,] Paint(float[,] heights, float size, int alphaRes, float[] bed, Biomes.Reader climate, float x0, float z0, out bool complete)
         {
+            complete = true;
             int res = heights.GetLength(0);
             float spacing = size / (res - 1);
             float[,,] a = Buffers.RentLayers(alphaRes, Layers);
@@ -75,7 +79,14 @@ namespace SP2TerrainDiffusion.Ground
                 float slope = Mathf.Sqrt(gx * gx + gz * gz);
 
                 Array.Clear(w, 0, w.Length);
-                Weights(h, slope, w);
+                Biomes.Climate c;
+                float px = x0 + fx * spacing, pz = z0 + fy * spacing;
+                if (climate != null && climate.At(px, pz, out c)) Weights(h, slope, Biomes.Grow(c, h), px, pz, w);
+                else
+                {
+                    complete = climate == null;
+                    Weights(h, slope, w);
+                }
                 float gravel = bed != null ? bed[(res - 1 - y) * res + x] : 0f;
                 if (gravel > 0f)
                 {
@@ -93,6 +104,43 @@ namespace SP2TerrainDiffusion.Ground
                 for (int l = 0; l < Layers; l++) a[ay, ax, l] = w[l] / sum;
             }
             return a;
+        }
+
+        // The layers by what grows there: forest floor under the woods, green or dry grass, bare earth, sand in the deserts, snow where it
+        // never melts; rock and cliff by the slope as below.
+        private void Weights(float h, float slope, Growth g, float x, float z, float[] w)
+        {
+            if (h < 0f)
+            {
+                Weights(h, slope, w);
+                return;
+            }
+            float steep = Smooth(rockSlope * 0.8f, rockSlope * 1.2f, slope), cliffy = Smooth(cliffSlope * 0.85f, cliffSlope * 1.15f, slope), flat = 1f - steep;
+            float coast = (1f - Smooth(beach * 0.5f, beach * 1.5f, h)) * (1f - g.Snow);
+            float snowy = g.Snow * (1f - cliffy);
+            w[snow] += snowy;
+            w[sand] += flat * coast * (1f - snowy);
+            float land = flat * (1f - coast) * (1f - snowy);
+            float wood = Biomes.Wooded(x, z, g.Trees), patch = Water.RiverCurrent.Noise(x / 170.0, z / 170.0, 71);
+            float woods = land * wood, open = land * (1f - wood);
+            // Under the trees: moss where it is humid, litter and earth where it is not.
+            float humid = 1f - Smooth(0.6f, 1.2f, g.Dry);
+            w[litter] += woods * (0.45f + 0.3f * humid);
+            w[moss] += woods * 0.3f * humid;
+            w[earth] += woods * (0.25f + 0.3f * (1f - humid)) ;
+            // In the open: grass as far as it covers, greener where it is humid and not cold.
+            float lush = (1f - Smooth(0.7f, 1.5f, g.Dry)) * Smooth(0f, 7f, g.Temp);
+            float cover = open * Mathf.Clamp01(g.Grass * 1.15f - 0.35f * (1f - g.Grass) * patch);
+            w[moss] += cover * (0.15f + 0.6f * lush);
+            w[grass] += cover * (0.85f - 0.6f * lush) * (0.75f + 0.25f * patch);
+            w[dirt] += cover * (0.85f - 0.6f * lush) * 0.25f * (1f - patch);
+            // Bare: sand in the warm deserts, stony earth elsewhere.
+            float bare = open - cover, dunes = Smooth(4f, 9f, g.Dry) * Smooth(6f, 14f, g.Temp) * (0.35f + 0.65f * Smooth(0.3f, 0.6f, patch));
+            w[sand] += bare * dunes;
+            w[earth] += bare * (1f - dunes) * 0.4f;
+            w[dirt] += bare * (1f - dunes) * 0.6f;
+            w[rock] += steep * (1f - cliffy) * (1f - snowy);
+            w[cliff] += cliffy * (1f - snowy);
         }
 
         private void Weights(float h, float slope, float[] w)

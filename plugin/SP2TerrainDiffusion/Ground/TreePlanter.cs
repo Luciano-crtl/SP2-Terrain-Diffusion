@@ -1,0 +1,149 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using SP2TerrainDiffusion.Water;
+using UnityEngine;
+
+namespace SP2TerrainDiffusion.Ground
+{
+    // Where the trees of a square of ground stand: a function of the world (the same trees every time), worked out on worker threads. No Unity
+    // objects here.
+    internal sealed class TreePlanter
+    {
+        public const float CellSize = 480f;      // m
+
+        internal struct Tree
+        {
+            public float X, Y, Z, Turn, Size;    // absolute m; radians; 0..1 in the model's range of sizes
+            public byte Kind;                    // TreeKind
+            public byte Pick;                    // which model of that kind
+        }
+
+        internal sealed class Cell
+        {
+            public Tree[] Trees;
+            public bool Fine, Climate;           // made on the 7.5 m ground; its climate was known
+        }
+
+        private readonly Biomes biomes;
+        private readonly IHeightField ground;
+        private readonly string blocks;
+        private readonly ConcurrentDictionary<long, float[]> levels = new ConcurrentDictionary<long, float[]>();   // water of the blocks; empty: only the sea
+
+        public TreePlanter(Biomes biomes, IHeightField ground, string worldFolder)
+        {
+            this.biomes = biomes;
+            this.ground = ground;
+            blocks = Path.Combine(worldFolder, "blocks");
+        }
+
+        // Square (a, b): x from a * CellSize, z from b * CellSize. perHectare: trees in a closed wood.
+        public Cell Plant(int a, int b, float perHectare)
+        {
+            Cell cell = new Cell { Climate = true };
+            Biomes.Reader climate = new Biomes.Reader(biomes);
+            List<Tree> trees = new List<Tree>();
+            int n = Mathf.Clamp(Mathf.RoundToInt(CellSize / (100f / Mathf.Sqrt(Mathf.Max(perHectare, 1f)))), 2, 120);
+            float step = CellSize / n;
+            for (int i = 0; i < n; i++)
+            for (int j = 0; j < n; j++)
+            {
+                long gx = (long)a * n + i, gz = (long)b * n + j;
+                float luck = RiverCurrent.Hash(gx, gz, 81);
+                float x = (a * CellSize) + (i + 0.1f + 0.8f * RiverCurrent.Hash(gx, gz, 82)) * step, z = (b * CellSize) + (j + 0.1f + 0.8f * RiverCurrent.Hash(gx, gz, 83)) * step;
+                float h = ground.Height(x, z);
+                if (!(h > 1.5f)) continue;
+                Biomes.Climate c;
+                if (!climate.At(x, z, out c))
+                {
+                    cell.Climate = false;
+                    cell.Trees = new Tree[0];
+                    return cell;
+                }
+                Growth g = Biomes.Grow(c, h);
+                // Closed woods where most of the land is wooded, loose ones where it is dry; a few trees alone in the open grass.
+                float chance = Mathf.Max(Biomes.Wooded(x, z, g.Trees) * (0.3f + 0.7f * Mathf.Min(g.Trees * 1.5f, 1f)), 0.035f * Mathf.Min(g.Trees * 4f, 1f));
+                if (luck >= chance) continue;
+                float sx = (ground.Height(x + 6f, z) - ground.Height(x - 6f, z)) / 12f, sz = (ground.Height(x, z + 6f) - ground.Height(x, z - 6f)) / 12f;
+                float slope = Mathf.Sqrt(sx * sx + sz * sz);
+                if (luck >= chance * (1f - Biomes.Smooth(0.6f, 1.1f, slope))) continue;
+                if (h < WaterAt(x, z) + 0.5f) continue;
+                TreeKind kind = KindAt(g, c, RiverCurrent.Hash(gx, gz, 84), h);
+                // Smaller towards the limits of where trees grow.
+                float size = RiverCurrent.Hash(gx, gz, 85) * (0.35f + 0.65f * Mathf.Min(g.Trees * 1.4f, 1f));
+                trees.Add(new Tree
+                {
+                    X = x, Y = h - 0.15f - 0.5f * Mathf.Min(slope, 1f), Z = z, Turn = RiverCurrent.Hash(gx, gz, 86) * 6.2831853f, Size = size, Kind = (byte)kind,
+                    Pick = (byte)(RiverCurrent.Hash(gx, gz, 87) * 255.99f),
+                });
+            }
+            cell.Trees = trees.ToArray();
+            return cell;
+        }
+
+        private static TreeKind KindAt(Growth g, Biomes.Climate c, float luck, float h)
+        {
+            if (luck > 0.985f) return TreeKind.Dead;
+            if (luck > 0.9f) return TreeKind.Bush;
+            luck /= 0.9f;
+            if (g.Temp > 20f && h < 40f && g.Dry < 2f && luck < 0.35f) return TreeKind.Palm;
+            // Conifers where it is cold, and some in dry mild places.
+            float conifers = 1f - Biomes.Smooth(3f, 13f, g.Temp);
+            conifers = Mathf.Max(conifers, 0.35f * Biomes.Smooth(1f, 1.8f, g.Dry) * (1f - Biomes.Smooth(14f, 19f, g.Temp)));
+            return luck < conifers ? TreeKind.Conifer : TreeKind.Broadleaf;
+        }
+
+        // ---- water (the blocks' 30 m levels with every river) ----
+
+        private float WaterAt(float x, float z)
+        {
+            int bi, bj;
+            BlockTerrain.BlockOf(x, z, out bi, out bj);
+            long key = ((long)bi << 32) ^ (uint)bj;
+            float[] w;
+            if (!levels.TryGetValue(key, out w)) w = levels.GetOrAdd(key, ReadLevels(bi, bj));
+            if (w.Length == 0) return 0f;
+            float s = BlockTerrain.Spacing, row = -z / s - (bi * BlockTerrain.Block - BlockTerrain.Block / 2), col = x / s - (bj * BlockTerrain.Block - BlockTerrain.Block / 2);
+            int i = Mathf.Clamp((int)row, 0, BlockTerrain.Block - 1), j = Mathf.Clamp((int)col, 0, BlockTerrain.Block - 1), k = i * BlockTerrain.Samples + j;
+            float a = row - i, b = col - j;
+            float top = w[k] + (w[k + 1] - w[k]) * b, low = w[k + BlockTerrain.Samples] + (w[k + BlockTerrain.Samples + 1] - w[k + BlockTerrain.Samples]) * b;
+            return top + (low - top) * a;
+        }
+
+        private float[] ReadLevels(int bi, int bj)
+        {
+            try
+            {
+                foreach (string kind in new[] { "w_", "v_" })
+                {
+                    string path = Path.Combine(blocks, kind + bi + "_" + bj + ".f32");
+                    if (!File.Exists(path)) continue;
+                    byte[] data = Buffers.ReadFile(path);
+                    int n = BlockTerrain.Samples * BlockTerrain.Samples;
+                    float[] w = data.Length == n * 4 ? new float[n] : new float[0];
+                    if (w.Length > 0) Buffer.BlockCopy(data, 0, w, 0, data.Length);
+                    Buffers.ReturnBytes(data);
+                    return w;
+                }
+            }
+            catch (Exception e)
+            {
+                Log.Warn("[TREES] reading the water of block (" + bi + "," + bj + "): " + e.Message);
+            }
+            return new float[0];
+        }
+
+        // Keeps the water of the blocks near p.
+        public void Trim(Vector2 p, float radius)
+        {
+            float size = BlockTerrain.Block * BlockTerrain.Spacing;
+            foreach (long key in levels.Keys)
+            {
+                float x = (int)(uint)key * size, z = -(int)(key >> 32) * size;
+                float[] gone;
+                if (Mathf.Abs(x - p.x) > radius + size || Mathf.Abs(z - p.y) > radius + size) levels.TryRemove(key, out gone);
+            }
+        }
+    }
+}

@@ -26,7 +26,7 @@ namespace SP2TerrainDiffusion.Backend
             Failed,
         }
 
-        private const int Api = 13;   // 2: /lowres (P5); 3: world settings and reserved zones (P6); 4: /map/tile (world map); 5: model input layer, /map/probe; 6: hydrology (P7); 7: regions, river lines (P8); 8: w_ files, the levels with the narrow rivers; 9: /fine (TerrainSR), the decoder setting; 10: /fine with the 15 m ground, g_ files (P10); 11: gullies on /world/open; 12: riverSize, basins layer (P11); 13: activity on /health (P14)
+        private const int Api = 14;   // 2: /lowres (P5); 3: world settings and reserved zones (P6); 4: /map/tile (world map); 5: model input layer, /map/probe; 6: hydrology (P7); 7: regions, river lines (P8); 8: w_ files, the levels with the narrow rivers; 9: /fine (TerrainSR), the decoder setting; 10: /fine with the 15 m ground, g_ files (P10); 11: gullies on /world/open; 12: riverSize, basins layer (P11); 13: activity on /health (P14); 14: /climate, biomes layer (P15)
         private const float RetryAfterFailure = 15f;
 
         public static Phase State { get; private set; }

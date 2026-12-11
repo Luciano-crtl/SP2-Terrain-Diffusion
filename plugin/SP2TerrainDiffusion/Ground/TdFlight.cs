@@ -142,6 +142,7 @@ namespace SP2TerrainDiffusion.Ground
                     StopWater();
                 }
             }
+            TickTrees(haveCamera, camera);
             if (current != null && haveCamera)
             {
                 try
@@ -191,6 +192,59 @@ namespace SP2TerrainDiffusion.Ground
                 WindHeightmapFeeder.Tick(Field);
             }
             ThermalSpawner.Tick(test);
+        }
+
+        // ---- trees (P15); the instancer's types stay in TreeStreamer ----
+
+        private static TreeStreamer trees;
+        private static bool treesFailed;
+
+        public static TreeStreamer Trees => trees;
+
+        private static void TickTrees(bool haveCamera, Vector2 camera)
+        {
+            if (streamer == null || treesFailed) return;
+            if (!TdConfig.TreesEnabled.Value)
+            {
+                if (trees != null) StopTrees();
+                return;
+            }
+            if (!haveCamera) return;
+            try
+            {
+                if (trees == null)
+                {
+                    TerrainLook.Ensure();   // reads the models too
+                    trees = TreeStreamer.Create(streamer, WorldStore.FolderOf(world.Id), root);
+                    if (trees == null)
+                    {
+                        treesFailed = true;
+                        return;
+                    }
+                }
+                trees.Tick(camera);
+            }
+            catch (Exception e)
+            {
+                Log.Error("[TREES] stopped: " + e);
+                treesFailed = true;
+                StopTrees();
+            }
+        }
+
+        private static void StopTrees()
+        {
+            TreeStreamer t = trees;
+            trees = null;
+            if (t == null) return;
+            try
+            {
+                t.Dispose();
+            }
+            catch (Exception e)
+            {
+                Log.Warn("[TREES] taking the trees away: " + e.Message);
+            }
         }
 
         private static float CameraHeight()
@@ -490,6 +544,8 @@ namespace SP2TerrainDiffusion.Ground
             int n = 0;
             int waterInputs = StopWater();
             StopRivers();
+            StopTrees();
+            treesFailed = false;
             if (testLake)
             {
                 try

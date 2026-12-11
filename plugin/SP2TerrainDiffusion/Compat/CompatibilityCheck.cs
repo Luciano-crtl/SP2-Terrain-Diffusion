@@ -93,6 +93,15 @@ namespace SP2TerrainDiffusion.Compat
                 Property(Find(game, "Assets.Scripts.GameWorld"), "FloatingOriginOffset");
                 MethodNamed(Find(game, "JBooth.MicroSplat.MicroSplatTerrain"), "Sync");
 
+                // Trees (P15): the game's instancer, compiled against.
+                Type instancer = Find(game, "GPUInstancerPro.GPUICoreAPI");
+                MethodNamed(instancer, "RegisterRenderer");
+                MethodNamed(instancer, "SetTransformBufferData");
+                MethodNamed(instancer, "SetInstanceCount");
+                MethodNamed(instancer, "DisposeRenderer");
+                MethodNamed(Find(game, "GPUInstancerPro.GPUITransformBufferUtility"), "ApplyMatrixOffsetToTransforms");
+                MethodNamed(Find(game, "GPUInstancerPro.TerrainModule.GPUITreeManager"), "GetPrototype");
+
                 // Wind: the slope-wind heightmap we replace, thermals, and the query used by the probes.
                 Type heightmap = Find(game, "Assets.Scripts.Environment.Wind.WindHeightmapSource");
                 FieldAny(heightmap, "<HeightmapData>k__BackingField");

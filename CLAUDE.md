@@ -59,6 +59,7 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   `GroundData` (`LowGridStore` 65²/bloco, `HybridMask`, `StreamField`), `Splat` (altura/declive -> layers), `BlockTerrain`
   (blocos 513² float32) + `SpawnInfo`, `TestTerrain`, `TerrainLook` (MicroSplat do `SPNIsland`), `GameTerrainRegistry`
   (`ProximityLoader.Terrains` + eventos Loaded/Unloaded por reflection), `SpawnGuard`.
+- `Ground/` (P15) `Biomes`, `TreeModels`, `TreePlanter`, `TreeStreamer`; `Buffers` (vetores reaproveitados), `DetailDistances`, `TilePicture`.
 - `Wind/` `WindHeightmapFeeder` (janela móvel do slope wind, troca por reflection, libera 3 frames depois; `OursInstalled`),
   `ThermalSpawner`, `WindProbe`.
 - `Water/` `RiverStreamer` (fitas dos rios, só quando o Crest não tem níveis), `CrestWater` (`LevelLodInput` do Crest em modo Texture, por reflection), `WaterStreamer` (água elevada dos
@@ -614,6 +615,25 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
     vetores guardados); correnteza 2,4 -> 0,17; água de um bloco 4 -> 0; janela do vento 4 -> 0. Saídas idênticas, também com 4 threads.
   - Saias: triângulos e normais feitos uma vez por resolução. Essa parte e os envios à Unity só compilam (não rodam fora do jogo).
   - Log: `hitches>16ms n (m in a garbage collection; k collection(s) in all)` na linha `[STREAM] tiles`: confirma a causa no jogo.
+- P14.1 no voo de 11/12: pausas > 80 ms em 7 de 35 períodos com tiles novos (antes 35 de 90), todas as 7 durante uma coleta: causa confirmada.
+- P15 biomas e teste das árvores (11/12/2026): **regras, plantio e pintura testados no Mono do jogo fora dele, com arquivos reais; instalado, nada
+  visto no jogo**. O desenho das árvores (GPU Instancer) só compila. Servidor 0.23.0, API 14, `GENERATOR` igual (nada é refeito). 78 testes.
+  - `sp2td/biomes.py` = `Ground/Biomes.cs` (mudar juntos; `tests/biome_cases.json`): linha das árvores (estação de 94 dias com média de 6,4 °C,
+    Körner e Paulsen 2004), aridez de Holdridge (árvores caem à metade em 1,2, capim em 6), neve permanente (Ohmura 1992). 10 biomas.
+  - Clima = mapa grosso já em disco (`worlds/<id>/map/<digest>/c_u_v.npy`, 48² células); o plugin lê direto ou pede `/climate?world&u&v` (404 =
+    em fila). Interpolação bilinear + ruído só no plugin (`Reader.At`, `natural`), então o mapa difere até ~1 km nos limites.
+  - `Splat.Paint` pinta pelo clima ([Splat] Biomes): chão de mata, capim verde ou seco, areia, terra, neve. 16 ms por tile em worker (antes 5).
+    Tile pintado sem clima (`NoClimate`) é refeito quando ele chega. `Biomes.Wooded` (bosques e clareiras) serve à textura e às árvores.
+  - Mapa: camada "Biomes" com legenda; `/map/probe` dá `biome`.
+  - Árvores: `TreeModels` (modelos e tamanhos do `GPUITreeManager` do prefab da SPNIsland), `TreePlanter` (quadrados de 480 m, função do mundo,
+    ~1,5 ms cada em worker), `TreeStreamer` (um renderizador por modelo; listas de matrizes montadas em worker; origem flutuante por
+    `ApplyMatrixOffsetToTransforms`). Só onde o bloco de 30 m está na memória; refeito quando chega o chão de 7,5 m. Sem colisão.
+    Config `[Trees]` (3 km, 40 por hectare) e seção Trees no painel de voo. ~100 mil árvores em floresta fechada com o padrão.
+  - Logs: `[BIOME] climate of the ground: first unit ...`, `[TREES] n tree model(s) ...` (nomes, alturas, triângulos), `[TREES] first n trees handed ...`,
+    `[TREES] n trees in m squares; ... main thread x ms`.
+  - Falta: matas ciliares em áreas secas, colisão, arbustos e capim, textura das saias pelo bioma.
+  - Teste no jogo, New World 2 (X, Z em km): floresta tropical (0, 92); savana (−15, 138); taiga (154, 15); tundra e neve (46, 15);
+    semideserto (−61, 15). FPS com Trees ligado e desligado.
 - Desligamentos do PC: cortes de energia (Kernel-Power 41, BugcheckCode 0) com o modelo na GPU, um deles com o jogo fechado.
   Mais um em 10/12 11:51, com o fp8 emulado na GPU (picos de 387 W).
   Outro em 10/12 18:14: treino curto na GPU (média 97 W, pico 242 W) com a CPU ocupada pela compilação do MIGraphX.

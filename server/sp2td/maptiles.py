@@ -34,7 +34,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 from scipy import ndimage
 
-from . import blocks, drainage, geology, hydrology, valleys
+from . import biomes, blocks, drainage, geology, hydrology, valleys
 from .fastnoise import fbm
 from .noise import smoothstep
 from .pipeline import CELL_PX
@@ -46,7 +46,7 @@ LOWRES_LEVELS = 3
 COARSE_LEVELS = 8
 UNIT = 48  # coarse cells per side of a "mapcoarse" job
 QUALITY = ("outline", "coarse", "lowres", "full")
-LAYERS = ("terrain", "plates", "input", "geology", "water", "basins")
+LAYERS = ("terrain", "plates", "input", "geology", "water", "basins", "biomes")
 WATER_LEVELS = 6  # the map asks for hydrology tiles up to this level (one tile = 48 x 48 coarse cells)
 BASIN_LEVELS = 7  # ... and up to this one for the basins, which are seen from afar
 PLAN_LEVELS = 3  # the map asks for the regions' plans up to this level (a region is 123 km and costs ~10 s of GPU)
@@ -289,9 +289,11 @@ def render(server, w, layer: str, level: int, tx: int, ty: int) -> dict:
         img = satellite(elev, temp, prec, pixel_m, level)  # replaced below where the hydrology is known
     else:
         img = satellite(elev, temp, prec, pixel_m, level)
+        if layer == "biomes":
+            img = biomes_image(w, ii, jj, elev, img, pixel_m, level)
     water_q = 0
-    if layer in ("terrain", "water", "basins") and getattr(w, "hydro", None) is not None and level <= COARSE_LEVELS:
-        img, water_q = water_overlay(server, w, layer, level, tx, ty, ii, jj, img, elev, quality, pixel_m)
+    if layer in ("terrain", "water", "basins", "biomes") and getattr(w, "hydro", None) is not None and level <= COARSE_LEVELS:
+        img, water_q = water_overlay(server, w, "terrain" if layer == "biomes" else layer, level, tx, ty, ii, jj, img, elev, quality, pixel_m)
         queued += water_q
 
     worst = int(quality.min())
@@ -394,6 +396,41 @@ def _outline(w, level, tx, ty):
     return out
 
 
+def climate_at(w, fi: np.ndarray, fj: np.ndarray):
+    """The coarse map's climate at places given in cells (cell centres at whole numbers), bilinear: yearly mean temperature
+    brought down to sea level (C), standard deviation of the months (C), rain (mm), its variability (%). NaN where the coarse
+    map is not made yet. The plugin does the same with the units of /climate."""
+    out = np.full((4,) + fi.shape, np.nan)
+    i0, i1 = int(np.floor(fi.min())), int(np.floor(fi.max())) + 2
+    j0, j1 = int(np.floor(fj.min())), int(np.floor(fj.max())) + 2
+    u0, u1, v0, v1 = i0 // UNIT, (i1 - 1) // UNIT, j0 // UNIT, (j1 - 1) // UNIT
+    if (u1 - u0 + 1) * (v1 - v0 + 1) > 400:
+        return out
+    mosaic = np.full((4, (u1 - u0 + 1) * UNIT, (v1 - v0 + 1) * UNIT), np.nan)
+    for u in range(u0, u1 + 1):
+        for v in range(v0, v1 + 1):
+            a = w.map.unit(u, v)
+            if a is not None:
+                mosaic[:, (u - u0) * UNIT:(u - u0 + 1) * UNIT, (v - v0) * UNIT:(v - v0 + 1) * UNIT] = (
+                    a[1] + biomes.LAPSE * np.maximum(a[0], 0.0), a[4] / 100.0, a[2], a[5])
+    at = [fi - u0 * UNIT, fj - v0 * UNIT]
+    for k in range(4):
+        out[k] = ndimage.map_coordinates(mosaic[k], at, order=1, mode="nearest", cval=np.nan)
+    return out
+
+
+def biomes_image(w, ii, jj, elev, img, pixel_m: float, level: int) -> np.ndarray:
+    """The biomes on land, over the satellite picture where there is no climate yet and in the water."""
+    sea, tstd, rain, cv = climate_at(w, ii / CELL_PX - 0.5, jj / CELL_PX - 0.5)
+    known = np.isfinite(sea) & (elev > 0.0)
+    if not known.any():
+        return img
+    temp = np.where(known, sea - biomes.LAPSE * np.maximum(elev, 0.0), 10.0)
+    g = biomes.growth(temp, np.where(known, tstd, 5.0), np.where(known, rain, 800.0), np.where(known, cv, 30.0))
+    rgb = biomes.COLOURS[biomes.classes(temp, g)] * (0.55 + 0.6 * hillshade(elev, pixel_m, level)[..., None])
+    return np.where(known[..., None], np.clip(rgb, 0, 255), img).astype(np.uint8)
+
+
 def _upsample(g: np.ndarray, step: int) -> np.ndarray:
     """Grid sampled at pixel corners every `step` px -> TILE x TILE pixel centres."""
     c = (np.arange(TILE, dtype=np.float64) + 0.5) / step
@@ -489,6 +526,21 @@ def input_image(w, level: int, tx: int, ty: int) -> np.ndarray:
     return np.clip(img, 0, 255).astype(np.uint8)
 
 
+def ground_height(w, x: float, z: float) -> float:
+    """The generated height at (x, z) metres: the block's, else the coarse map's mean."""
+    i, j = -z / w.spacing, x / w.spacing
+    bi, bj = (int(np.floor((k + blocks.BLOCK / 2) / blocks.BLOCK)) for k in (i, j))
+    if w.store.has(bi, bj):
+        i0, j0 = blocks.origin(bi, bj)
+        b = w.map.block(w.store, "full", bi, bj)
+        if b is not None:
+            return float(np.asarray(b)[int(np.clip(round(i - i0), 0, blocks.BLOCK)), int(np.clip(round(j - j0), 0, blocks.BLOCK))])
+    n = CELL_PX
+    ci, cj = int(np.floor(i / n)), int(np.floor(j / n))
+    a = w.map.unit(ci // UNIT, cj // UNIT)
+    return 0.0 if a is None else float(a[0][ci % UNIT, cj % UNIT])
+
+
 def probe(w, x: float, z: float) -> dict:
     """What the model input view shows at game position (x, z) metres: the cell and its conditioning elevation; the
     rock there (every unit level); and the cell's hydrology when its tile is computed."""
@@ -499,6 +551,13 @@ def probe(w, x: float, z: float) -> dict:
     out = {"cell": [ci, cj], "cellKm": cs / 1000.0, "inputM": round(e, 1),
            "modelValue": round(float(np.sign(e) * np.sqrt(abs(e))), 3), "rock": geology.NAMES[rock],
            "rockIndex": rock}
+    sea, tstd, rain, cv = (float(a[0]) for a in climate_at(w, np.array([-z / cs - 0.5]), np.array([x / cs - 0.5])))
+    if np.isfinite(sea):
+        height = ground_height(w, x, z)
+        temp = sea - biomes.LAPSE * max(height, 0.0)
+        g = biomes.growth(temp, tstd, rain, cv)
+        out["biome"] = {"name": biomes.NAMES[int(biomes.classes(temp, g))], "tempC": round(temp, 1), "rainMm": round(rain),
+                        "trees": round(float(g["trees"]), 3), "grass": round(float(g["grass"]), 3), "heightM": round(height)}
     if getattr(w, "hydro", None) is not None:
         t = w.hydro.tile(hydrology.tile_of(ci), hydrology.tile_of(cj))
         if t is not None:

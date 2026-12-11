@@ -62,6 +62,14 @@ namespace SP2TerrainDiffusion.Ground
             {
                 GameObject prefab = request.asset as GameObject;
                 request = null;
+                try
+                {
+                    TreeModels.Capture(prefab);
+                }
+                catch (Exception e)
+                {
+                    Log.Warn("[TREES] the game's trees can't be read: " + e);
+                }
                 MicroSplatTerrain source = prefab == null ? null : prefab.GetComponentsInChildren<MicroSplatTerrain>(true)
                     .Where(IsSp2Tile)
                     .OrderByDescending(m => m.terrain.terrainData.heightmapResolution)

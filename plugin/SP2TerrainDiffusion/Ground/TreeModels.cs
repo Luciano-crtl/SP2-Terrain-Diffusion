@@ -1,0 +1,129 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using Assets.Scripts.Environment.Vegetation;
+using GPUInstancerPro;
+using GPUInstancerPro.TerrainModule;
+using UnityEngine;
+
+namespace SP2TerrainDiffusion.Ground
+{
+    internal enum TreeKind { Broadleaf, Conifer, Palm, Bush, Dead }
+
+    // The game's own trees, from the island prefab TerrainLook also uses: each model with the settings its GPU Instancer manager draws it with
+    // (distant billboards included) and the sizes it is planted in there. Kept for the whole session.
+    internal static class TreeModels
+    {
+        internal sealed class Model
+        {
+            public string Name;
+            public TreeKind Kind;
+            public GPUIPrototype Source;     // the game's; never changed
+            public Vector3 PrefabScale = Vector3.one;
+            public float Height;             // m, at scale 1
+            public float Width0 = 0.9f, Width1 = 1.1f, Height0 = 0.9f, Height1 = 1.1f;
+            public int Planted;              // how many the island has
+        }
+
+        public static readonly List<Model> Models = new List<Model>();
+        public static GPUIProfile Profile;
+
+        public static void Capture(GameObject prefab)
+        {
+            if (Models.Count > 0 || prefab == null) return;
+            foreach (GPUITreeManager manager in prefab.GetComponentsInChildren<GPUITreeManager>(true))
+            {
+                if (Profile == null) Profile = manager.defaultProfile;
+                for (int i = 0; i < manager.GetPrototypeCount(); i++)
+                {
+                    GPUIPrototype p = manager.GetPrototype(i);
+                    if (p != null && p.isEnabled && p.prefabObject != null) Add(p);
+                }
+            }
+            string from = "the island's tree manager";
+            if (Models.Count == 0)
+            {
+                from = "the island's terrains";
+                foreach (Terrain t in prefab.GetComponentsInChildren<Terrain>(true))
+                    if (t.terrainData != null)
+                        foreach (TreePrototype p in t.terrainData.treePrototypes)
+                            if (p.prefab != null) Add(new GPUIPrototype(p.prefab, null));
+            }
+            if (Models.Count == 0)
+            {
+                Log.Warn("[TREES] no tree models in the game's island prefab: no trees");
+                return;
+            }
+            Sizes(prefab);
+            CultureInfo inv = CultureInfo.InvariantCulture;
+            Log.Info("[TREES] " + Models.Count + " tree model(s) from " + from + ": " + string.Join("; ", Models.Select(m => m.Name + " (" + m.Kind + ", " +
+                     m.Height.ToString("0.#", inv) + " m, x" + m.Height0.ToString("0.0", inv) + ".." + m.Height1.ToString("0.0", inv) + ", " + m.Planted + " planted, " +
+                     LodText(m.Source.prefabObject) + (m.Source.isGenerateBillboard ? ", billboard" + (m.Source.billboardAsset != null ? "" : " made in game") : "") + ")")));
+        }
+
+        private static void Add(GPUIPrototype p)
+        {
+            if (Models.Any(m => m.Source.prefabObject == p.prefabObject)) return;
+            string name = p.prefabObject.name;
+            Models.Add(new Model { Name = name, Kind = KindOf(name), Source = p, PrefabScale = p.prefabObject.transform.localScale, Height = HeightOf(p.prefabObject) });
+        }
+
+        private static TreeKind KindOf(string name)
+        {
+            string n = name.ToLowerInvariant();
+            if (n.Contains("dead") || n.Contains("stump")) return TreeKind.Dead;
+            if (n.Contains("bush") || n.Contains("shrub") || n.Contains("fern")) return TreeKind.Bush;
+            if (n.Contains("palm")) return TreeKind.Palm;
+            foreach (string k in new[] { "conifer", "pine", "spruce", "fir", "cedar", "larch", "cypress" })
+                if (n.Contains(k)) return TreeKind.Conifer;
+            return TreeKind.Broadleaf;
+        }
+
+        private static float HeightOf(GameObject prefab)
+        {
+            TreeColliderData c = prefab.GetComponent<TreeColliderData>();
+            float h = 0f;
+            foreach (MeshFilter f in prefab.GetComponentsInChildren<MeshFilter>(true))
+                if (f.sharedMesh != null) h = Mathf.Max(h, f.sharedMesh.bounds.max.y * f.transform.lossyScale.y);
+            return h > 0f ? h : c != null ? c.Height : 0f;
+        }
+
+        private static string LodText(GameObject prefab)
+        {
+            LODGroup g = prefab.GetComponent<LODGroup>();
+            int tris = 0;
+            foreach (MeshFilter f in prefab.GetComponentsInChildren<MeshFilter>(true))
+                if (f.sharedMesh != null)
+                    for (int s = 0; s < f.sharedMesh.subMeshCount; s++) tris = Mathf.Max(tris, (int)(f.sharedMesh.GetIndexCount(s) / 3));
+            return (g != null ? g.lodCount : 1) + " LOD, up to " + tris + " triangles";
+        }
+
+        // The sizes and numbers the game plants them in.
+        private static void Sizes(GameObject prefab)
+        {
+            Dictionary<GameObject, Model> by = Models.ToDictionary(m => m.Source.prefabObject);
+            foreach (Terrain t in prefab.GetComponentsInChildren<Terrain>(true))
+            {
+                if (t.terrainData == null) continue;
+                TreePrototype[] kinds = t.terrainData.treePrototypes;
+                if (kinds.Length == 0) continue;
+                TreeInstance[] trees = t.terrainData.treeInstances;
+                foreach (TreeInstance tree in trees)
+                {
+                    Model m;
+                    if (tree.prototypeIndex >= kinds.Length || kinds[tree.prototypeIndex].prefab == null || !by.TryGetValue(kinds[tree.prototypeIndex].prefab, out m)) continue;
+                    if (m.Planted++ == 0)
+                    {
+                        m.Width0 = m.Width1 = tree.widthScale;
+                        m.Height0 = m.Height1 = tree.heightScale;
+                    }
+                    m.Width0 = Mathf.Min(m.Width0, tree.widthScale);
+                    m.Width1 = Mathf.Max(m.Width1, tree.widthScale);
+                    m.Height0 = Mathf.Min(m.Height0, tree.heightScale);
+                    m.Height1 = Mathf.Max(m.Height1, tree.heightScale);
+                }
+            }
+        }
+    }
+}
