@@ -559,6 +559,27 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
     Bacias maiores que a janela podem ter uma divisa reta falsa.
   - Medido: 1º bloco de um mundo novo 93 s (antes ~70 s); mapa grosso do 1º tile 11 s. Emendas: alturas <= 0,2 mm, água 1 amostra de 15 mil.
   - Teste no jogo: tecla M, Basins e Water; teleportar a um rio de mais de 500 m³/s; o rio segue inteiro? a trincheira incomoda? River size 2.
+- P12 correnteza, espuma, ilhas e poços (11/12/2026): **servidor testado na CPU com blocos e rede reais; plugin só compilado** (o cálculo
+  `RiverCurrent.cs` rodou fora do jogo com rios reais). Servidor 0.21.0, API 12, `GENERATOR` "p11.0" (blocos continuam), `FINE_VERSION` "5" (só o
+  chão de 7,5 m é refeito).
+  - Fonte: Peytavie et al. 2019, "Procedural Riverscapes" (tipos de Rosgen). Não usados: nickmcd (partículas sorteadas, sem emenda) e
+    filthynobleman/river-generator (um rio aleatório num plano; sem licença).
+  - `fineriver.courses`: 12 colunas por ponto. Fundo `POOL`/`RIFFLE` pela mesma fase dos meandros (fundo nas curvas, raso entre elas), largura
+    variável, queda da água concentrada nos rasos (`_steps`), fundo mais cavado por fora da curva (`SCOUR`), ilhas (`_islands`: rios de 70 m ou
+    mais com declive até 0,6 %; duas fileiras a partir de 140 m). `Field.shore` = distância à margem sem as ilhas. Nas bordas dos blocos tudo volta ao original.
+  - Só com TerrainSR. Sem ele o rio de 30 m não muda.
+  - Medido em ~50 unidades: leito seco 0,03 %, água fora do leito 0,04 % da área; emendas 0,0; 0,6–1,0 s de CPU por unidade.
+  - `blocks/c_u_v.bin` = curvas da unidade em px a partir da sua 1ª amostra (formato de `pack_lines`, com 16 px de folga).
+  - Plugin `Water/RiverCurrent.cs` (só números: velocidade de Manning pela largura e declive, espuma pelo declive com ruído) e `FlowStreamer.cs`
+    (`FlowLodInput` RGHalf e `FoamLodInput` RHalf, um por quadrante de 30 m a partir do `r_` e um por unidade a partir do `c_`; ligados com o chão).
+    Mundos já gerados têm correnteza sem refazer nada. Config `[Current]`.
+  - Crest: `FlowTexture` pede `NegativeValues`; `FoamTexture` multiplica pelo passo de tempo (nomes conferidos em `resources.assets`), então a espuma
+    estabiliza em força ÷ `FoamFadeRate`. Nada no jogo usa a correnteza para empurrar peças.
+  - Medido fora do jogo: 99,4 % dos pontos correm rio abaixo; 0,45–3,4 m/s; 2–16 ms por quadrado em worker; espuma em ~7 % dos rios.
+  - Logs: `[CURRENT] current x1, foam x1.5; Crest's flow on (...)`, `[CURRENT] first river current: ...`, `[CURRENT] current in n square(s) ...`.
+  - Teste no jogo: voar baixo num rio: as ondulações descem? há espuma nos trechos íngremes? demais ou de menos (`[Current] Foam`)? FPS com
+    `[Current] Enabled` ligado/desligado; com TerrainSR, ilhas e cor do fundo num rio de 100 m ou mais.
+  - Ideia em aberto: chão de ~1,9 m só em volta dos rios e perto do avião (cascatas e riachos na largura real).
 - Desligamentos do PC: cortes de energia (Kernel-Power 41, BugcheckCode 0) com o modelo na GPU, um deles com o jogo fechado.
   Mais um em 10/12 11:51, com o fp8 emulado na GPU (picos de 387 W).
   Outro em 10/12 18:14: treino curto na GPU (média 97 W, pico 242 W) com a CPU ocupada pela compilação do MIGraphX.

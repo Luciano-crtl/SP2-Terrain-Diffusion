@@ -25,6 +25,15 @@ namespace SP2TerrainDiffusion
         public static ConfigEntry<float> WaterLogSeconds;
         public static ConfigEntry<bool> WaterPrecise;
 
+        // ---- The rivers' current and foam ----
+        public static ConfigEntry<bool> FlowEnabled;
+        public static ConfigEntry<float> FlowRadiusKm;
+        public static ConfigEntry<float> FlowSpeed;
+        public static ConfigEntry<float> FlowMaxSpeed;
+        public static ConfigEntry<float> FoamStrength;
+        public static ConfigEntry<float> FoamFromSlope;
+        public static ConfigEntry<float> FoamFullSlope;
+
         // ---- Rivers (the narrow ones; ribbons of ours when Crest's levels are off) ----
         public static ConfigEntry<bool> RiversEnabled;
         public static ConfigEntry<float> RiversRadiusKm;
@@ -186,6 +195,25 @@ namespace SP2TerrainDiffusion
             WaterPrecise = config.Bind("Water", "PreciseHeights", true,
                 "Crest keeps water heights as 32-bit floats while our lakes are around. With its usual 16 bits a lake at 3000 m is off by up " +
                 "to a metre. Costs some video memory.");
+
+            FlowEnabled = config.Bind("Current", "Enabled", true,
+                "The rivers near the camera flow: the water's ripples and foam run downstream, faster where the river is steep, with white water on " +
+                "rapids. Only to look at, nothing drifts with it. Needs the game's \"Rivers and waves\" setting and water quality Medium or better.");
+            FlowRadiusKm = config.Bind("Current", "RadiusKm", 6f,
+                new ConfigDescription("Rivers closer than this to the camera get their current (only on the 30 m ground tiles and finer).",
+                    new AcceptableValueRange<float>(1f, 20f)));
+            FlowSpeed = config.Bind("Current", "Speed", 1f,
+                new ConfigDescription("Multiplies the speed the river has by its water and slope (Manning's formula; mostly 0.5 to 3 m/s).",
+                    new AcceptableValueRange<float>(0f, 5f)));
+            FlowMaxSpeed = config.Bind("Current", "MaxSpeed", 5f,
+                new ConfigDescription("Fastest current (m/s). The ripples smear when it is very fast.", new AcceptableValueRange<float>(0.5f, 15f)));
+            FoamStrength = config.Bind("Current", "Foam", 1.5f,
+                new ConfigDescription("Foam made every second on the steepest water (0 = none). It needs the game's foam setting.",
+                    new AcceptableValueRange<float>(0f, 10f)));
+            FoamFromSlope = config.Bind("Current", "FoamFromSlope", 0.006f,
+                new ConfigDescription("Slope of the water (m per m) from which a river has some foam.", new AcceptableValueRange<float>(0f, 0.5f)));
+            FoamFullSlope = config.Bind("Current", "FoamFullSlope", 0.035f,
+                new ConfigDescription("Slope from which it is white all over.", new AcceptableValueRange<float>(0.001f, 1f)));
 
             RiversEnabled = config.Bind("Rivers", "Enabled", true,
                 "The rivers under 90 m wide, near the camera: in the game's water like the lakes, or as plain ribbons (nothing floats on " +

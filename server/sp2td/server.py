@@ -42,7 +42,7 @@ from . import autoencoder, backend_onnx, backend_torch, blocks, cpu, drainage, g
 from .pipeline import Layout, make_pipeline_class
 from .settings import WorldSettings
 
-VERSION = "0.20.0"
+VERSION = "0.21.0"
 API = 12
 log = logging.getLogger("sp2td")
 
@@ -445,7 +445,7 @@ class Server:
             with self.cond:
                 if self.world is not w:
                     raise WorldClosed("the world was closed while generating")
-                w.store.write_fine(job.bi, job.bj, h, h15, levels)
+                w.store.write_fine(job.bi, job.bj, h, h15, levels, unit.river_bytes())
         with self.done_lock:
             self.stats["fine"] = self.stats.get("fine", 0) + 1
             self.stats["fineSeconds"] = round(self.stats.get("fineSeconds", 0.0) + gpu, 3)

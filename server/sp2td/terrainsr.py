@@ -29,7 +29,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import SERVER_ROOT, blocks, fineriver, gullies, models
+from . import SERVER_ROOT, blocks, fineriver, gullies, models, valleys
 
 UNIT = 128  # native px along a unit
 SUB = 4  # fine samples per native px
@@ -266,12 +266,17 @@ class Unit:
             o = blocks.origin(bi, bj)
             curves.append(fineriver.courses(a, h, *o, spacing, seed, vertical))
             straight.append(fineriver.straight(a, *o))
-        none = [np.zeros((0, 8))]
+        none = [np.zeros((0, fineriver.COLUMNS))]
         self.curves = np.concatenate(curves + none)
         old = fineriver.Field(np.concatenate(straight + none), i0 - EDGE, j0 - EDGE, 1, CELLS, spacing, vertical)
         self.lake = fineriver.lakes(ground, levels, old)
         new = fineriver.Field(self.curves, i0 - EDGE, j0 - EDGE, 1, CELLS, spacing, vertical)
         self.ground = fineriver.without_rivers(ground, old, new, self.lake)  # what the network enlarges
+
+    def river_bytes(self) -> bytes | None:
+        """The rivers' curves in and near the unit, for the game (blocks.write_fine)."""
+        lines = fineriver.lines_near(self.curves, *origin(self.u, self.v), UNIT)
+        return valleys.pack_lines(lines, 1.0) if lines else None  # their levels are exaggerated already
 
     def field(self, sub: int) -> "fineriver.Field":
         return fineriver.Field(self.curves, *origin(self.u, self.v), sub, UNIT * sub + 1, self.spacing, self.vertical)

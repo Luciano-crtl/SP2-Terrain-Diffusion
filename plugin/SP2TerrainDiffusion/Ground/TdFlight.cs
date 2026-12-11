@@ -32,6 +32,7 @@ namespace SP2TerrainDiffusion.Ground
         private static Streamer streamer;
         private static WaterStreamer water;
         private static RiverStreamer rivers;
+        private static FlowStreamer current;
         private static bool testLake;
         private static GameObject root;
         private static readonly List<TerrainData> testDatas = new List<TerrainData>();
@@ -139,6 +140,18 @@ namespace SP2TerrainDiffusion.Ground
                 {
                     Log.Error("[WATER] raised water stopped: " + e);
                     StopWater();
+                }
+            }
+            if (current != null && haveCamera)
+            {
+                try
+                {
+                    current.Tick(camera);
+                }
+                catch (Exception e)
+                {
+                    Log.Error("[CURRENT] stopped: " + e);
+                    StopCurrent();
                 }
             }
             if (rivers != null && haveCamera)
@@ -308,6 +321,16 @@ namespace SP2TerrainDiffusion.Ground
                 Log.Error("[WATER] raised water is off: " + e);
                 water = null;
             }
+            if (water == null || !TdConfig.RiversEnabled.Value || !TdConfig.FlowEnabled.Value) return;
+            try
+            {
+                current = new FlowStreamer(WorldStore.FolderOf(world.Id), streamer, mask, root.transform, world.RiverSize);
+            }
+            catch (Exception e)
+            {
+                Log.Error("[CURRENT] the rivers stand still: " + e);
+                current = null;
+            }
         }
 
         private static void StopRivers()
@@ -323,8 +346,22 @@ namespace SP2TerrainDiffusion.Ground
             rivers = null;
         }
 
+        private static void StopCurrent()
+        {
+            try
+            {
+                if (current != null) current.Dispose();
+            }
+            catch (Exception e)
+            {
+                Log.Warn("[CURRENT] freeing the current: " + e.Message);
+            }
+            current = null;
+        }
+
         private static int StopWater()
         {
+            StopCurrent();
             int n = 0;
             try
             {

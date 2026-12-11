@@ -119,6 +119,13 @@ namespace SP2TerrainDiffusion.Compat
                 Property(waterRenderer, "SeaLevel");
                 Property(waterRenderer, "AnimatedWavesLod");
                 Property(waterRenderer, "DepthLod");
+                Property(waterRenderer, "FlowLod");
+                Property(waterRenderer, "FoamLod");
+                Property(Find(game, "WaveHarmonic.Crest.DirectionalTextureLodInputData"), "NegativeValues");
+                Find(game, "WaveHarmonic.Crest.FlowLodInput");
+                Find(game, "WaveHarmonic.Crest.FlowTextureLodInputData");
+                Find(game, "WaveHarmonic.Crest.FoamLodInput");
+                Find(game, "WaveHarmonic.Crest.FoamTextureLodInputData");
                 Property(Find(game, "WaveHarmonic.Crest.DepthLod"), "IncludeTerrainHeight");
                 Property(Find(game, "WaveHarmonic.Crest.Lod"), "TextureFormatMode");
             }

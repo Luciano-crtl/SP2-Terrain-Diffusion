@@ -131,6 +131,18 @@ namespace SP2TerrainDiffusion.Water
         public static LevelLodInput Create(Transform parent, string name, Texture texture, float x, float z, float sx, float sz,
                                            float heightMin, float heightMax, LodInputBlend blend, int queue)
         {
+            LevelLodInput input = Make<LevelLodInput>(parent, name, new LevelTextureLodInputData(), texture, x, z, sx, sz, blend, queue);
+            if (input == null) return null;
+            input.OverrideHeight = true;
+            UpdateHeights(input, heightMin, heightMax);
+            input.gameObject.SetActive(true);
+            return input;
+        }
+
+        // A texture input of any of Crest's data, on an object that is still off.
+        private static T Make<T>(Transform parent, string name, TextureLodInputData data, Texture texture, float x, float z, float sx, float sz,
+                                 LodInputBlend blend, int queue) where T : LodInput
+        {
             if (!Usable) return null;
             GameObject go = new GameObject(name);
             go.SetActive(false);
@@ -138,8 +150,7 @@ namespace SP2TerrainDiffusion.Water
             go.transform.localPosition = new Vector3(x, 0f, z);
             go.transform.localRotation = Quaternion.identity;
             go.transform.localScale = new Vector3(sx, 1f, sz);
-            LevelLodInput input = go.AddComponent<LevelLodInput>();
-            LevelTextureLodInputData data = new LevelTextureLodInputData();
+            T input = go.AddComponent<T>();
             inputField.SetValue(data, input);
             data.Texture = texture;
             modeField.SetValue(input, LodInputMode.Texture);
@@ -148,10 +159,50 @@ namespace SP2TerrainDiffusion.Water
             input.FeatherWidth = 0f;
             input.Weight = 1f;
             input.Queue = queue;
-            input.OverrideHeight = true;
-            UpdateHeights(input, heightMin, heightMax);
-            go.SetActive(true);
             return input;
+        }
+
+        // The current over a square of `size` m centred at (x, z): its texture's two channels are m/s eastwards and northwards. It replaces what
+        // other inputs before it say there. Crest moves its ripples and its foam with it (no part of the game drifts).
+        public static FlowLodInput CreateFlow(Transform parent, string name, Texture texture, float x, float z, float size, int queue)
+        {
+            FlowTextureLodInputData data = new FlowTextureLodInputData { NegativeValues = true };   // else 0..1 would stand for -1..1
+            FlowLodInput input = Make<FlowLodInput>(parent, name, data, texture, x, z, size, size, LodInputBlend.Off, queue);
+            if (input != null) input.gameObject.SetActive(true);
+            return input;
+        }
+
+        // Foam made every second over the square (Crest multiplies the texture by the time step and lets foam fade by itself).
+        public static FoamLodInput CreateFoam(Transform parent, string name, Texture texture, float x, float z, float size, int queue, float perSecond)
+        {
+            FoamLodInput input = Make<FoamLodInput>(parent, name, new FoamTextureLodInputData(), texture, x, z, size, size, LodInputBlend.Additive, queue);
+            if (input == null) return null;
+            input.Weight = perSecond;
+            input.FollowHorizontalWaveMotion = true;   // the square stays where it is; no wave query for its centre
+            input.gameObject.SetActive(true);
+            return input;
+        }
+
+        public static string DescribeFlow()
+        {
+            WaterRenderer w = WaterRenderer.Instance;
+            if (w == null) return "no water";
+            return "flow " + (w.FlowLod == null ? "none" : w.FlowLod.Enabled ? "on (" + w.FlowLod.Resolution + "²)" : "OFF (water quality below Medium)") +
+                   ", foam " + (w.FoamLod == null ? "none" : w.FoamLod.Enabled ? "on (" + w.FoamLod.Resolution + "², fades " +
+                   w.FoamLod.Settings.FoamFadeRate.ToString("0.##", CultureInfo.InvariantCulture) + "/s)" : "OFF (the game's foam setting)");
+        }
+
+        // A texture of n x n texels from half floats (rows south to north), clamped, bilinear.
+        public static Texture2D DataTexture(int n, ushort[] data, TextureFormat format, string name)
+        {
+            Texture2D t = new Texture2D(n, n, format, false, true);
+            t.name = name;
+            t.wrapMode = TextureWrapMode.Clamp;
+            t.filterMode = FilterMode.Bilinear;
+            t.anisoLevel = 0;
+            t.SetPixelData(data, 0);
+            t.Apply(false, true);
+            return t;
         }
 
         public static void UpdateHeights(LevelLodInput input, float heightMin, float heightMax)

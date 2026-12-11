@@ -5,6 +5,9 @@ A river of the 30 m ground goes from sample to sample: eight directions, and a b
 1. `courses`: a block's lines become curves (smoothed along their length) with the bends their width and slope call for. Meanders
    are ~11 widths long on gentle ground and die out towards STEEP. A line keeps its ends on the block's edges, where it runs
    straight across, so two blocks meet without knowing each other; a river that joins another follows it.
+   Along its course a river changes (after the river types of Peytavie et al. 2019, "Procedural Riverscapes"): deep, narrower pools
+   in the bends, where the water stands level, and wider shallow riffles between them, where it falls; wide rivers on gentle
+   ground part around islands.
 2. `without_rivers`: the 30 m beds are filled up to the valley floor, so nothing of them is left in the fine ground.
 3. `Field`: what the curves make of every sample near them: distance to the water's edge, level, depth, the highest and the lowest
    the ground may be. `Field.carve` applies it: steep bank outside a bend, a flat bar inside it; a low floor, then the valley.
@@ -36,6 +39,20 @@ MARGIN = 0.3              # m: the level stays this far under dry ground near wa
 LEAST_HALF = 0.75         # samples: the least half width, so that a bed is never lost between the samples
 REACH = 3.7               # px: how far from its edge a river shapes the ground
 RISE = 0.30               # m: lowest ground on the plateau above the water
+POOL, RIFFLE = 1.6, 0.5   # depth in the middle of a pool and on a riffle, in mean depths
+WIDER = 0.14              # riffles are this much wider than the mean, pools as much narrower
+UNEVEN = 0.12             # and so much wider or narrower by chance
+FLAT = 0.25               # slope of the water in a pool, in mean slopes (the riffles take the rest)
+SCOUR = 0.7               # how much deeper the bed is along the outside of a sharp bend (and shallower inside it)
+ISLE_WIDTH = 70.0         # m: rivers have islands from this width on ...
+ISLE_SLOPE = 0.006        # m/m: ... up to this slope
+ISLE_HALF = (0.15, 0.27)  # half width of an island, in widths of the river
+ISLE_LONG = (0.12, 0.30)  # half its length, in places for one (8 widths)
+ROUGH = 0.45              # how uneven the bed is, and the outline of the islands
+ISLE_LEAST = 11.0         # m: half width of the narrowest (the water's level is known every 15 m)
+ISLE_ROOM = 0.55          # the river widens by this much of the width of its islands
+ROUGH_SEED = 7            # the beds' noise is a function of the place alone
+COLUMNS = 12              # of a curve's points (courses)
 
 
 def _along(a: np.ndarray, sigma: float) -> np.ndarray:
@@ -64,9 +81,10 @@ def _room(ground: np.ndarray, at: np.ndarray, normal: np.ndarray, level: np.ndar
 
 def courses(lines: list[np.ndarray], ground: np.ndarray, i0: int, j0: int, px: float, seed: int, vertical: float = 1.0) -> np.ndarray:
     """The curves of a block (its heights: ground) whose first sample is native pixel (i0, j0): rows (row px, col px, level m, half width m, depth m,
-    slope m/m, curvature 1/m (> 0: the bend's centre is on the right hand, rows down), 1 where the next point goes on)."""
+    slope m/m, curvature 1/m (> 0: the bend's centre is on the right hand, rows down), 1 where the next point goes on, then twice:
+    half width of an island m (0: none), its middle's place m to the right of the line)."""
     out = []
-    moved: dict[tuple[int, int], np.ndarray] = {}
+    moved: dict[tuple[int, int], tuple[np.ndarray, float]] = {}
     for a in lines:
         a = np.asarray(a, np.float64)
         n = len(a)
@@ -108,25 +126,101 @@ def courses(lines: list[np.ndarray], ground: np.ndarray, i0: int, j0: int, px: f
         end = (int(round(a[-1, 0])), int(round(a[-1, 1])))
         if end in moved:  # joins a river that is drawn already
             g = np.clip(1.0 - (d[-1] - d) / FADE, 0.0, 1.0)
-            q = q + (g * g * (3 - 2 * g))[:, None] * (moved[end] - q[-1])
+            g = g * g * (3 - 2 * g)
+            q = q + g[:, None] * (moved[end][0] - q[-1])
+        pool = np.abs(np.sin(2 * np.pi * phase + 2.2 * n1))  # 1 in the bends, 0 where the river changes sides
+        z = _steps(s[:, 2], d, w / px, pool, room)
+        if end in moved:
+            z = np.minimum.accumulate(z + g * (moved[end][1] - z[-1]))
         for m in range(n):
-            moved.setdefault((int(round(a[m, 0])), int(round(a[m, 1]))), q[m * STEP])
+            moved.setdefault((int(round(a[m, 0])), int(round(a[m, 1]))), (q[m * STEP], float(z[m * STEP])))
         t1 = np.gradient(q * px, axis=0)
         t2 = np.gradient(t1, axis=0)
         bend = (t1[:, 0] * t2[:, 1] - t1[:, 1] * t2[:, 0]) / np.maximum(np.hypot(*t1.T) ** 3, 1e-6)
         bend = _along(bend[:, None], 0.5 * STEP)[:, 0]
-        depth = V.depth_m((w / 7.2) ** 2) * vertical
+        depth = V.depth_m((w / 7.2) ** 2) * vertical * (1.0 + room * (RIFFLE + (POOL - RIFFLE) * pool ** 1.5 - 1.0))
+        n3 = value_noise(phase * 1.7, np.full(phase.size, own + 0.5), seed, 913)
+        isles = _islands(w, slope, phase, room, own, seed)
+        half = w / 2 * (1.0 + room * (WIDER * (1.0 - 2.0 * pool) + UNEVEN * n3)) + ISLE_ROOM * (isles[0] + isles[2])
         on = np.ones(len(q))
         on[-1] = 0.0
-        out.append(np.column_stack([q + (i0, j0), s[:, 2], w / 2, depth, slope, bend, on]))
-    return np.concatenate(out) if out else np.zeros((0, 8))
+        out.append(np.column_stack([q + (i0, j0), z, half, depth, slope, bend, on, *isles]))
+    return np.concatenate(out) if out else np.zeros((0, COLUMNS))
+
+
+def _steps(level: np.ndarray, d: np.ndarray, width: np.ndarray, pool: np.ndarray, room: np.ndarray) -> np.ndarray:
+    """The water's level along a river (d, width: px) that falls little in the pools and more on the riffles between them, as much
+    as before over every bend. Ends stay; it never rises."""
+    drop = np.maximum(-np.diff(level), 0.0)
+    if drop.sum() <= 0.0:
+        return level
+    g = FLAT + (1.0 - FLAT) * 3.0 * (1.0 - pool) ** 2
+    g = 1.0 + room * (g - 1.0)
+    g = 0.5 * (g[1:] + g[:-1])
+    step = np.maximum(np.diff(d), 1e-6)
+    sigma = max(0.5 * BEND_WIDTHS * float(np.median(np.maximum(width, 9.0 / 30.0))) / float(step.mean()), 1.0)
+    mean = lambda a: ndimage.gaussian_filter1d(a, sigma, mode="nearest")
+    new = g * step * mean(drop) / np.maximum(mean(g * step), 1e-9)
+    z = np.concatenate([[0.0], np.cumsum(new)])
+    z = level[0] - z * (level[0] - level[-1]) / max(z[-1], 1e-9)
+    # no farther from the level it had than the ground beside it allows
+    z = level + np.clip(z - level, -1.0, 1.0) * np.minimum(1.0, 4.0 * room)
+    z[0], z[-1] = level[0], level[-1]
+    return np.minimum.accumulate(z)
+
+
+def _islands(w, slope, phase, room, own, seed):
+    """Two rows of islands along a river: half width (m, 0 where there is none) and place across (m, + to the right) of each."""
+    out = []
+    fits = np.clip((w - 0.85 * ISLE_WIDTH) / (0.3 * ISLE_WIDTH), 0.0, 1.0) * np.clip((ISLE_SLOPE - slope) / (0.4 * ISLE_SLOPE), 0.0, 1.0)
+    fits = fits * np.clip(2.5 * room - 1.0, 0.0, 1.0)
+    for row, (salt, side) in enumerate(((920, -1.0), (930, 1.0))):
+        t = phase * 1.35 + 0.5 * row + 3.1 * row * row  # an island at most every 8 widths, the rows out of step
+        k = np.floor(t)
+        u = t - k
+        there = value_noise(k * 7.3 + 0.5, np.full(k.size, own + 0.5), seed, salt)
+        long = ISLE_LONG[0] + (ISLE_LONG[1] - ISLE_LONG[0]) * (0.5 + 0.5 * value_noise(k * 5.1 + 0.5, np.full(k.size, own + 0.5), seed, salt + 1))
+        at = 0.5 + 0.18 * value_noise(k * 6.7 + 0.5, np.full(k.size, own + 0.5), seed, salt + 4)
+        size = ISLE_HALF[0] + (ISLE_HALF[1] - ISLE_HALF[0]) * (0.5 + 0.5 * value_noise(k * 3.7 + 0.5, np.full(k.size, own + 0.5), seed, salt + 2))
+        y = (u - at) / long  # blunt upstream, with a longer tail
+        x = np.clip(1.0 - np.where(y < 0.0, 1.5 * y, 0.8 * y) ** 2, 0.0, 1.0) ** 0.7
+        wide = w >= 2.0 * ISLE_WIDTH
+        b = size * np.where(wide, 0.8, 1.0) * w * x * fits * (there > (-0.25 if row == 0 else 0.05))
+        if row:
+            b = b * wide  # narrower rivers have one row
+        b = np.where(b >= ISLE_LEAST * 0.5, b, 0.0)
+        across = value_noise(k * 2.3 + 0.5, np.full(k.size, own + 0.5), seed, salt + 3)
+        off = np.where(wide, side * (0.17 + 0.13 * across), 0.14 * across)
+        out += [b, off * w]
+    return out
+
+
+def lines_near(p: np.ndarray, i0: float, j0: float, size: float, margin: float = 16.0) -> list[np.ndarray]:
+    """The curves (courses) in and near the square of `size` px at native pixel (i0, j0), as valleys.pack_lines takes them: rows (row
+    px, col px from that corner, level m, width m), downstream."""
+    out = []
+    if not len(p):
+        return out
+    near = np.all((p[:, :2] > (i0 - margin, j0 - margin)) & (p[:, :2] < (i0 + size + margin, j0 + size + margin)), axis=1)
+    near |= np.r_[near[1:] & (p[:-1, 7] > 0), False] | np.r_[False, near[:-1] & (p[:-1, 7] > 0)]  # a point beyond on each side
+    start = None
+    for k in range(len(p)):
+        if near[k] and start is None:
+            start = k
+        if start is not None and (not near[k] or p[k, 7] == 0.0 or k + 1 == len(p)):
+            stop = k + 1 if near[k] else k
+            if stop - start >= 2:
+                out.append(np.column_stack([p[start:stop, 0] - i0, p[start:stop, 1] - j0, p[start:stop, 2], 2.0 * p[start:stop, 3]]))
+            start = None
+    return out
 
 
 def straight(lines: list[np.ndarray], i0: int, j0: int) -> np.ndarray:
     """The lines as the 30 m ground has them, in the same form."""
-    out = [np.column_stack([a[:, 0] + i0, a[:, 1] + j0, a[:, 2], a[:, 3] / 2, np.zeros((len(a), 3)), np.r_[np.ones(len(a) - 1), 0.0]])
+    out = [np.column_stack([a[:, 0] + i0, a[:, 1] + j0, a[:, 2], a[:, 3] / 2, np.zeros((len(a), 3)), np.r_[np.ones(len(a) - 1), 0.0],
+                            np.zeros((len(a), COLUMNS - 8))])
            for a in (np.asarray(x, np.float64) for x in lines) if len(a) >= 2]
-    return np.concatenate(out) if out else np.zeros((0, 8))
+    return np.concatenate(out) if out else np.zeros((0, COLUMNS))
 
 
 @njit(cache=True, nogil=True, inline="always")
@@ -147,9 +241,11 @@ def _bank(e, slope, turn, v):
 
 
 @njit(cache=True, nogil=True)
-def _field(p, i0, j0, step, n, px, v, least, dist, near, cap, low):
+def _field(p, i0, j0, step, n, px, v, least, dist, near, cap, low, line):
     """dist: m to the nearest water's edge (< 0 in the water); near: level, half, depth, slope there; cap, low: the highest and
-    lowest ground. step: samples per px."""
+    lowest ground; line: at the nearest place of a river's line, in half widths from it, then how far (half widths, + on the
+    outside of the bend times its sharpness), the distance into an island (m, < 0: in the water beside it) and the depth in the
+    middle of the river there. step: samples per px."""
     for s in range(p.shape[0] - 1):
         if p[s, 7] == 0.0:
             continue
@@ -172,6 +268,17 @@ def _field(p, i0, j0, step, n, px, v, least, dist, near, cap, low):
                     continue
                 level = p[s, 2] + (p[s + 1, 2] - p[s, 2]) * f
                 slope = p[s, 5]
+                if e < 0.0 and d / half < line[i, j, 0]:
+                    line[i, j, 0] = d / half
+                    line[i, j, 3] = p[s, 4] + (p[s + 1, 4] - p[s, 4]) * f
+                    side = 1.0 if di * oj - dj * oi > 0.0 else -1.0
+                    line[i, j, 1] = -min(max(side * p[s, 6] * half * 6.0, -1.0), 1.0) * d / half
+                    into = -1e9
+                    for c0 in (8, 10):
+                        b = p[s, c0] + (p[s + 1, c0] - p[s, c0]) * f
+                        if b > 0.0:
+                            into = max(into, b - abs(side * d - (p[s, c0 + 1] + (p[s + 1, c0 + 1] - p[s, c0 + 1]) * f)))
+                    line[i, j, 2] = into
                 if e < dist[i, j]:
                     dist[i, j] = e
                     near[i, j, 0] = level
@@ -199,15 +306,33 @@ class Field:
         self.near = np.zeros((n, n, 4))
         self.cap = np.full((n, n), np.inf)
         self.low = np.full((n, n), -np.inf)
+        self.shore = self.dist
+        self.line = np.empty((n, n, 4))
+        self.line[:] = (np.inf, 0.0, -np.inf, 0.0)
+        self.rough = np.zeros((n, n))  # -1..1 in the water: the bed's and the islands' unevenness
         if len(p):
-            _field(p, float(i0), float(j0), float(step), n, px, vertical, LEAST_HALF, self.dist, self.near, self.cap, self.low)
+            _field(p, float(i0), float(j0), float(step), n, px, vertical, LEAST_HALF, self.dist, self.near, self.cap, self.low, self.line)
+            self.shore = self.dist  # without the islands
+            wet = self.dist < 0.0
+            if wet.any():
+                a, b = np.nonzero(wet)
+                x, y = (j0 + b / step) * px, (i0 + a / step) * px
+                self.rough[wet] = np.clip(0.65 * value_noise(x / 55.0, y / 55.0, ROUGH_SEED, 941) + 0.5 * value_noise(x / 21.0, y / 21.0, ROUGH_SEED, 942), -1, 1)
+            into = self.line[..., 2]
+            into = np.where(into > -1e6, into + ROUGH * 14.0 * self.rough, into)  # m
+            isle = (into > 0.0) & (self.dist < 0.0)
+            self.dist = np.where(self.dist < 0.0, np.maximum(self.dist, into), self.dist)
+            if isle.any():  # banks of its own, low ones
+                level = self.near[..., 0]
+                self.cap[isle] = (level + vertical * np.minimum(0.16 * into, 0.9))[isle]
+                self.low[isle] = (level + vertical * np.minimum(0.05 + 0.05 * into, RISE))[isle]
 
     @property
     def reach(self) -> tuple[np.ndarray, np.ndarray]:
         """px to the nearest water's edge and the level there, also beyond what the field holds."""
         near = np.isfinite(self.dist)
-        far, (i, j) = ndimage.distance_transform_edt(self.dist > 0.6 * self.px, return_indices=True)
-        d = np.where(near, np.maximum(self.dist, 0.0) / self.px, far + np.maximum(self.dist[i, j], 0.0) / self.px)
+        far, (i, j) = ndimage.distance_transform_edt(self.shore > 0.6 * self.px, return_indices=True)
+        d = np.where(near, np.maximum(self.shore, 0.0) / self.px, far + np.maximum(self.shore[i, j], 0.0) / self.px)
         return d, np.where(near, self.near[..., 0], self.near[i, j, 0])
 
     def carve(self, h: np.ndarray, lake: np.ndarray) -> np.ndarray:
@@ -223,7 +348,9 @@ class Field:
         own = np.where(self.dist <= PLATEAU * self.px, level + self.v * np.minimum(0.05 + 0.05 * np.maximum(self.dist, 0.0), RISE), -np.inf)
         low = np.minimum(self.low, np.maximum(self.cap, own))
         out = np.where(lake, out, np.maximum(out, low))
-        side = 0.30 + 0.3 * np.clip(slope / 0.04, 0.0, 1.0)
+        turn = self.line[..., 1]  # the stream digs along the outside of a bend and leaves its sand inside
+        depth = np.where(wet, self.line[..., 3], depth) * np.clip(1.0 + SCOUR * turn, 0.35, None) * (1.0 + ROUGH * self.rough)
+        side = (0.30 + 0.3 * np.clip(slope / 0.04, 0.0, 1.0)) * np.exp(0.8 * turn)
         bed = level - np.minimum(depth, 0.10 * self.v + side * np.maximum(-self.dist, 0.0))
         return np.where(wet, np.minimum(h, bed), out)
 

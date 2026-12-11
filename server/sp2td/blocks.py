@@ -33,7 +33,7 @@ LOW_STEP = 8  # native px between the samples of a block's low-resolution grid (
 LOWRES = BLOCK // LOW_STEP + 1  # 65
 FINE, HALF = 513, 257  # samples of a fine unit (terrainsr.py) every 7.5 m and every 15 m
 FINE_BYTES = 4 * (FINE * FINE + HALF * HALF)
-FINE_VERSION = "4"  # bump when units come out different: only they are made again, not the blocks
+FINE_VERSION = "5"  # bump when units come out different: only they are made again, not the blocks
 
 
 def origin(bi: int, bj: int) -> tuple[int, int]:
@@ -81,7 +81,8 @@ class BlockStore:
             for f in (list(self.folder.glob("b_*.f32")) + list(self.folder.glob("l_*.f32"))
                       + list(self.folder.glob("v_*.f32")) + list(self.folder.glob("v_*.none"))
                       + list(self.folder.glob("w_*.f32")) + list(self.folder.glob("f_*.f32"))
-                      + list(self.folder.glob("g_*.f32")) + list(self.folder.glob("r_*.bin"))):
+                      + list(self.folder.glob("g_*.f32")) + list(self.folder.glob("r_*.bin"))
+                      + list(self.folder.glob("c_*.bin"))):
                 f.unlink()
                 removed += 1
             if self.spawn_path.exists():
@@ -90,7 +91,7 @@ class BlockStore:
             _write_atomic(key_path, json.dumps(self.key, indent=2).encode("utf-8"))
         version = self.folder / "fine.txt"
         if not version.exists() or version.read_text() != self.fine_version:
-            for f in list(self.folder.glob("f_*.f32")) + list(self.folder.glob("g_*.f32")):
+            for f in list(self.folder.glob("f_*.f32")) + list(self.folder.glob("g_*.f32")) + list(self.folder.glob("c_*.bin")):
                 f.unlink()
                 removed += 1
             _write_atomic(version, self.fine_version.encode())
@@ -206,8 +207,14 @@ class BlockStore:
         a = np.frombuffer(data, dtype="<f4")
         return a[:FINE * FINE].reshape(FINE, FINE), a[FINE * FINE:].reshape(HALF, HALF)
 
-    def write_fine(self, u: int, v: int, h: np.ndarray, h15: np.ndarray, levels: np.ndarray | None) -> None:
-        """Its ground, after its water levels every 15 m (g_; none: the plain sea level)."""
+    def write_fine(self, u: int, v: int, h: np.ndarray, h15: np.ndarray, levels: np.ndarray | None, rivers: bytes | None = None) -> None:
+        """Its ground, after its water levels every 15 m (g_; none: the plain sea level) and the rivers' curves in and around it (c_,
+        valleys.pack_lines, px from the unit's first sample; none: no river), from which the game makes the current and the foam."""
+        curves = self.folder / f"c_{u}_{v}.bin"
+        if rivers is None:
+            curves.unlink(missing_ok=True)
+        else:
+            _write_atomic(curves, rivers)
         path = self.folder / f"g_{u}_{v}.f32"
         if levels is None:
             path.unlink(missing_ok=True)

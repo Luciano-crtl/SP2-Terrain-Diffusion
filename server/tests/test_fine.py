@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from sp2td import valleys as V  # noqa: E402
 from sp2td import autoencoder, blocks, fineriver, terrainsr as T  # noqa: E402
 from sp2td.settings import WorldSettings  # noqa: E402
 
@@ -225,6 +226,44 @@ class FineRivers(unittest.TestCase):
             for x, y in zip(self.units[a][1][:2], self.units[b][1][:2]):
                 np.testing.assert_allclose(np.take(x, -1, axis), np.take(y, 0, axis), atol=2e-3, err_msg=f"{a} {b}")
 
+    def test_pools_and_islands(self):
+        """A wide river parts around islands, is deep in its bends and shallow between them, and its water stays in its beds."""
+        from scipy import ndimage
+
+        wide = [np.column_stack([self.lines[0, 0][0][:, :3], np.full(513, 150.0)]).astype(np.float32)]
+        c = fineriver.courses(wide[0:1], self.ground[0, 0], 0, 0, 30.0, 7)
+        self.assertLessEqual(float(np.diff(c[:, 2]).max()), 0.0)
+        np.testing.assert_allclose(c[[0, -1], 3], 75.0, rtol=1e-6)  # its own width on the block's edges
+        self.assertGreater(float(c[:, 4].max() / c[:, 4].min()), 2.0)
+        self.assertGreater(float(c[:, 8].max()), fineriver.ISLE_LEAST)
+        islands = 0
+        for u, v in ((0, 0), (1, 0), (1, 1), (1, 2), (1, 3), (2, 3)):
+            g = T.window(lambda bi, bj: self.ground[0, 0], u, v)
+            unit = T.Unit(g, np.zeros_like(g), {(0, 0): (wide, self.ground[0, 0])}, u, v, 30.0, 7)
+            h, _, level = T.finish(unit, None)
+            if level is None:
+                continue
+            f = unit.field(T.SUB)
+            up = ndimage.map_coordinates(level, np.meshgrid(*[np.arange(len(h)) / 2] * 2, indexing="ij"), order=1, mode="nearest")
+            isle = (f.shore < -8) & (f.dist > 2)
+            islands += int(isle.sum())
+            self.assertTrue(np.all(h[isle] > up[isle]))
+            self.assertLess(np.mean(up[f.dist < -4] <= h[f.dist < -4]), 0.002)
+        self.assertGreater(islands, 200)
+
+    def test_curves_for_the_game(self):
+        """The curves in a unit's file go on past its edges and tell the same as the unit's own."""
+        unit = self.units[1, 3][0]
+        lines = V.unpack_lines(unit.river_bytes())
+        self.assertTrue(lines)
+        a = np.concatenate(lines)
+        self.assertTrue((a[:, 1] < -10).any() and (a[:, 0] > T.UNIT + 10).any())
+        o = T.origin(1, 3)
+        mine = {(round(float(p[0] - o[0]), 2), round(float(p[1] - o[1]), 2)) for p in unit.curves}
+        self.assertTrue(all((round(float(p[0]), 2), round(float(p[1]), 2)) in mine for p in a[::7]))
+        for line in lines:
+            self.assertLessEqual(float(np.diff(line[:, 2]).max()), 1e-4)  # downstream
+
     def test_files(self):
         import tempfile
 
@@ -232,7 +271,10 @@ class FineRivers(unittest.TestCase):
             store = blocks.BlockStore(Path(d), {"a": 1})
             store.open()
             h, h15, level = self.units[1, 3][1]
+            store.write_fine(1, 3, h, h15, level, b"rivers")
+            self.assertEqual((store.folder / "c_1_3.bin").read_bytes(), b"rivers")
             store.write_fine(1, 3, h, h15, level)
+            self.assertFalse((store.folder / "c_1_3.bin").exists())
             self.assertTrue(store.has_fine(1, 3))
             for x, y in zip(store.read_fine(1, 3), (h, h15)):
                 np.testing.assert_array_equal(x, y)
