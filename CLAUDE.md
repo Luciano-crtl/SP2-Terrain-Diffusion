@@ -637,6 +637,9 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
 - P15.1 mostruário (11/12/2026, **só compilado**): botão no painel de voo, `Ground/TreeShow`: modelos de planta de `Environment/Trees/*` (cact1-4,
   jungle1-4, palm, tree1-6) em 3 fileiras (original, material convertido para URP, instanciador), com nomes. Log `[SHOW]`: altura, triângulos, shaders.
   A textura RoofPlates (camada 10 do MicroSplat) não é usada por nós: vaga para um capim verde. Não há capim, arbusto nem acácia no jogo.
+- Árvores no jogo (log de 11/12, 10 km e 300 por hectare): até 4,5 milhões desenhadas a 45–55 FPS. Cada quadrado levava ~2 s na CPU: `IsEmpty` do
+  `ConcurrentDictionary` em `FineStore.Height` pega todas as travas (o vento lia por ali também). Sem ele, 12x mais rápido fora do jogo com 2
+  workers. Entregar a lista custa ~17 ms por milhão na thread principal: com muitas árvores, é entregue com menos frequência.
 - Desligamentos do PC: cortes de energia (Kernel-Power 41, BugcheckCode 0) com o modelo na GPU, um deles com o jogo fechado.
   Mais um em 10/12 11:51, com o fp8 emulado na GPU (picos de 387 W).
   Outro em 10/12 18:14: treino curto na GPU (média 97 W, pico 242 W) com a CPU ocupada pela compilação do MIGraphX.

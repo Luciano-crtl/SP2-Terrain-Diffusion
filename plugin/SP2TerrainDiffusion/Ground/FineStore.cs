@@ -145,7 +145,6 @@ namespace SP2TerrainDiffusion.Ground
         // Bilinear on the units in memory; NaN where there is none.
         public float Height(float x, float z)
         {
-            if (units.IsEmpty) return float.NaN;
             double fi = (-z / (double)BlockTerrain.Spacing + BlockTerrain.Block / 2) * Sub;
             double fj = (x / (double)BlockTerrain.Spacing + BlockTerrain.Block / 2) * Sub;
             int i = (int)Math.Floor(fi), j = (int)Math.Floor(fj);

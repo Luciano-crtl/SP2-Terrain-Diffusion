@@ -38,6 +38,7 @@ namespace SP2TerrainDiffusion.Ground
         private Task<Batch> gathering;
         private Vector3 origin;
         private bool changed, told;
+        private float lastUploadMs;
         private float nextSelect, nextGather, nextLog, distance, density;
         private int uploads;
         private double uploadMs, uploadMax, gatherMs, plantMs;
@@ -249,7 +250,7 @@ namespace SP2TerrainDiffusion.Ground
             }
             if (!changed || now < nextGather) return;
             changed = false;
-            nextGather = now + Mathf.Max(0.2f, TdConfig.TreeUpdateSeconds.Value);
+            nextGather = now + Mathf.Max(0.2f, Mathf.Max(TdConfig.TreeUpdateSeconds.Value, lastUploadMs * 0.05f));   // millions of trees: less often
             TreePlanter.Cell[] all = cells.Values.ToArray();
             Vector3 at = GameWorld.Instance.FloatingOriginOffset;
             gathering = Task.Run(() => Gather(all, at));
@@ -338,6 +339,7 @@ namespace SP2TerrainDiffusion.Ground
                          string.Join(", ", TreeModels.Models.Select((m, i) => m.Name + " " + r.Counts[i])));
             }
             uploadMs += ms;
+            lastUploadMs = (float)ms;
             uploadMax = Math.Max(uploadMax, ms);
             gatherMs = r.Ms;
         }
