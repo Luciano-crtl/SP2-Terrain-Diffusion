@@ -203,6 +203,7 @@ namespace SP2TerrainDiffusion.Ground
 
         private static void TickTrees(bool haveCamera, Vector2 camera)
         {
+            if (TreeShow.IsOpen) TreeShow.Tick();
             if (streamer == null || treesFailed) return;
             if (!TdConfig.TreesEnabled.Value)
             {
@@ -545,6 +546,14 @@ namespace SP2TerrainDiffusion.Ground
             int waterInputs = StopWater();
             StopRivers();
             StopTrees();
+            try
+            {
+                if (TreeShow.IsOpen) TreeShow.Close();
+            }
+            catch (Exception e)
+            {
+                Log.Warn("[SHOW] closing: " + e.Message);
+            }
             treesFailed = false;
             if (testLake)
             {

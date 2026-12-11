@@ -336,6 +336,10 @@ namespace SP2TerrainDiffusion.Ui
                 if (t == null) return TdConfig.TreesEnabled.Value ? "not possible here (see the log)" : "off";
                 return t.Trees.ToString("#,0", CultureInfo.InvariantCulture) + " trees" + (t.Waiting > 0 ? ", planting" : "");
             });
+            builder.Buttons(new List<KeyValuePair<string, Action>>
+            {
+                new KeyValuePair<string, Action>("Show / hide the game's plant models", TreeShow.Toggle),
+            });
         }
 
         private static string Metres(float m) => m.ToString("0.#", CultureInfo.InvariantCulture) + " m";

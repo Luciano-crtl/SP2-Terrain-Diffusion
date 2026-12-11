@@ -634,6 +634,9 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   - Falta: matas ciliares em áreas secas, colisão, arbustos e capim, textura das saias pelo bioma.
   - Teste no jogo, New World 2 (X, Z em km): floresta tropical (0, 92); savana (−15, 138); taiga (154, 15); tundra e neve (46, 15);
     semideserto (−61, 15). FPS com Trees ligado e desligado.
+- P15.1 mostruário (11/12/2026, **só compilado**): botão no painel de voo, `Ground/TreeShow`: modelos de planta de `Environment/Trees/*` (cact1-4,
+  jungle1-4, palm, tree1-6) em 3 fileiras (original, material convertido para URP, instanciador), com nomes. Log `[SHOW]`: altura, triângulos, shaders.
+  A textura RoofPlates (camada 10 do MicroSplat) não é usada por nós: vaga para um capim verde. Não há capim, arbusto nem acácia no jogo.
 - Desligamentos do PC: cortes de energia (Kernel-Power 41, BugcheckCode 0) com o modelo na GPU, um deles com o jogo fechado.
   Mais um em 10/12 11:51, com o fp8 emulado na GPU (picos de 387 W).
   Outro em 10/12 18:14: treino curto na GPU (média 97 W, pico 242 W) com a CPU ocupada pela compilação do MIGraphX.
