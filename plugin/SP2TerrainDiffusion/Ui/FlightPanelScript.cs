@@ -330,11 +330,16 @@ namespace SP2TerrainDiffusion.Ui
                 x => x.ToString("0.#", CultureInfo.InvariantCulture), x => { }, x => TdConfig.TreeDistanceKm.Value = Mathf.Round(x * 2f) / 2f);
             builder.Slider("Density", "Trees on a hectare (100 x 100 m) of closed wood.", 10f, 300f, 0, TdConfig.TreesPerHectare.Value, "/ha",
                 x => x.ToString("0", CultureInfo.InvariantCulture), x => { }, x => TdConfig.TreesPerHectare.Value = Mathf.Round(x / 10f) * 10f);
+            builder.Toggle("Grass and flowers", "Tufts of the game's terrain grass, reeds by the water and flowers near you. Changes from the next flight.",
+                           TdConfig.GroundCover.Value, x => TdConfig.GroundCover.Value = x);
+            builder.Slider("Grass", "Tufts on a square metre of all-grass ground.", 0.05f, 2f, 0, TdConfig.CoverPerM2.Value, "/m²",
+                x => x.ToString("0.00", CultureInfo.InvariantCulture), x => { }, x => TdConfig.CoverPerM2.Value = Mathf.Round(x * 20f) / 20f);
             Live("Planted", () =>
             {
                 TreeStreamer t = TdFlight.Trees;
                 if (t == null) return TdConfig.TreesEnabled.Value ? "not possible here (see the log)" : "off";
-                return t.Trees.ToString("#,0", CultureInfo.InvariantCulture) + " trees" + (t.Waiting > 0 ? ", planting" : "");
+                return t.Trees.ToString("#,0", CultureInfo.InvariantCulture) + " trees, " + t.Cover.ToString("#,0", CultureInfo.InvariantCulture) + " tufts" +
+                       (t.Waiting > 0 ? ", planting" : "");
             });
             builder.Buttons(new List<KeyValuePair<string, Action>>
             {

@@ -9,7 +9,7 @@ using UnityEngine;
 
 namespace SP2TerrainDiffusion.Ground
 {
-    internal enum TreeKind { Broadleaf, Conifer, Palm, Bush, Dead, Umbrella, Cactus, Jungle }
+    internal enum TreeKind { Broadleaf, Conifer, Palm, Bush, Dead, Umbrella, Cactus, Jungle, Cypress, DesertPlant, Gnarled, Banana, Fern, Rock, Tuft, Reed, Flower, Shrub }
 
     // The game's own trees, from the island prefab TerrainLook also uses: each model with the settings its GPU Instancer manager draws it with
     // (distant billboards included) and the sizes it is planted in there. Kept for the whole session.
@@ -24,6 +24,8 @@ namespace SP2TerrainDiffusion.Ground
             public float Height;             // m, at scale 1
             public float Width0 = 0.9f, Width1 = 1.1f, Height0 = 0.9f, Height1 = 1.1f;
             public float Sink;               // m of it under the ground, at scale 1
+            public float Distance;           // m it is drawn to (0: as far as the trees); for models without a distant picture
+            public bool Cover;               // grass, reeds and flowers: planted by TreePlanter.PlantCover
             public int Planted;              // how many the island has
         }
 
@@ -85,6 +87,121 @@ namespace SP2TerrainDiffusion.Ground
             for (int k = 1; k <= 4; k++) Spare("jungle" + k + "/jungle" + k, TreeKind.Jungle, 0.4f, 1f);
             Spare("palm/palm", TreeKind.Palm, 0.6f, 1.1f);
             Spare("palm/palm (group)", TreeKind.Palm, 0.6f, 1.1f);
+            Spare("prefabs/tree5", TreeKind.Cypress, 0.7f, 1.1f);
+            // Plants other islands' terrains are planted with: one mesh each, no distant picture, so only drawn near.
+            Dictionary<string, GameObject> planted = new Dictionary<string, GameObject>();
+            Dictionary<string, Texture2D> small = new Dictionary<string, Texture2D>();
+            foreach (string path in new[] { "Flight/Locations/Maywar/MaywarIsland", "Flight/Locations/Krakabloa/JundrooAfbTerrain", "Flight/Locations/Breadcrumbs/Breadcrumb_Grassy1" })
+            {
+                UnityEngine.Object o = Resources.Load(path);
+                IEnumerable<TerrainData> datas = o is TerrainData d ? new[] { d } : o is GameObject g ? g.GetComponentsInChildren<Terrain>(true).Select(t => t.terrainData) : new TerrainData[0];
+                foreach (TerrainData data in datas.Where(x => x != null))
+                {
+                    foreach (TreePrototype p in data.treePrototypes)
+                        if (p.prefab != null) planted[p.prefab.name] = p.prefab;
+                    foreach (DetailPrototype p in data.detailPrototypes)
+                    {
+                        if (p.prototype != null) planted[p.prototype.name] = p.prototype;
+                        if (p.prototypeTexture != null) small[p.prototypeTexture.name] = p.prototypeTexture;
+                    }
+                }
+                if (o == null) Log.Warn("[TREES] nothing to load at " + path);
+            }
+            Planted(planted, "Desert Plant", TreeKind.DesertPlant, 0.6f, 1.2f, 0f, 900f);
+            Planted(planted, "Gnarled Bush", TreeKind.Gnarled, 0.5f, 0.9f, 0f, 1200f);
+            Planted(planted, "Dead Tree", TreeKind.Dead, 0.6f, 1.1f, 0f, 1500f);
+            Planted(planted, "BananaPlant", TreeKind.Banana, 0.8f, 1.5f, 0f, 400f);
+            Planted(planted, "FernMesh", TreeKind.Fern, 2.2f, 3.6f, 0f, 250f);
+            // The small rock: only a road tool of the game points at it. Looked for once, among what is loaded.
+            // The road tool's list of roadside objects (in Resources) points at it: loading the list brings it in.
+            Resources.Load("ERSideObjectsLog");
+            GameObject rock = Resources.FindObjectsOfTypeAll<GameObject>().FirstOrDefault(x => x.name == "rocks_prefab");
+            if (rock != null) Add(rock, TreeKind.Rock, 0.5f, 2.6f, 0.25f, 700f);
+            else Log.Info("[TREES] the small rock (rocks_prefab) is not loaded: no rocks");
+            // Grass, reeds and flowers near the ground: crossed cards with the pictures of the game's terrain grass.
+            float grass = TdConfig.CoverKm.Value * 1000f;
+            Cards(small, "grass1", TreeKind.Tuft, 0.9f, grass);
+            Cards(small, "grass2", TreeKind.Tuft, 0.9f, grass);
+            Cards(small, "grass5", TreeKind.Tuft, 0.8f, grass);
+            Cards(small, "grass3", TreeKind.Reed, 1.8f, grass);
+            Cards(small, "grass4", TreeKind.Reed, 1.5f, grass);
+            Cards(small, "grass6", TreeKind.Flower, 0.6f, grass);
+            Cards(small, "grass7", TreeKind.Flower, 0.6f, grass);
+            Cards(small, "grass8", TreeKind.Shrub, 1.2f, grass);
+            Texture2D daisy = Resources.Load<Texture2D>("Environment/Trees/textures/br_flower_daisy_001");
+            if (daisy != null) small["daisy"] = daisy;
+            Cards(small, "daisy", TreeKind.Flower, 0.45f, grass);
+            // The other islands' terrains and pictures we did not keep.
+            Resources.UnloadUnusedAssets();
+        }
+
+        private static void Planted(Dictionary<string, GameObject> planted, string name, TreeKind kind, float least, float most, float sink, float distance)
+        {
+            GameObject g;
+            if (planted.TryGetValue(name, out g)) Add(g, kind, least, most, sink, distance);
+            else Log.Warn("[TREES] no model " + name);
+        }
+
+        private static void Add(GameObject model, TreeKind kind, float least, float most, float sink, float distance)
+        {
+            model = Prepared(model, true);
+            Models.Add(new Model
+            {
+                Name = model.name, Kind = kind, Source = new GPUIPrototype(model, null), PrefabScale = model.transform.localScale, Height = HeightOf(model),
+                Width0 = least, Height0 = least, Width1 = most, Height1 = most, Sink = sink, Distance = distance,
+            });
+        }
+
+        // Three crossed upright cards, height m tall, with a picture of the game's terrain grass.
+        private static void Cards(Dictionary<string, Texture2D> small, string name, TreeKind kind, float height, float distance)
+        {
+            Texture2D picture;
+            if (!small.TryGetValue(name, out picture))
+            {
+                Log.Warn("[TREES] no picture " + name + " for the ground cover");
+                return;
+            }
+            float half = height * picture.width / Mathf.Max(1, picture.height) / 2f;
+            List<Vector3> p = new List<Vector3>();
+            List<Vector2> uv = new List<Vector2>();
+            List<int> tri = new List<int>();
+            for (int k = 0; k < 3; k++)
+            {
+                float a = k * Mathf.PI / 3f;
+                Vector3 side = new Vector3(Mathf.Cos(a), 0f, Mathf.Sin(a)) * half;
+                int first = p.Count;
+                p.AddRange(new[] { -side, -side + Vector3.up * height, side + Vector3.up * height, side });
+                uv.AddRange(new[] { new Vector2(0f, 0f), new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(1f, 0f) });
+                tri.AddRange(new[] { first, first + 1, first + 2, first, first + 2, first + 3 });
+            }
+            Mesh mesh = new Mesh { name = "SP2TD " + name + " cards" };
+            mesh.SetVertices(p);
+            mesh.SetNormals(p.Select(x => Vector3.up).ToList());
+            mesh.SetUVs(0, uv);
+            mesh.SetTriangles(tri, 0);
+            mesh.RecalculateBounds();
+            Material m = new Material(Shader.Find("Universal Render Pipeline/Lit")) { name = "SP2TD " + name };
+            m.SetTexture("_BaseMap", picture);
+            m.SetColor("_BaseColor", new Color(0.82f, 0.86f, 0.78f));
+            m.SetFloat("_Smoothness", -0.04f);
+            m.SetFloat("_AlphaClip", 1f);
+            m.SetFloat("_Cutoff", 0.4f);
+            m.EnableKeyword("_ALPHATEST_ON");
+            m.SetFloat("_Cull", 0f);
+            m.renderQueue = 2450;
+            if (store == null)
+            {
+                store = new GameObject("SP2TD tree models");
+                store.SetActive(false);
+                UnityEngine.Object.DontDestroyOnLoad(store);
+            }
+            GameObject g = new GameObject(name + " cards");
+            g.transform.SetParent(store.transform, false);
+            g.AddComponent<MeshFilter>().sharedMesh = mesh;
+            MeshRenderer r = g.AddComponent<MeshRenderer>();
+            r.sharedMaterial = m;
+            r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            Models.Add(new Model { Name = name, Kind = kind, Source = new GPUIPrototype(g, null), Height = height, Width0 = 0.7f, Height0 = 0.7f, Width1 = 1.3f, Height1 = 1.3f, Distance = distance, Cover = true });
         }
 
         private static GameObject store;   // inactive: copies of models whose materials had to be changed

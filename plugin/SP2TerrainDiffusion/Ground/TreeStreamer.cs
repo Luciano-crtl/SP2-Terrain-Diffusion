@@ -24,28 +24,50 @@ namespace SP2TerrainDiffusion.Ground
             public double Ms;
         }
 
+        // Trees in squares of 480 m, or grass and flowers in squares of 96 m near the camera: each with its own squares and its own models.
+        private sealed class Layer
+        {
+            public bool Cover;
+            public float Size, Reach;
+            public readonly Dictionary<long, TreePlanter.Cell> Cells = new Dictionary<long, TreePlanter.Cell>();
+            public readonly Dictionary<long, Task<TreePlanter.Cell>> Planting = new Dictionary<long, Task<TreePlanter.Cell>>();
+            public readonly Dictionary<long, float> NotBefore = new Dictionary<long, float>();
+            public Task<Batch> Gathering;
+            public bool Changed;
+            public float NextGather, LastUploadMs;
+            public int Count;
+            public double GatherMs;
+
+            public void Clear()
+            {
+                Cells.Clear();
+                NotBefore.Clear();
+                Planting.Clear();   // what they are making is dropped
+                Changed = true;
+            }
+        }
+
         private readonly Streamer ground;
         private readonly TreePlanter planter;
         private readonly UnityEngine.Object owner;
         private readonly GPUIProfile profile;
+        private readonly List<GPUIProfile> nearProfiles = new List<GPUIProfile>();
         private readonly int[] keys;                     // the instancer's, one a model
         private readonly int[] capacity;
-        private readonly List<int>[] byKind = new List<int>[8];   // models of each TreeKind
-        private readonly Dictionary<long, TreePlanter.Cell> cells = new Dictionary<long, TreePlanter.Cell>();
-        private readonly Dictionary<long, Task<TreePlanter.Cell>> planting = new Dictionary<long, Task<TreePlanter.Cell>>();
-        private readonly Dictionary<long, float> notBefore = new Dictionary<long, float>();
+        private readonly List<int>[] byKind = new List<int>[Enum.GetValues(typeof(TreeKind)).Length];   // models of each TreeKind
+        private readonly Layer trees = new Layer { Size = TreePlanter.CellSize };
+        private readonly Layer cover;
         private readonly List<long> gone = new List<long>();
-        private Task<Batch> gathering;
         private Vector3 origin;
-        private bool changed, told;
-        private float lastUploadMs;
-        private float nextSelect, nextGather, nextLog, distance, density;
+        private bool told;
+        private float nextSelect, nextLog, distance, density, perSquareMetre;
         private int uploads;
-        private double uploadMs, uploadMax, gatherMs, plantMs;
+        private double uploadMs, uploadMax, plantMs;
         private int plantCount;
 
-        public int Trees { get; private set; }
-        public int Waiting => planting.Count;
+        public int Trees => trees.Count;
+        public int Cover => cover != null ? cover.Count : 0;
+        public int Waiting => trees.Planting.Count + (cover != null ? cover.Planting.Count : 0);
 
         // Null with the reason in the log when the game's trees can't be used.
         public static TreeStreamer Create(Streamer ground, string worldFolder, GameObject owner)
@@ -67,13 +89,26 @@ namespace SP2TerrainDiffusion.Ground
             for (int k = 0; k < byKind.Length; k++) byKind[k] = new List<int>();
             for (int m = 0; m < models.Count; m++) byKind[(int)models[m].Kind].Add(m);
             profile = GPUIProfile.CreateNewProfile("SP2TD trees", TreeModels.Profile != null ? TreeModels.Profile : GPUIProfile.DefaultProfile);
+            if (TdConfig.GroundCover.Value && models.Any(m => m.Cover))
+                cover = new Layer { Cover = true, Size = TreePlanter.CoverSize, Reach = Mathf.Clamp(TdConfig.CoverKm.Value, 0.1f, 1f) * 1000f };
             ReadSettings();
             keys = new int[models.Count];
             capacity = new int[models.Count];
             for (int m = 0; m < models.Count; m++)
             {
+                if (models[m].Cover && cover == null) continue;
                 GPUIPrototype s = models[m].Source;
-                GPUIPrototype p = new GPUIPrototype(s.prefabObject, profile)
+                GPUIProfile use = profile;
+                if (models[m].Distance > 0f)
+                {
+                    // Plants without a distant picture are only drawn near.
+                    use = GPUIProfile.CreateNewProfile("SP2TD near " + models[m].Name, profile);
+                    use.minMaxDistance = new Vector2(0f, models[m].Distance);
+                    use.customShadowDistance = Mathf.Min(models[m].Distance, 300f);
+                    use.SetParameterBufferData();
+                    nearProfiles.Add(use);
+                }
+                GPUIPrototype p = new GPUIPrototype(s.prefabObject, use)
                 {
                     layer = s.layer, isGenerateBillboard = s.isGenerateBillboard, isBillboardReplaceLODCulled = s.isBillboardReplaceLODCulled,
                     billboardDistance = s.billboardDistance, billboardAsset = s.billboardAsset, isRequireTreeProxy = s.isRequireTreeProxy, name = s.name,
@@ -82,8 +117,10 @@ namespace SP2TerrainDiffusion.Ground
             }
             origin = GameWorld.Instance.FloatingOriginOffset;
             GameWorld.Instance.FloatingOriginChanged += OnOriginChanged;
-            Log.Info("[TREES] trees within " + (distance / 1000f).ToString("0.#", CultureInfo.InvariantCulture) + " km, up to " +
-                     density.ToString("0", CultureInfo.InvariantCulture) + " a hectare");
+            CultureInfo inv = CultureInfo.InvariantCulture;
+            Log.Info("[TREES] trees within " + (distance / 1000f).ToString("0.#", inv) + " km, up to " + density.ToString("0", inv) + " a hectare" +
+                     (cover != null ? "; grass and flowers within " + cover.Reach.ToString("0", inv) + " m, up to " + perSquareMetre.ToString("0.##", inv) + " a square metre"
+                                    : "; no grass and flowers"));
         }
 
         private static long Key(int a, int b) => ((long)a << 32) ^ (uint)b;
@@ -91,12 +128,20 @@ namespace SP2TerrainDiffusion.Ground
         private bool ReadSettings()
         {
             float d = Mathf.Clamp(TdConfig.TreeDistanceKm.Value, 0.5f, 10f) * 1000f, per = Mathf.Clamp(TdConfig.TreesPerHectare.Value, 1f, 400f);
+            float grass = Mathf.Clamp(TdConfig.CoverPerM2.Value, 0.02f, 3f);
             if (d != distance)
             {
                 distance = d;
+                trees.Reach = d;
                 profile.minMaxDistance = new Vector2(0f, d);
                 profile.customShadowDistance = d;
                 profile.SetParameterBufferData();
+                nextSelect = 0f;
+            }
+            if (grass != perSquareMetre)
+            {
+                perSquareMetre = grass;
+                if (cover != null) cover.Clear();
                 nextSelect = 0f;
             }
             if (per == density) return false;
@@ -109,90 +154,95 @@ namespace SP2TerrainDiffusion.Ground
             float now = Time.unscaledTime;
             if (ReadSettings())
             {
-                cells.Clear();
-                notBefore.Clear();
-                planting.Clear();   // what they are making is dropped
-                changed = true;
+                trees.Clear();
                 nextSelect = 0f;
             }
-            Collect(now);
+            Collect(trees, now);
+            if (cover != null) Collect(cover, now);
             if (now >= nextSelect)
             {
                 nextSelect = now + 0.25f;
                 Select(camera, now);
             }
-            Hand(now);
+            Hand(trees, now);
+            if (cover != null) Hand(cover, now);
             Report(now);
         }
 
         // ---- squares ----
 
-        private void Collect(float now)
+        private void Collect(Layer l, float now)
         {
-            if (planting.Count == 0) return;
+            if (l.Planting.Count == 0) return;
             gone.Clear();
-            foreach (KeyValuePair<long, Task<TreePlanter.Cell>> kv in planting)
+            foreach (KeyValuePair<long, Task<TreePlanter.Cell>> kv in l.Planting)
                 if (kv.Value.IsCompleted) gone.Add(kv.Key);
             foreach (long key in gone)
             {
-                Task<TreePlanter.Cell> job = planting[key];
-                planting.Remove(key);
+                Task<TreePlanter.Cell> job = l.Planting[key];
+                l.Planting.Remove(key);
                 if (job.IsFaulted)
                 {
                     Log.Warn("[TREES] planting a square: " + job.Exception.GetBaseException().Message);
-                    notBefore[key] = now + 30f;
+                    l.NotBefore[key] = now + 30f;
                     continue;
                 }
                 TreePlanter.Cell old;
-                bool same = cells.TryGetValue(key, out old) && old.Trees.Length == 0 && job.Result.Trees.Length == 0;
-                cells[key] = job.Result;
-                if (!job.Result.Climate) notBefore[key] = now + 2f;
-                if (!same && (job.Result.Trees.Length > 0 || old != null)) changed = true;
+                bool same = l.Cells.TryGetValue(key, out old) && old.Trees.Length == 0 && job.Result.Trees.Length == 0;
+                l.Cells[key] = job.Result;
+                if (!job.Result.Climate) l.NotBefore[key] = now + 2f;
+                if (!same && (job.Result.Trees.Length > 0 || old != null)) l.Changed = true;
             }
         }
 
         private void Select(Vector2 camera, float now)
         {
-            float size = TreePlanter.CellSize, keep = distance + 2f * size;
+            planter.Trim(camera, distance + 5000f);
+            int most = Mathf.Clamp(TdConfig.TreeWorkers.Value, 1, 8);
+            // Grass first: it is near the camera and quick.
+            if (cover != null) Select(cover, camera, now, most);
+            Select(trees, camera, now, most);
+        }
+
+        private void Select(Layer l, Vector2 camera, float now, int most)
+        {
+            float size = l.Size, reach = l.Reach, keep = reach + 2f * size;
             gone.Clear();
-            foreach (long key in cells.Keys)
-                if (Distance(key, camera) > keep) gone.Add(key);
+            foreach (long key in l.Cells.Keys)
+                if (Distance(key, size, camera) > keep) gone.Add(key);
             foreach (long key in gone)
             {
-                if (cells[key].Trees.Length > 0) changed = true;
-                cells.Remove(key);
-                notBefore.Remove(key);
+                if (l.Cells[key].Trees.Length > 0) l.Changed = true;
+                l.Cells.Remove(key);
+                l.NotBefore.Remove(key);
             }
-            planter.Trim(camera, distance + 5000f);
-
-            int most = Mathf.Clamp(TdConfig.TreeWorkers.Value, 1, 8);
-            if (planting.Count >= most) return;
-            int a0 = Mathf.FloorToInt((camera.x - distance) / size), a1 = Mathf.FloorToInt((camera.x + distance) / size);
-            int b0 = Mathf.FloorToInt((camera.y - distance) / size), b1 = Mathf.FloorToInt((camera.y + distance) / size);
+            if (Waiting >= most * 4) return;   // squares are short work: a few waiting for each worker
+            int a0 = Mathf.FloorToInt((camera.x - reach) / size), a1 = Mathf.FloorToInt((camera.x + reach) / size);
+            int b0 = Mathf.FloorToInt((camera.y - reach) / size), b1 = Mathf.FloorToInt((camera.y + reach) / size);
             List<KeyValuePair<float, long>> todo = new List<KeyValuePair<float, long>>();
             for (int a = a0; a <= a1; a++)
             for (int b = b0; b <= b1; b++)
             {
                 long key = Key(a, b);
-                float d = Distance(key, camera), at;
-                if (d > distance || planting.ContainsKey(key) || (notBefore.TryGetValue(key, out at) && now < at)) continue;
+                float d = Distance(key, size, camera), at;
+                if (d > reach || l.Planting.ContainsKey(key) || (l.NotBefore.TryGetValue(key, out at) && now < at)) continue;
                 TreePlanter.Cell c;
                 // Once on the 30 m ground, and again when the 7.5 m ground is there.
-                if (cells.TryGetValue(key, out c) && c.Climate && (c.Fine || !FineAt(a, b))) continue;
-                if (!GroundAt(a, b)) continue;
+                if (l.Cells.TryGetValue(key, out c) && c.Climate && (c.Fine || !FineAt(a, b, size))) continue;
+                if (!GroundAt(a, b, size)) continue;
                 todo.Add(new KeyValuePair<float, long>(d, key));
             }
             todo.Sort((p, q) => p.Key.CompareTo(q.Key));
             foreach (KeyValuePair<float, long> t in todo)
             {
-                if (planting.Count >= most * 4) break;   // squares are short work: a few waiting for each worker
+                if (Waiting >= most * 4) break;
                 int a = (int)(t.Value >> 32), b = (int)(uint)t.Value;
-                float per = density;
-                bool fine = FineAt(a, b);
-                planting[t.Value] = Task.Run(() =>
+                float per = l.Cover ? perSquareMetre : density;
+                bool fine = FineAt(a, b, size), grass = l.Cover;
+                l.Planting[t.Value] = Task.Run(() =>
                 {
                     Stopwatch clock = Stopwatch.StartNew();
-                    TreePlanter.Cell cell = planter.Plant(a, b, per);
+                    TreePlanter.Cell cell = grass ? planter.PlantCover(a, b, per) : planter.Plant(a, b, per);
                     cell.Fine = fine;
                     lock (planter)
                     {
@@ -204,17 +254,16 @@ namespace SP2TerrainDiffusion.Ground
             }
         }
 
-        private static float Distance(long key, Vector2 p)
+        private static float Distance(long key, float size, Vector2 p)
         {
-            float size = TreePlanter.CellSize, x = (int)(key >> 32) * size, z = (int)(uint)key * size;
+            float x = (int)(key >> 32) * size, z = (int)(uint)key * size;
             float dx = Mathf.Max(0f, Mathf.Max(x - p.x, p.x - x - size)), dz = Mathf.Max(0f, Mathf.Max(z - p.y, p.y - z - size));
             return Mathf.Sqrt(dx * dx + dz * dz);
         }
 
         // The 30 m blocks under the square are in memory (its corners).
-        private bool GroundAt(int a, int b)
+        private bool GroundAt(int a, int b, float size)
         {
-            float size = TreePlanter.CellSize;
             for (int k = 0; k < 4; k++)
             {
                 int bi, bj;
@@ -224,39 +273,40 @@ namespace SP2TerrainDiffusion.Ground
             return true;
         }
 
-        private bool FineAt(int a, int b)
+        private bool FineAt(int a, int b, float size)
         {
             float px = BlockTerrain.Spacing;
-            int u = Mathf.FloorToInt((-(b + 0.5f) * TreePlanter.CellSize / px + BlockTerrain.Block / 2) / FineStore.Unit);
-            int v = Mathf.FloorToInt(((a + 0.5f) * TreePlanter.CellSize / px + BlockTerrain.Block / 2) / FineStore.Unit);
+            int u = Mathf.FloorToInt((-(b + 0.5f) * size / px + BlockTerrain.Block / 2) / FineStore.Unit);
+            int v = Mathf.FloorToInt(((a + 0.5f) * size / px + BlockTerrain.Block / 2) / FineStore.Unit);
             return ground.HasFineUnit(u, v);
         }
 
         // ---- to the graphics card ----
 
-        private void Hand(float now)
+        private void Hand(Layer l, float now)
         {
-            if (gathering != null)
+            if (l.Gathering != null)
             {
-                if (!gathering.IsCompleted) return;
-                Task<Batch> done = gathering;
-                gathering = null;
+                if (!l.Gathering.IsCompleted) return;
+                Task<Batch> done = l.Gathering;
+                l.Gathering = null;
                 if (done.IsFaulted)
                 {
                     Log.Warn("[TREES] gathering the trees: " + done.Exception.GetBaseException().Message);
-                    changed = true;
+                    l.Changed = true;
                 }
-                else Upload(done.Result);
+                else Upload(l, done.Result);
             }
-            if (!changed || now < nextGather) return;
-            changed = false;
-            nextGather = now + Mathf.Max(0.2f, Mathf.Max(TdConfig.TreeUpdateSeconds.Value, lastUploadMs * 0.05f));   // millions of trees: less often
-            TreePlanter.Cell[] all = cells.Values.ToArray();
+            if (!l.Changed || now < l.NextGather) return;
+            l.Changed = false;
+            l.NextGather = now + Mathf.Max(0.2f, Mathf.Max(l.Cover ? 0.2f : TdConfig.TreeUpdateSeconds.Value, l.LastUploadMs * 0.05f));   // millions of trees: less often
+            TreePlanter.Cell[] all = l.Cells.Values.ToArray();
             Vector3 at = GameWorld.Instance.FloatingOriginOffset;
-            gathering = Task.Run(() => Gather(all, at));
+            bool grass = l.Cover;
+            l.Gathering = Task.Run(() => Gather(all, at, grass));
         }
 
-        private Batch Gather(TreePlanter.Cell[] all, Vector3 at)
+        private Batch Gather(TreePlanter.Cell[] all, Vector3 at, bool grass)
         {
             Stopwatch clock = Stopwatch.StartNew();
             List<TreeModels.Model> models = TreeModels.Models;
@@ -268,12 +318,13 @@ namespace SP2TerrainDiffusion.Ground
                     int m = ModelOf(t);
                     if (m >= 0) need[m]++;
                 }
-            for (int m = 0; m < models.Count; m++) r.Lists[m] = Buffers.Rent<Matrix4x4>(Mathf.NextPowerOfTwo(Mathf.Max(need[m], 1024)));
+            for (int m = 0; m < models.Count; m++)
+                if (models[m].Cover == grass) r.Lists[m] = Buffers.Rent<Matrix4x4>(Mathf.NextPowerOfTwo(Mathf.Max(need[m], 1024)));
             foreach (TreePlanter.Cell c in all)
                 foreach (TreePlanter.Tree t in c.Trees)
                 {
                     int m = ModelOf(t);
-                    if (m < 0) continue;
+                    if (m < 0 || r.Lists[m] == null) continue;
                     TreeModels.Model model = models[m];
                     float w = (model.Width0 + (model.Width1 - model.Width0) * t.Size), h = (model.Height0 + (model.Height1 - model.Height0) * t.Size);
                     float sx = w * model.PrefabScale.x, sy = h * model.PrefabScale.y, sz = w * model.PrefabScale.z, cos = Mathf.Cos(t.Turn), sin = Mathf.Sin(t.Turn);
@@ -299,20 +350,25 @@ namespace SP2TerrainDiffusion.Ground
             List<int> of = byKind[t.Kind];
             if (of.Count == 0)
             {
-                if (t.Kind == (byte)TreeKind.Dead || t.Kind == (byte)TreeKind.Bush || t.Kind == (byte)TreeKind.Cactus) return -1;
-                of = byKind[(int)TreeKind.Broadleaf];
+                TreeKind k = (TreeKind)t.Kind;
+                if (k == TreeKind.Cypress) of = byKind[(int)TreeKind.Conifer];
+                else if (k == TreeKind.Gnarled) of = byKind[(int)TreeKind.Umbrella];
+                else if (k == TreeKind.Banana || k == TreeKind.Fern || k == TreeKind.DesertPlant) of = byKind[(int)TreeKind.Bush];
+                else if (k != TreeKind.Broadleaf && k != TreeKind.Conifer && k != TreeKind.Palm && k != TreeKind.Umbrella && k != TreeKind.Jungle) return -1;
+                if (of.Count == 0) of = byKind[(int)TreeKind.Broadleaf];
                 if (of.Count == 0) of = byKind[(int)TreeKind.Conifer];
                 if (of.Count == 0) return -1;
             }
             return of[t.Pick * of.Count / 256];
         }
 
-        private void Upload(Batch r)
+        private void Upload(Layer l, Batch r)
         {
             Stopwatch clock = Stopwatch.StartNew();
             int total = 0;
             for (int m = 0; m < keys.Length; m++)
             {
+                if (r.Lists[m] == null) continue;
                 int n = r.Counts[m];
                 total += n;
                 if (keys[m] != 0)
@@ -328,20 +384,20 @@ namespace SP2TerrainDiffusion.Ground
                 Buffers.Return(r.Lists[m]);
             }
             origin = GameWorld.Instance.FloatingOriginOffset;
-            if (origin != r.Origin) Shift(r.Origin - origin);   // it moved while a worker made the lists
-            Trees = total;
+            if (origin != r.Origin) Shift(r.Origin - origin, l.Cover);   // it moved while a worker made the lists
+            l.Count = total;
             double ms = clock.Elapsed.TotalMilliseconds;
             uploads++;
-            if (!told && total > 0)
+            if (!told && !l.Cover && total > 0)
             {
                 told = true;
                 Log.Info("[TREES] first " + total + " trees handed to the instancer in " + ms.ToString("0.0", CultureInfo.InvariantCulture) + " ms: " +
-                         string.Join(", ", TreeModels.Models.Select((m, i) => m.Name + " " + r.Counts[i])));
+                         string.Join(", ", TreeModels.Models.Select((m, i) => m.Name + " " + r.Counts[i]).Where((s, i) => r.Counts[i] > 0)));
             }
             uploadMs += ms;
-            lastUploadMs = (float)ms;
+            l.LastUploadMs = (float)ms;
             uploadMax = Math.Max(uploadMax, ms);
-            gatherMs = r.Ms;
+            l.GatherMs = r.Ms;
         }
 
         // The game moved its floating origin: everything moves with it, at once.
@@ -351,20 +407,22 @@ namespace SP2TerrainDiffusion.Ground
             {
                 Vector3 now = GameWorld.Instance.FloatingOriginOffset;
                 if (now == origin) return;
-                Shift(origin - now);
+                Shift(origin - now, false);
+                Shift(origin - now, true);
                 origin = now;
             }
             catch (Exception ex)
             {
                 Log.Warn("[TREES] moving the trees with the floating origin: " + ex.Message);
-                changed = true;
+                trees.Changed = true;
+                if (cover != null) cover.Changed = true;
             }
         }
 
-        private void Shift(Vector3 by)
+        private void Shift(Vector3 by, bool grass)
         {
             for (int m = 0; m < keys.Length; m++)
-                if (keys[m] != 0 && capacity[m] > 0) GPUITransformBufferUtility.ApplyMatrixOffsetToTransforms(keys[m], Matrix4x4.Translate(by));
+                if (keys[m] != 0 && capacity[m] > 0 && TreeModels.Models[m].Cover == grass) GPUITransformBufferUtility.ApplyMatrixOffsetToTransforms(keys[m], Matrix4x4.Translate(by));
         }
 
         private void Report(float now)
@@ -383,9 +441,9 @@ namespace SP2TerrainDiffusion.Ground
                     plantMs = 0;
                     plantCount = 0;
                 }
-                Log.Info("[TREES] " + Trees + " trees in " + cells.Count + " squares; planted " + planted + " (" + (planted > 0 ? plant / planted : 0).ToString("0.0", inv) +
+                Log.Info("[TREES] " + Trees + " trees in " + trees.Cells.Count + " squares" + (cover != null ? ", " + Cover + " tufts in " + cover.Cells.Count : "") + "; planted " + planted + " (" + (planted > 0 ? plant / planted : 0).ToString("0.0", inv) +
                          " ms each, off-thread), handed over " + uploads + " time(s), main thread " + (uploads > 0 ? uploadMs / uploads : 0).ToString("0.0", inv) +
-                         " ms, max " + uploadMax.ToString("0.0", inv) + " ms; gathering " + gatherMs.ToString("0", inv) + " ms off-thread");
+                         " ms, max " + uploadMax.ToString("0.0", inv) + " ms; gathering " + trees.GatherMs.ToString("0", inv) + (cover != null ? "/" + cover.GatherMs.ToString("0", inv) : "") + " ms off-thread");
                 uploadMs = uploadMax = 0;
                 uploads = 0;
             }
@@ -398,8 +456,9 @@ namespace SP2TerrainDiffusion.Ground
             foreach (int key in keys)
                 if (key != 0) GPUICoreAPI.DisposeRenderer(key);
             if (profile != null) UnityEngine.Object.Destroy(profile);
-            cells.Clear();
-            planting.Clear();
+            foreach (GPUIProfile p in nearProfiles) UnityEngine.Object.Destroy(p);
+            trees.Clear();
+            if (cover != null) cover.Clear();
         }
     }
 }

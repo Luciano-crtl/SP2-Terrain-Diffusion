@@ -650,6 +650,20 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   `TreeCrowns` refaz a copa (duas placas 2x maiores por placa; malha lida da GPU, porque não é legível em C#). Forma conferida fora do jogo. Selva e cactos ganharam cor (`Tints`): o material perdido
   coloria as texturas claras. Azul visto por baixo = reflexo do céu no verso das folhas (URP Lit não vira a normal): `_Smoothness` −0,04 zera. `TreeModels.Prepared/Distant`: a imagem de longe deles sai preta no instanciador (causa não achada); cactos ficam com a
   malha mais simples, selva vira o impostor da Tree4 ampliado. `TreeKind.Jungle`: mangue em costa quente e ~2 % da floresta tropical.
+- P15.6 plantas novas e capim (11/12/2026): **plantio testado no Mono do jogo fora dele com blocos reais; instalado, nada visto no jogo**.
+  - Novos tipos em `TreeKind`: Tree5 (`Cypress`, clima ameno e um pouco seco), Gnarled Bush (`Gnarled`, 12 % da savana quente), Dead Tree (`Dead`),
+    Desert Plant (arbusto quente e seco), BananaPlant (arbusto da mata tropical), FernMesh (samambaia ×2,2–3,6 sob mata úmida), pedra `rock_small_b`
+    (encosta íngreme e chão nu, ~0,5–2/ha). As plantas vêm dos `treePrototypes`/`detailPrototypes` dos terrenos de MaywarIsland, JundrooAfbTerrain e
+    Breadcrumb_Grassy1 (`Resources.Load`); a pedra, de `Resources.Load("ERSideObjectsLog")` (ferramenta de estrada que aponta para o `rocks_prefab`) +
+    `FindObjectsOfTypeAll`. Sem imagem de longe: `Model.Distance` (250–1500 m) com um `GPUIProfile` próprio.
+  - Capim (`TreePlanter.PlantCover`, quadrados de 96 m, `Model.Cover`): 3 placas cruzadas com `grass1–8` e `br_flower_daisy_001` (URP Lit, alpha clip,
+    normais para cima, sem sombra): tufos, juncos na beira da água (somem até 1,3 m acima dela), flores (clima temperado, em manchas), arbustos.
+    `TreeStreamer` tem 2 camadas (árvores 480 m e capim 96 m), cada uma com lista e envio próprios. Config `[Trees] GroundCover`, `GroundCoverKm` 0,3,
+    `GroundCoverPerM2` 0,35; painel de voo: "Grass and flowers", "Grass".
+  - Medido fora do jogo (New World 2): capim 2,6 ms por quadrado (1 thread), 0,08–0,16 tufos/m² efetivos; mata tropical: bananeira 1400, samambaia 1100 em
+    40 mil árvores; savana: Gnarled 570, Desert Plant 540; tundra a 2,8 km: só pedras.
+  - Teste no jogo: o log `[TREES] n tree model(s)` lista os novos? (`no model ...`/`no picture ...` = faltou algo); capim e flores perto do chão, juncos
+    nas margens, samambaias e bananeiras na mata (0, 92 km), pedras em serra; FPS com `GroundCover` ligado e desligado.
 - Material do jogo ainda sem uso (lido em `resources.assets` por um leitor próprio, 11/12/2026): texturas de capim `grass1`–`grass8` (tufos verdes,
   taboa/junco, flores, arbusto; 128–256 px, nos detailPrototypes dos terrenos Breadcrumb_Grassy1/2 e Maywar), `Ferns`, bananeira; solos `Grass`,
   `GrassHill`, `Moss0002`, areias `SoilBeach0074/0088`, terra vermelha `Gravel0160_1_S`, rocha árida `RocksArid0032`/`Cliffs0258`, `black_rock`, `Ice2`;

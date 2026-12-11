@@ -12,6 +12,7 @@ namespace SP2TerrainDiffusion.Ground
     internal sealed class TreePlanter
     {
         public const float CellSize = 480f;      // m
+        public const float CoverSize = 96f;      // m: the squares of grass and flowers
 
         internal struct Tree
         {
@@ -75,6 +76,18 @@ namespace SP2TerrainDiffusion.Ground
                         g.Dry = Mathf.Min(g.Dry, 0.9f);
                     }
                 }
+                float sx = (ground.Height(x + 6f, z) - ground.Height(x - 6f, z)) / 12f, sz = (ground.Height(x, z + 6f) - ground.Height(x, z - 6f)) / 12f;
+                float slope = Mathf.Sqrt(sx * sx + sz * sz);
+                // Rocks on steep and bare ground, a few anywhere.
+                if (RiverCurrent.Hash(gx, gz, 89) < (0.004f + 0.05f * Biomes.Smooth(0.3f, 0.9f, slope) + 0.02f * (1f - g.Grass)) * Mathf.Clamp(perHectare / 40f, 0.25f, 2f))
+                {
+                    trees.Add(new Tree
+                    {
+                        X = x, Y = h, Z = z, Turn = RiverCurrent.Hash(gx, gz, 90) * 6.2831853f, Size = RiverCurrent.Hash(gx, gz, 91), Kind = (byte)TreeKind.Rock,
+                        Pick = (byte)(RiverCurrent.Hash(gx, gz, 87) * 255.99f),
+                    });
+                    continue;
+                }
                 float chance = Mathf.Max(Biomes.Wooded(x, z, g.Trees) * (0.3f + 0.7f * Mathf.Min(g.Trees * 1.5f, 1f)), 0.035f * Mathf.Min(g.Trees * 4f, 1f));
                 // Bushes between the trees, down to the semi-desert.
                 bool shrub = luck >= chance;
@@ -82,10 +95,9 @@ namespace SP2TerrainDiffusion.Ground
                 bool cactus = shrub && luck >= bushes;
                 // Cacti where it is warm and dry, hardly any in the barest deserts.
                 if (cactus && luck >= bushes + 0.05f * Biomes.Smooth(1.8f, 3.2f, g.Dry) * (1f - 0.9f * Biomes.Smooth(10f, 25f, g.Dry)) * Biomes.Smooth(11f, 17f, g.Temp)) continue;
-                float sx = (ground.Height(x + 6f, z) - ground.Height(x - 6f, z)) / 12f, sz = (ground.Height(x, z + 6f) - ground.Height(x, z - 6f)) / 12f;
-                float slope = Mathf.Sqrt(sx * sx + sz * sz);
                 if (RiverCurrent.Hash(gx, gz, 88) < Biomes.Smooth(0.6f, 1.1f, slope)) continue;
                 TreeKind kind = cactus ? TreeKind.Cactus : shrub ? TreeKind.Bush : KindAt(g, c, RiverCurrent.Hash(gx, gz, 84), h);
+                if (kind == TreeKind.Bush) kind = ShrubAt(g, Biomes.Wooded(x, z, g.Trees), RiverCurrent.Hash(gx, gz, 92));
                 // Smaller towards the limits of where trees grow.
                 float size = RiverCurrent.Hash(gx, gz, 85) * (0.35f + 0.65f * Mathf.Min(g.Trees * 1.4f, 1f));
                 trees.Add(new Tree
@@ -98,6 +110,58 @@ namespace SP2TerrainDiffusion.Ground
             return cell;
         }
 
+        // What grows low between the trees: bananas in the hot rain forest, ferns under humid woods, agaves where it is dry and warm.
+        private static TreeKind ShrubAt(Growth g, float wooded, float luck)
+        {
+            if (g.Temp > 20f && g.Dry < 0.9f && luck < 0.4f) return TreeKind.Banana;
+            if (g.Temp > 4f && g.Dry < 0.9f && wooded > 0.5f && luck < 0.75f) return TreeKind.Fern;
+            if (g.Temp > 12f && g.Dry > 1.8f && luck < 0.45f) return TreeKind.DesertPlant;
+            return TreeKind.Bush;
+        }
+
+        // Grass, reeds and flowers of square (a, b) of CoverSize: perSquareMetre where the ground is all grass.
+        public Cell PlantCover(int a, int b, float perSquareMetre)
+        {
+            Cell cell = new Cell { Climate = true };
+            Biomes.Reader climate = new Biomes.Reader(biomes);
+            List<Tree> cover = new List<Tree>();
+            int n = Mathf.Clamp(Mathf.RoundToInt(CoverSize * Mathf.Sqrt(Mathf.Max(perSquareMetre, 0.01f))), 2, 400);
+            float step = CoverSize / n;
+            for (int i = 0; i < n; i++)
+            for (int j = 0; j < n; j++)
+            {
+                long gx = (long)a * n + i, gz = (long)b * n + j;
+                float x = a * CoverSize + (i + RiverCurrent.Hash(gx, gz, 93)) * step, z = b * CoverSize + (j + RiverCurrent.Hash(gx, gz, 94)) * step;
+                float h = ground.Height(x, z);
+                if (!(h > 0.6f)) continue;
+                Biomes.Climate c;
+                if (!climate.At(x, z, out c))
+                {
+                    cell.Climate = false;
+                    cell.Trees = new Tree[0];
+                    return cell;
+                }
+                Growth g = Biomes.Grow(c, h);
+                float above = h - WaterAt(x, z), luck = RiverCurrent.Hash(gx, gz, 95), kind = RiverCurrent.Hash(gx, gz, 96);
+                if (above < 0.15f) continue;
+                // Reeds at the water's edge, thinning out up to 1.3 m above it.
+                bool shore = above < h - 0.01f && g.Temp > 3f && RiverCurrent.Hash(gx, gz, 102) < 1f - Biomes.Smooth(0.3f, 1.3f, above);
+                // Grass thins out under closed woods; patches of it, not an even lawn.
+                float chance = shore ? 0.8f : g.Grass * (1f - 0.75f * Biomes.Wooded(x, z, g.Trees)) * (0.35f + 0.65f * RiverCurrent.Noise(x / 23.0, z / 23.0, 97));
+                if (luck >= chance) continue;
+                TreeKind what = shore ? TreeKind.Reed
+                    : g.Temp > 4f && g.Temp < 24f && g.Dry < 1.5f && kind < 0.14f * RiverCurrent.Noise(x / 40.0, z / 40.0, 98) * 2f ? TreeKind.Flower
+                    : kind > 0.96f ? TreeKind.Shrub : TreeKind.Tuft;
+                cover.Add(new Tree
+                {
+                    X = x, Y = h - 0.05f, Z = z, Turn = RiverCurrent.Hash(gx, gz, 99) * 6.2831853f, Size = RiverCurrent.Hash(gx, gz, 100) * (0.4f + 0.6f * Mathf.Min(g.Grass * 1.3f, 1f)),
+                    Kind = (byte)what, Pick = (byte)(RiverCurrent.Hash(gx, gz, 101) * 255.99f),
+                });
+            }
+            cell.Trees = cover.ToArray();
+            return cell;
+        }
+
         private static TreeKind KindAt(Growth g, Biomes.Climate c, float luck, float h)
         {
             if (luck > 0.985f) return TreeKind.Dead;
@@ -107,8 +171,11 @@ namespace SP2TerrainDiffusion.Ground
             if (g.Temp > 19f && g.Dry < 2f && h < 5f && luck < 0.45f) return TreeKind.Jungle;
             if (g.Temp > 20f && g.Dry < 0.8f && luck > 0.97f) return TreeKind.Jungle;
             if (g.Temp > 20f && h < 40f && g.Dry < 2f && luck < 0.35f) return TreeKind.Palm;
-            // Flat-topped trees in the hot grasslands.
-            if (luck < 0.8f * Biomes.Smooth(0.9f, 1.3f, g.Dry) * Biomes.Smooth(15f, 19f, g.Temp)) return TreeKind.Umbrella;
+            // Flat-topped trees in the hot grasslands, some old gnarled ones among them.
+            float savanna = 0.8f * Biomes.Smooth(0.9f, 1.3f, g.Dry) * Biomes.Smooth(15f, 19f, g.Temp);
+            if (luck < savanna) return luck < 0.12f * savanna ? TreeKind.Gnarled : TreeKind.Umbrella;
+            // Narrow upright trees where it is mild and a little dry.
+            if (g.Temp > 10f && g.Temp < 18f && g.Dry > 0.8f && g.Dry < 1.8f && luck > 0.85f) return TreeKind.Cypress;
             // Conifers where it is cold, and some in dry mild places.
             float conifers = 1f - Biomes.Smooth(3f, 13f, g.Temp);
             conifers = Mathf.Max(conifers, 0.35f * Biomes.Smooth(1f, 1.8f, g.Dry) * (1f - Biomes.Smooth(14f, 19f, g.Temp)));

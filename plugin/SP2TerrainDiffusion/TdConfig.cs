@@ -89,6 +89,8 @@ namespace SP2TerrainDiffusion
         public static ConfigEntry<bool> TreesEnabled;
         public static ConfigEntry<float> TreeDistanceKm, TreesPerHectare, TreeUpdateSeconds;
         public static ConfigEntry<int> TreeWorkers;
+        public static ConfigEntry<bool> GroundCover;
+        public static ConfigEntry<float> CoverKm, CoverPerM2;
 
         // ---- Streaming (P5) ----
         public static ConfigEntry<float> ViewDistanceKm;
@@ -369,6 +371,9 @@ namespace SP2TerrainDiffusion
             TreesPerHectare = config.Bind("Trees", "PerHectare", 40f, "Trees on a hectare (100 x 100 m) of closed wood. 1..400.");
             TreeUpdateSeconds = config.Bind("Trees", "UpdateSeconds", 1f,
                 "While flying, the list of trees is handed to the graphics card at most this often (a few milliseconds each time).");
+            GroundCover = config.Bind("Trees", "GroundCover", true, "Grass, reeds and flowers near the camera, where the climate lets grass grow.");
+            CoverKm = config.Bind("Trees", "GroundCoverKm", 0.3f, "How far grass and flowers are drawn (km). 0.1..1. Read at the start of a flight.");
+            CoverPerM2 = config.Bind("Trees", "GroundCoverPerM2", 0.35f, "Tufts on a square metre of all-grass ground. 0.02..3.");
             TreeWorkers = config.Bind("Trees", "Workers", 2, "Squares of 480 m planted at once on worker threads. 1..8.");
             SnowLine = config.Bind("Splat", "SnowLine", 2400f, "Height (m) above which flat ground is snow, where the climate is not used or known.");
             RockSlope = config.Bind("Splat", "RockSlope", 0.45f, "Slope (rise over run) where grass turns to rock.");
