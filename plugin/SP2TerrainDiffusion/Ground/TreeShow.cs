@@ -103,13 +103,11 @@ namespace SP2TerrainDiffusion.Ground
         {
             LODGroup levels = prefab.GetComponentInChildren<LODGroup>(true);
             int n = levels != null ? levels.lodCount : 1;
-            GameObject first = null;
             for (int k = 0; k < n; k++)
             {
                 GameObject go = Copy(prefab, OnGround(p + forward * (k * RowGap)));
                 if (k == 0)
                 {
-                    first = go;
                     Describe(prefab, Repair(go, prefab.name));
                 }
                 else Repair(go, prefab.name);
@@ -118,7 +116,7 @@ namespace SP2TerrainDiffusion.Ground
                 Label(prefab.name + "\nlevel " + k + (levels != null ? ", " + Triangles(levels.GetLODs()[k]) + " tri." : ""), go.transform.localPosition + Vector3.up * (Measure(prefab).y + 3f), forward);
             }
             int key;
-            if (!GPUICoreAPI.RegisterRenderer(root, new GPUIPrototype(first, profile), out key)) return;
+            if (!GPUICoreAPI.RegisterRenderer(root, new GPUIPrototype(TreeModels.Prepared(prefab, false), profile), out key)) return;
             GPUICoreAPI.SetBufferSize(key, 1);
             Vector3 q = OnGround(p + forward * (4f * RowGap));   // behind the most levels a model has
             Label(prefab.name + "\nautomatic", q + Vector3.up * (Measure(prefab).y + 3f), forward);
@@ -204,10 +202,18 @@ namespace SP2TerrainDiffusion.Ground
 
         internal static bool IsUrp(Material m)
         {
-            return m.shader != null && m.shader.isSupported && m.GetTag("RenderPipeline", false, "").IndexOf("Universal", StringComparison.OrdinalIgnoreCase) >= 0;
+            // "Foliage" draws alone but the instancer has no version of it.
+            return m.shader != null && m.shader.isSupported && m.shader.name != "Foliage" && m.GetTag("RenderPipeline", false, "").IndexOf("Universal", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         // The old material's picture, colour and bumps on URP's plain shader, cut out where the picture is transparent.
+        // The lost materials coloured their pale pictures; towards the greens of the game's other trees.
+        private static readonly Dictionary<string, Color> Tints = new Dictionary<string, Color>
+        {
+            { "Optimized Sprout Material 1.0", new Color(0.50f, 0.64f, 0.28f) },
+            { "Optimized Bark Material 1", new Color(0.70f, 0.85f, 0.45f) },
+        };
+
         // The cacti and jungle trees lost their shader and pictures in the game's files; the pictures are still there, beside them.
         internal static Material Convert(Material from, string model)
         {
@@ -232,6 +238,8 @@ namespace SP2TerrainDiffusion.Ground
                 Texture2D t = picture != null ? Resources.Load<Texture2D>("Environment/Trees/" + picture) : null;
                 if (t != null) to.SetTexture("_BaseMap", t);
                 else Log.Warn("[TREES] " + model + ": no picture for the material " + from.name);
+                Color tint;
+                if (Tints.TryGetValue(from.name, out tint)) to.SetColor("_BaseColor", tint);
                 Texture2D n = t != null && bumps != null ? Resources.Load<Texture2D>("Environment/Trees/" + bumps) : null;
                 if (n != null)
                 {
@@ -239,6 +247,8 @@ namespace SP2TerrainDiffusion.Ground
                     to.EnableKeyword("_NORMALMAP");
                 }
             }
+            // Its picture is grey: the colour is the one of the same trees' distant pictures.
+            if (from.shader != null && from.shader.name == "Foliage") to.SetColor("_BaseColor", new Color(0.33f, 0.40f, 0.04f));
             if (from.HasProperty("_BumpMap") && from.GetTexture("_BumpMap") != null)
             {
                 to.SetTexture("_BumpMap", from.GetTexture("_BumpMap"));

@@ -103,6 +103,9 @@ namespace SP2TerrainDiffusion.Ground
             if (luck > 0.985f) return TreeKind.Dead;
             if (luck > 0.9f) return TreeKind.Bush;
             luck /= 0.9f;
+            // Mangroves along hot shores; the same great trees stand out of the rain forest here and there.
+            if (g.Temp > 19f && g.Dry < 2f && h < 5f && luck < 0.45f) return TreeKind.Jungle;
+            if (g.Temp > 20f && g.Dry < 0.8f && luck > 0.97f) return TreeKind.Jungle;
             if (g.Temp > 20f && h < 40f && g.Dry < 2f && luck < 0.35f) return TreeKind.Palm;
             // Flat-topped trees in the hot grasslands.
             if (luck < 0.8f * Biomes.Smooth(0.9f, 1.3f, g.Dry) * Biomes.Smooth(15f, 19f, g.Temp)) return TreeKind.Umbrella;

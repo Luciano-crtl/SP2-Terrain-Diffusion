@@ -9,7 +9,7 @@ using UnityEngine;
 
 namespace SP2TerrainDiffusion.Ground
 {
-    internal enum TreeKind { Broadleaf, Conifer, Palm, Bush, Dead, Umbrella, Cactus }
+    internal enum TreeKind { Broadleaf, Conifer, Palm, Bush, Dead, Umbrella, Cactus, Jungle }
 
     // The game's own trees, from the island prefab TerrainLook also uses: each model with the settings its GPU Instancer manager draws it with
     // (distant billboards included) and the sizes it is planted in there. Kept for the whole session.
@@ -82,11 +82,75 @@ namespace SP2TerrainDiffusion.Ground
             for (int k = 1; k <= 3; k++) Spare("prefabs/tree" + k, TreeKind.Bush, 0.3f, 0.75f, 2.2f + 0.3f * k);
             Spare("prefabs/foliagetestprefab", TreeKind.Bush, 0.6f, 1.3f);
             for (int k = 1; k <= 4; k++) Spare("cact" + k + "/cact" + k, TreeKind.Cactus, 0.7f, 1.6f);
+            for (int k = 1; k <= 4; k++) Spare("jungle" + k + "/jungle" + k, TreeKind.Jungle, 0.4f, 1f);
             Spare("palm/palm", TreeKind.Palm, 0.6f, 1.1f);
             Spare("palm/palm (group)", TreeKind.Palm, 0.6f, 1.1f);
         }
 
         private static GameObject store;   // inactive: copies of models whose materials had to be changed
+
+        private static readonly Dictionary<GameObject, GameObject> prepared = new Dictionary<GameObject, GameObject>();
+
+        // The model as the instancer can draw it: itself, or a copy with its old materials and distant pictures replaced. again: always a new
+        // copy (a model used twice: the instancer knows them by the object).
+        internal static GameObject Prepared(GameObject model, bool again)
+        {
+            GameObject made;
+            if (!again && prepared.TryGetValue(model, out made) && made != null) return made;
+            made = model;
+            if (again || model.GetComponentsInChildren<Renderer>(true).Any(r => r.sharedMaterials.Any(m => m != null && !TreeShow.IsUrp(m))))
+            {
+                if (store == null)
+                {
+                    store = new GameObject("SP2TD tree models");
+                    store.SetActive(false);
+                    UnityEngine.Object.DontDestroyOnLoad(store);
+                }
+                made = UnityEngine.Object.Instantiate(model, store.transform);
+                made.name = model.name;
+                foreach (Renderer r in made.GetComponentsInChildren<Renderer>(true))
+                    r.sharedMaterials = r.sharedMaterials.Select(m => m == null || TreeShow.IsUrp(m) ? m : TreeShow.Convert(m, model.name)).ToArray();
+                Distant(made);
+            }
+            if (!again) prepared[model] = made;
+            return made;
+        }
+
+        // The distant pictures of the cacti and jungle trees (eight crossed panels) come out of the instancer as black boxes. Cacti are small: they
+        // keep their coarsest mesh until they are too far to see. Jungle trees (5 to 24 thousand triangles) start at their second mesh and soon
+        // turn into the distant picture of Tree4, at their own size.
+        private static void Distant(GameObject made)
+        {
+            LODGroup g = made.GetComponentInChildren<LODGroup>(true);
+            string name = made.name.ToLowerInvariant();
+            if (g == null || (!name.StartsWith("cact") && !name.StartsWith("jungle"))) return;
+            LOD[] lods = g.GetLODs();
+            int last = lods.Length - 1;
+            if (last < 1) return;
+            foreach (Renderer r in lods[last].renderers)
+                if (r != null) r.enabled = false;
+            if (name.StartsWith("cact"))
+            {
+                LOD[] kept = lods.Take(last).ToArray();
+                kept[last - 1].screenRelativeTransitionHeight = 0.004f;
+                g.SetLODs(kept);
+                return;
+            }
+            GameObject other = Resources.Load<GameObject>("Environment/Trees/prefabs/tree4");
+            Renderer picture = other == null ? null : other.GetComponentsInChildren<Renderer>(true)
+                .FirstOrDefault(r => r.sharedMaterial != null && r.sharedMaterial.name.EndsWith("Impostor", StringComparison.Ordinal));
+            if (picture == null)
+            {
+                Log.Warn("[TREES] no distant picture for " + made.name);
+                return;
+            }
+            GameObject far = UnityEngine.Object.Instantiate(picture.gameObject, g.transform);
+            far.name = "distant picture";
+            far.transform.localPosition = Vector3.zero;
+            far.transform.localRotation = Quaternion.identity;
+            far.transform.localScale = Vector3.one * (30f / 10.3f);
+            g.SetLODs(new[] { new LOD(0.3f, lods[1].renderers), new LOD(0.006f, far.GetComponentsInChildren<Renderer>(true)) });
+        }
 
         private static void Spare(string path, TreeKind kind, float least, float most, float sink = 0f)
         {
@@ -96,21 +160,7 @@ namespace SP2TerrainDiffusion.Ground
                 Log.Warn("[TREES] no model at " + path);
                 return;
             }
-            // A copy too for a model used twice: the instancer knows them by the object.
-            if (sink > 0f || model.GetComponentsInChildren<Renderer>(true).Any(r => r.sharedMaterials.Any(m => m != null && !TreeShow.IsUrp(m))))
-            {
-                if (store == null)
-                {
-                    store = new GameObject("SP2TD tree models");
-                    store.SetActive(false);
-                    UnityEngine.Object.DontDestroyOnLoad(store);
-                }
-                string name = model.name;
-                model = UnityEngine.Object.Instantiate(model, store.transform);
-                model.name = name;
-                foreach (Renderer r in model.GetComponentsInChildren<Renderer>(true))
-                    r.sharedMaterials = r.sharedMaterials.Select(m => m == null || TreeShow.IsUrp(m) ? m : TreeShow.Convert(m, name)).ToArray();
-            }
+            model = Prepared(model, sink > 0f);
             Models.Add(new Model
             {
                 Name = model.name, Kind = kind, Source = new GPUIPrototype(model, null), PrefabScale = model.transform.localScale, Height = HeightOf(model),
