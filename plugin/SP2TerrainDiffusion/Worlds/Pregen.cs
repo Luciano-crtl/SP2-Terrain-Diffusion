@@ -134,6 +134,20 @@ namespace SP2TerrainDiffusion.Worlds
             }
         }
 
+        // The same in a few words, for the flight panel.
+        public static string ShortStatus(string worldId)
+        {
+            if (worldId == null || worldId != WorldId || State == PregenState.Idle) return "from the disk";
+            switch (State)
+            {
+                case PregenState.Running:
+                case PregenState.Done:
+                    return done + " of " + total + " blocks" + (failed > 0 ? ", " + failed + " failed" : "");
+                case PregenState.Failed: return "failed: " + Message;
+                default: return Message;
+            }
+        }
+
         private static string Bar(float p)
         {
             int filled = (int)(p * 20f + 0.5f);

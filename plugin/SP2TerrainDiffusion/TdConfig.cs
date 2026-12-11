@@ -103,6 +103,16 @@ namespace SP2TerrainDiffusion
             return UnityEngine.Mathf.Clamp(km, 0f, 5f);
         }
 
+        // Distance (km) under which 240 m tiles become 30 m ones (0), 480 m ones 240 m (1) and 960 m ones 480 m (2).
+        public static float SplitKm(int step)
+        {
+            string[] parts = (SplitDistancesKm.Value ?? "").Split(',');
+            float km;
+            if (step >= parts.Length || !float.TryParse(parts[step].Trim(), System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out km) || float.IsNaN(km)) km = step == 0 ? 6f : step == 1 ? 20f : 45f;
+            return UnityEngine.Mathf.Clamp(km, 0f, 300f);
+        }
+
         // Distance (km) under which 30 m tiles become 15 m ones (0) and those 7.5 m ones (1), in worlds with TerrainSR.
         public static float FineKm(int step)
         {
@@ -342,6 +352,8 @@ namespace SP2TerrainDiffusion
                 "Sea floor deeper than this (metres) is raised to it: the ocean hides it, and the tiles keep their height precision.");
             StatsSeconds = config.Bind("Streaming", "StatsSeconds", 15f,
                 "Every this many seconds a [STREAM] line sums up tiles, data and main-thread cost. 0 = off.");
+
+            Ground.DetailDistances.Bind();
 
             SnowLine = config.Bind("Splat", "SnowLine", 2400f, "Height (m) above which flat ground is snow.");
             RockSlope = config.Bind("Splat", "RockSlope", 0.45f, "Slope (rise over run) where grass turns to rock.");

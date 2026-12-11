@@ -42,8 +42,8 @@ from . import autoencoder, backend_onnx, backend_torch, blocks, cpu, drainage, g
 from .pipeline import Layout, make_pipeline_class
 from .settings import WorldSettings
 
-VERSION = "0.21.0"
-API = 12
+VERSION = "0.22.0"
+API = 13
 log = logging.getLogger("sp2td")
 
 PRIO_WORLD, PRIO_INTERACTIVE, PRIO_PREGEN, PRIO_MAP = 0, 1, 2, 3
@@ -128,6 +128,7 @@ class Server:
         self.stats = {"generated": 0, "generateSeconds": 0.0, "servedFromDisk": 0}
         self.gpu_memory: tuple[float, float] | None = None  # MB on the card, MB in system memory
         self.slow_memory = False  # Windows moved the networks off the card
+        self.busy: dict = {}  # Job -> (its half, "gpu" or "cpu"; when that half started), for /health; under cond
 
         # The CPU halves of jobs (blocks on their way to the disk, river plans), what the flight waits for first. The slots
         # bound how many wait: enough for the GPU thread to go on, few enough for a new request not to wait long.
@@ -176,6 +177,7 @@ class Server:
         while True:
             job = self._next_job()
             t = time.perf_counter()
+            self._mark(job, "gpu")
             finish = None
             try:
                 finish = self._run(job)
@@ -186,6 +188,7 @@ class Server:
                 job.error = str(e) or type(e).__name__
                 log.error("[GEN] %s %s (%d,%d) failed: %s\n%s", job.kind, job.world_id, job.bi, job.bj, job.error,
                           traceback.format_exc())
+            self._mark(job, None)
             if finish is None:
                 job.seconds = time.perf_counter() - t
                 self._finish(job)
@@ -203,6 +206,7 @@ class Server:
 
     def _run_finish(self, job: Job, finish, t: float):
         """The CPU half of a job, on a finisher thread."""
+        self._mark(job, "cpu")
         try:
             finish()
         except WorldClosed as e:
@@ -213,6 +217,7 @@ class Server:
             log.error("[GEN] %s %s (%d,%d) failed: %s\n%s", job.kind, job.world_id, job.bi, job.bj, job.error,
                       traceback.format_exc())
         finally:
+            self._mark(job, None)
             self.finish_slots.release()
             job.seconds = time.perf_counter() - t
             try:
@@ -220,6 +225,30 @@ class Server:
             except Exception:
                 log.error("[GEN] %s\n%s", "finishing a job failed", traceback.format_exc())
                 job.done.set()
+
+    def _mark(self, job: Job, half: str | None):
+        with self.cond:
+            if half is None:
+                self.busy.pop(job, None)
+            else:
+                self.busy[job] = (half, time.perf_counter())
+
+    def activity(self) -> dict:
+        """What is being made right now and how much waits, by who asked for it (the flight's panel shows this)."""
+        now = time.perf_counter()
+        with self.cond:
+            running = [{"kind": j.kind, "a": j.bi, "b": j.bj, "on": half, "seconds": round(now - since, 1)}
+                       for j, (half, since) in self.busy.items()]
+            waits: dict = {}  # a job can be queued twice (asked again with a higher priority)
+            for prio, _, _, job in self.queue:
+                if not job.taken and not job.done.is_set():
+                    waits[id(job)] = min(prio, waits.get(id(job), prio))
+        count = [0, 0, 0]
+        for prio in waits.values():
+            count[0 if prio <= PRIO_INTERACTIVE else 1 if prio == PRIO_PREGEN else 2] += 1
+        w = self.world
+        return {"running": running, "flight": count[0], "start": count[1], "map": count[2],
+                "finishing": self.finish_queue.qsize(), "planning": None if w is None else w.planning}
 
     def _next_job(self) -> Job:
         dropped = 0
@@ -1008,7 +1037,7 @@ class Server:
             "block": blocks.BLOCK, "spacing": self.spacing,
             "world": None if w is None else {"id": w.id, "seed": w.seed, "state": w.state, "spawn": w.spawn is not None,
                                              "spacing": w.spacing, "settings": w.digest},
-            "stats": self.stats, "slowMemory": self.slow_memory,
+            "stats": self.stats, "activity": self.activity(), "slowMemory": self.slow_memory,
             "gpuMemoryMb": None if self.gpu_memory is None else [round(x) for x in self.gpu_memory],
         }
 

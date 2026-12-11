@@ -18,6 +18,7 @@ namespace SP2TerrainDiffusion.Ui
         {
             if (path == ListXmlPath) return BuildLayout("sp2td-worlds", "WORLDS", 720, typeof(WorldsDialogScript));
             if (path == EditorXmlPath) return BuildLayout("sp2td-editor", "WORLD SETTINGS", 760, typeof(WorldEditorDialogScript));
+            if (path == FlightPanel.XmlPath) return FlightPanel.BuildLayout();
             return null;
         }
 

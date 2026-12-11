@@ -38,7 +38,7 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
 ## Estrutura (plugin/SP2TerrainDiffusion)
 - `Plugin.cs` entrada, config, Update/OnDestroy (F6). `Log.cs` prefixos.
 - `Compat/` `CompatibilityCheck` ([COMPAT]) e `Patcher` (Harmony id único por cópia).
-- `Ui/` `UiPatches` (Start do menu + LoadXml/GetScriptType), `MainMenuButton` (card WORLDS no fly-dialog-panel + label
+- `Ui/` `FlightPanel` + `FlightPanelScript` (painel de voo, P14), `UiPatches` (Start do menu, menu de voo + LoadXml/GetScriptType), `MainMenuButton` (card WORLDS no fly-dialog-panel + label
   "World: ..."), `WorldsUi` (layouts e abertura), `WorldsDialogScript` (lista), `WorldEditorDialogScript` (criação/edição),
   `PanelBuilder` (copiado do SP2-Server-Mod).
 - `Worlds/` `WorldDefinition` (+ `WorldLimits`), `WorldStore` (`BepInEx\TerrainDiffusion\worlds\<id>\world.json`,
@@ -592,6 +592,19 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   - Logs: `around rivers 3.8 m within ...`, `tiles 1.9 m n / 3.8 m n / ...`, `[RIVERS] first water of the rivers' own ground ...`, `the finest in n tile(s)`.
   - Teste no jogo: TerrainSR ligado, voar abaixo de ~300 m sobre um riacho de serra: as quedas aparecem? a água treme ou falha nos degraus? o chão pula ao
     trocar? FPS e `hitches>16ms` com `RiverGround` ligado/desligado; pousar ao lado de um riacho.
+- P14 painel no menu de voo (11/12/2026): **só compilado, não visto no jogo** (DLL no SP2_ALT); a seleção dos tiles, as distâncias e a imagem
+  rodaram fora do jogo com o código real. Servidor 0.22.0, API 13 (no F6 o servidor antigo é trocado), `GENERATOR` igual. 74 testes.
+  - `Ui/FlightPanel` (botão "Terrain Diffusion" no `MenuPanelScript`, como no Armor Mod; `AttachToExistingMenus` 1 s depois de um F6) e
+    `Ui/FlightPanelScript` (não modal): imagem dos tiles, gerador, distâncias. `[COMPAT]` confere `MenuPanelScript.OnWidgetInitialized`.
+  - `Ground/DetailDistances`: as 8 distâncias numa lista só (-4..3), gravadas nas 4 chaves de `[Streaming]`; um nível fino nunca passa de um
+    mais grosso (`Set` empurra os vizinhos). `Version` sobe a cada mudança e o `Streamer.Select` relê; vale na hora, também pelo .cfg.
+  - `Ground/TilePicture`: só números, pintada num worker (1,4–3,1 ms no .NET 8); cor por nível, igual à do rótulo do controle.
+  - `/health` ganhou `activity` (`running` com metade gpu/cpu e segundos, fila `flight`/`start`/`map`, `finishing`, `planning`);
+    `ServerProcess.Health` guarda a última resposta, pedida a cada 1 s com o painel aberto.
+  - Logs: `[UI] flight panel opened`, `[STREAM] detail distances now (km): ...`.
+  - Visto no log do voo de 11/12 (P13 em uso, tiles de 1,9 m no ar): uma pausa de 120–160 ms em ~30 % dos períodos de 15 s, às vezes dentro do
+    `Apply`, às vezes fora. Suspeita, não provada: coleta de lixo do Mono, alimentada pelos vetores de cada tile (`float[257,257]` e
+    `float[128,128,camadas]`), que não são reaproveitados.
 - Desligamentos do PC: cortes de energia (Kernel-Power 41, BugcheckCode 0) com o modelo na GPU, um deles com o jogo fechado.
   Mais um em 10/12 11:51, com o fp8 emulado na GPU (picos de 387 W).
   Outro em 10/12 18:14: treino curto na GPU (média 97 W, pico 242 W) com a CPU ocupada pela compilação do MIGraphX.

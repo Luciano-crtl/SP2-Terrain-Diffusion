@@ -45,9 +45,10 @@ namespace SP2TerrainDiffusion.Ui
             };
         }
 
-        public TextControl Text(string label, string value)
+        public TextControl Text(string label, string value, string tooltip = null)
         {
             TextControl control = new TextControl(Template("control-text"));
+            if (!string.IsNullOrEmpty(tooltip)) control.Widget.Tooltip = tooltip;
             control.LabelText = label;
             control.ValueText.Text = value;
             return control;

@@ -392,7 +392,7 @@ class FinisherThreads(unittest.TestCase):
         from sp2td import server as S
 
         finished = []
-        fake = types.SimpleNamespace(finish_slots=threading.BoundedSemaphore(1), _finish=finished.append)
+        fake = types.SimpleNamespace(finish_slots=threading.BoundedSemaphore(1), _finish=finished.append, _mark=lambda job, half: None)
 
         def fail():
             raise ValueError("boom")

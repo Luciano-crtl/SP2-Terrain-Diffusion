@@ -26,12 +26,16 @@ namespace SP2TerrainDiffusion.Backend
             Failed,
         }
 
-        private const int Api = 12;   // 2: /lowres (P5); 3: world settings and reserved zones (P6); 4: /map/tile (world map); 5: model input layer, /map/probe; 6: hydrology (P7); 7: regions, river lines (P8); 8: w_ files, the levels with the narrow rivers; 9: /fine (TerrainSR), the decoder setting; 10: /fine with the 15 m ground, g_ files (P10); 11: gullies on /world/open; 12: riverSize, basins layer (P11)
+        private const int Api = 13;   // 2: /lowres (P5); 3: world settings and reserved zones (P6); 4: /map/tile (world map); 5: model input layer, /map/probe; 6: hydrology (P7); 7: regions, river lines (P8); 8: w_ files, the levels with the narrow rivers; 9: /fine (TerrainSR), the decoder setting; 10: /fine with the 15 m ground, g_ files (P10); 11: gullies on /world/open; 12: riverSize, basins layer (P11); 13: activity on /health (P14)
         private const float RetryAfterFailure = 15f;
 
         public static Phase State { get; private set; }
         public static string Message { get; private set; } = "";
         public static int ServerPid { get; private set; }
+
+        // The server's last answer to /health (null: none yet). Asked every 5 s, or every second until WatchUntil (the flight panel is open).
+        public static object Health { get; private set; }
+        public static float WatchUntil;
 
         public static bool IsUp => State == Phase.Loading || State == Phase.Ready;
 
@@ -67,6 +71,7 @@ namespace SP2TerrainDiffusion.Backend
                 return;
             }
             float now = Time.unscaledTime;
+            if (State == Phase.Ready && now < WatchUntil && nextProbe > now + 1f) nextProbe = now;   // the panel was just opened
             if (State == Phase.Restarting)
             {
                 if (now >= retryAt) State = Phase.Off;
@@ -85,7 +90,7 @@ namespace SP2TerrainDiffusion.Backend
                     probe = ServerApi.Get("/health", 8f);
                     break;
                 case Phase.Ready:
-                    nextProbe = now + 5f;   // notice a server that died
+                    nextProbe = now + (now < WatchUntil ? 1f : 5f);   // notice a server that died
                     probe = ServerApi.Get("/health", 8f);
                     break;
             }
@@ -134,6 +139,7 @@ namespace SP2TerrainDiffusion.Backend
 
             missedProbes = 0;
             object health = reply.Json();
+            Health = health;
             int api = (int)MiniJson.Num(health, "api", 0);
             if (api != Api && (int)MiniJson.Num(health, "parentPid", 0) == CurrentPid() && !replacedOld)
             {

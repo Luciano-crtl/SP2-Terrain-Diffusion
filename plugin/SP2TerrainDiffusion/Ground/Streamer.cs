@@ -134,7 +134,8 @@ namespace SP2TerrainDiffusion.Ground
         private readonly Splat splat;
         private readonly float[] split = new float[MaxLevel + 1];
         private readonly float[] fineSplit = new float[4];   // L0 -> L-1, L-1 -> L-2, L-2 -> L-3, L-3 -> L-4
-        private readonly int finest;       // the finest level this world uses: -4, or -2 without the rivers' own ground
+        private int finest;                // the finest level this world uses: -4, or -2 without the rivers' own ground
+        private int distancesRead;         // DetailDistances.Version the distances above are from
         private readonly ConcurrentDictionary<Node, RiverDetail.Result> details = new ConcurrentDictionary<Node, RiverDetail.Result>();
         private readonly Dictionary<long, Task> riverReads = new Dictionary<long, Task>();
         private readonly FineStore fine;   // null without TerrainSR
@@ -179,23 +180,10 @@ namespace SP2TerrainDiffusion.Ground
             full = new BlockTerrain(folder, world.Seed, Addons.ReservedZones.GenerationKey(world));
             lows = new LowGridStore(folder);
             fine = world.FineGround ? new FineStore(folder, full, world.RiverSize, world.VerticalExaggeration) : null;
-            for (int k = 0; k < 2; k++)
-            {
-                fineSplit[k] = TdConfig.FineKm(k) * 1000f;
-                fineSplit[k + 2] = TdConfig.RiverKm(k) * 1000f;
-            }
-            finest = fine != null && world.Hydrology && TdConfig.RiverGround.Value ? FinestLevel : -2;
+            ReadDistances();
             Field = new StreamField(full, lows, mask, fine);
             splat = Splat.Create();
             for (int l = 0; l < pool.Length; l++) pool[l] = new Stack<Tile>();
-            float[] defaults = { 6f, 20f, 45f };
-            string[] parts = (TdConfig.SplitDistancesKm.Value ?? "").Split(',');
-            for (int l = 1; l <= MaxLevel; l++)
-            {
-                float km;
-                split[l] = (l - 1 < parts.Length && float.TryParse(parts[l - 1].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out km)
-                    ? km : defaults[l - 1]) * 1000f;
-            }
             if (splat != null) Log.Info("[STREAM] splat layers: " + splat.Describe());
             if (fine != null)
                 Log.Info("[STREAM] TerrainSR: 15 m ground within " + (fineSplit[0] / 1000f).ToString("0.#", CultureInfo.InvariantCulture) + " km, 7.5 m within " +
@@ -206,6 +194,75 @@ namespace SP2TerrainDiffusion.Ground
 
         public BlockTerrain Full => full;
 
+        // The settings' distances: at the start and when one changed (the flight panel).
+        private void ReadDistances()
+        {
+            if (distancesRead == DetailDistances.Version) return;
+            bool first = distancesRead == 0;
+            distancesRead = DetailDistances.Version;
+            for (int k = 0; k < 4; k++) fineSplit[k] = DetailDistances.Km(-1 - k) * 1000f;
+            for (int l = 1; l <= MaxLevel; l++) split[l] = DetailDistances.Km(l - 1) * 1000f;
+            finest = FinestOf(world);
+            if (!first)
+                Log.Info("[STREAM] detail distances now (km): " + string.Join(" / ", Enumerable.Range(DetailDistances.Finest, 8).Where(l => l >= finest)
+                    .Select(l => DetailDistances.Step(l).ToString("0.#", CultureInfo.InvariantCulture) + " m " +
+                                 DetailDistances.Km(l).ToString("0.##", CultureInfo.InvariantCulture))));
+        }
+
+        // The finest level a world uses with the settings of now.
+        public static int FinestOf(WorldDefinition world)
+        {
+            return !world.FineGround ? 0 : world.Hydrology && TdConfig.RiverGround.Value ? FinestLevel : -2;
+        }
+
+        // ---- for the flight panel ----
+
+        public int Finest => finest;
+        public int Wanted => desired.Count;
+        public int Building => preparing.Count + ready.Count;
+        public int MissingBlocks { get; private set; }     // still to come from the generator: 15 km blocks of 30 m ground,
+        public int MissingLow { get; private set; }        // their low-resolution grids,
+        public int MissingFine { get; private set; }       // pieces of 7.5 m ground
+
+        private double costMs, costWorst;
+        private int costFrames;
+
+        // Main-thread milliseconds a frame since the last call.
+        public void TakeCost(out double average, out double worst)
+        {
+            average = costFrames > 0 ? costMs / costFrames : 0;
+            worst = costWorst;
+            costMs = costWorst = 0;
+            costFrames = 0;
+        }
+
+        // Wanted tiles that are not in place yet, and every tile that is.
+        public void Tiles(List<TileInfo> into)
+        {
+            foreach (Node n in shown.Keys) into.Add(Info(n, desired.Contains(n) ? TileState.Shown : TileState.Leaving));
+            foreach (Node n in desired)
+                if (!shown.ContainsKey(n)) into.Add(Info(n, waiting.ContainsKey(n) ? TileState.Missing : TileState.Building));
+        }
+
+        private static TileInfo Info(Node n, TileState state)
+        {
+            return new TileInfo { Level = n.L, X = n.XMin, Z = n.ZMin, Size = n.Size, State = state };
+        }
+
+        // The pieces of ground asked of the generator right now.
+        public void Asked(List<PieceInfo> into)
+        {
+            foreach (Dictionary<long, Request> table in new[] { fullRequests, lowRequests, fineRequests })
+                foreach (KeyValuePair<long, Request> kv in table)
+                {
+                    if (kv.Value.Task == null) continue;
+                    int i, j;
+                    BlockOfKey(kv.Key, out i, out j);
+                    Node n = new Node(table == fineRequests ? -1 : 1, i, j);
+                    into.Add(new PieceInfo { X = n.XMin, Z = n.ZMin, Size = n.Size });
+                }
+        }
+
         public int Shown => shown.Count;
 
         // The ground of the 30 m tile (i, j) (block (i / 2, j / 2)'s quadrant) is on screen at 30 m or finer.
@@ -214,7 +271,7 @@ namespace SP2TerrainDiffusion.Ground
         private bool Covered(Node n)
         {
             if (shown.ContainsKey(n)) return true;
-            if (fine == null || n.L <= finest) return false;
+            if (fine == null || n.L <= FinestLevel) return false;
             return Covered(new Node(n.L - 1, n.I * 2, n.J * 2)) && Covered(new Node(n.L - 1, n.I * 2, n.J * 2 + 1)) &&
                    Covered(new Node(n.L - 1, n.I * 2 + 1, n.J * 2)) && Covered(new Node(n.L - 1, n.I * 2 + 1, n.J * 2 + 1));
         }
@@ -412,6 +469,9 @@ namespace SP2TerrainDiffusion.Ground
 
             double ms = clock.Elapsed.TotalMilliseconds;
             if (ms > tickMax) tickMax = ms;
+            if (ms > costWorst) costWorst = ms;
+            costMs += ms;
+            costFrames++;
             if (ms > 16.0) hitches++;
             Stats(now);
         }
@@ -419,8 +479,9 @@ namespace SP2TerrainDiffusion.Ground
         // The quadtree leaves wanted around the camera.
         private void Select()
         {
+            ReadDistances();
             desired.Clear();
-            float view = Mathf.Max(5f, TdConfig.ViewDistanceKm.Value) * 1000f;
+            float view = DetailDistances.Km(MaxLevel) * 1000f;
             float topSize = new Node(MaxLevel, 0, 0).Size;
             int nTop = 256 << MaxLevel;
             // Native coordinates of the camera, then the top-level nodes covering the view circle.
@@ -1187,6 +1248,9 @@ namespace SP2TerrainDiffusion.Ground
             }
 
             Dictionary<long, float> wantFine = WantFine(ahead);
+            MissingBlocks = wantFull.Count;
+            MissingLow = wantLow.Count;
+            MissingFine = wantFine.Count;
 
             int max = Mathf.Max(1, TdConfig.MaxRequests.Value);
             int inFlight = fullRequests.Values.Count(r => r.Task != null) + lowRequests.Values.Count(r => r.Task != null) +

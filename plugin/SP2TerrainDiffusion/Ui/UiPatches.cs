@@ -1,7 +1,9 @@
 using System;
 using System.Xml.Linq;
+using Assets.Scripts.Flight.UI.Panels;
 using Assets.Scripts.Scenes.MainMenu;
 using HarmonyLib;
+using Jundroo.Juicy.Widgets;
 
 namespace SP2TerrainDiffusion.Ui
 {
@@ -22,6 +24,23 @@ namespace SP2TerrainDiffusion.Ui
             catch (Exception e)
             {
                 Log.Error("[UI] couldn't add the WORLDS card to the main menu: " + e);
+            }
+        }
+    }
+
+    // The flight menu was built: add the button of our panel.
+    [HarmonyPatch(typeof(MenuPanelScript), "OnWidgetInitialized")]
+    internal static class FlightMenuPatch
+    {
+        private static void Postfix(Widget widget)
+        {
+            try
+            {
+                FlightPanel.AddMenuButton(widget);
+            }
+            catch (Exception e)
+            {
+                Log.Error("[UI] couldn't add the button to the flight menu: " + e);
             }
         }
     }

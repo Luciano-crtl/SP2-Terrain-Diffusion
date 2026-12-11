@@ -61,6 +61,9 @@ namespace SP2TerrainDiffusion.Compat
                 Find(game, "Assets.Scripts.UI.PanelDialogScript");
                 Find(game, "Jundroo.Juicy.WidgetContext");
 
+                // The flight panel: its button goes into the flight menu.
+                MethodNamed(Find(game, "Assets.Scripts.Flight.UI.Panels.MenuPanelScript"), "OnWidgetInitialized");
+
                 // Procedural map: the level the game falls back to, the map's start locations.
                 Property(main, "LevelDatabase");
                 Property(main, "Settings");

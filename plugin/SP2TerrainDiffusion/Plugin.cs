@@ -35,6 +35,7 @@ namespace SP2TerrainDiffusion
 
         private bool updateFailureLogged;
         private bool active;
+        private float attachAt = -1f;   // when to look for a flight menu that was built before this copy was loaded
 
         // [PERF]: what the plugin's own Update costs, next to the frame time, so a slowdown can be pinned on it or cleared.
         private long perfTicks, perfWorstTicks;
@@ -71,6 +72,7 @@ namespace SP2TerrainDiffusion
             WorldStore.Load();
             Patcher.Apply();
             active = true;
+            attachAt = UnityEngine.Time.unscaledTime + 1f;
 
             Log.Info("[TD] " + PluginName + " " + Version + " loaded. Worlds folder: " + WorldStore.WorldsFolder +
                      ". Current world: " + WorldStore.CurrentDisplayName());
@@ -83,6 +85,11 @@ namespace SP2TerrainDiffusion
             try
             {
                 MainMenuButton.Tick();
+                if (attachAt > 0f && UnityEngine.Time.unscaledTime >= attachAt)
+                {
+                    attachAt = -1f;
+                    FlightPanel.AttachToExistingMenus();
+                }
                 WorldSession.Tick();
                 ServerProcess.Tick();
                 Pregen.Tick();
@@ -147,6 +154,7 @@ namespace SP2TerrainDiffusion
             if (!active) return;
             active = false;
             Step("dialogs", WorldsUi.Shutdown);
+            Step("flight panel", FlightPanel.Shutdown);
             Step("map", WorldMap.MapOverlay.Shutdown);
             Step("menu", MainMenuButton.Shutdown);
             Step("pregen", Pregen.Shutdown);
