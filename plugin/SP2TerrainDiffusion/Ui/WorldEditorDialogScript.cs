@@ -149,7 +149,14 @@ namespace SP2TerrainDiffusion.Ui
             Slide("Rock detail", "Relief the rock carves on steep ground, by its kind: ledges and cliffs where layered rock (sandstone, limestone, lava flows) meets the slope, jointed blocks and domes in granite, ribs in metamorphic rock, gullies in soft ash. The rock follows the plates, as on the Earth (see the Geology layer of the map). Off = the slopes as the model drew them.",
                 WorldLimits.RockRelief, draft.RockRelief, x => x <= 0f ? "Off" : "x" + x.ToString("0.0", Inv), x => draft.RockRelief = x);
             builder.Toggle("Rivers and lakes", "Rivers and lakes from the rain and the climate: water drains down the land, fills basins into lakes (salt lakes and salt flats in dry places), and the rivers are carved into the terrain. Lakes above sea level float a seaplane (needs the game's \"Rivers and waves\" water setting). Off = only the sea.",
-                draft.Hydrology, on => draft.Hydrology = on);
+                draft.Hydrology, on =>
+                {
+                    draft.Hydrology = on;
+                    rebuildRequested = true;
+                });
+            if (draft.Hydrology)
+                Slide("River size", "How wide the rivers are for the water they carry; the depth follows. x1 = as on the Earth: a river draining an area the size of Portugal is about 200 m wide. Larger rivers are easier to see from the air and to land on.",
+                    WorldLimits.RiverSize, draft.RiverSize, x => "x" + x.ToString("0.0", Inv), x => draft.RiverSize = x);
         }
 
         private void BuildDetail()
@@ -264,6 +271,7 @@ namespace SP2TerrainDiffusion.Ui
             draft.LakeSizeKm = d.LakeSizeKm;
             draft.RockRelief = d.RockRelief;
             draft.Hydrology = d.Hydrology;
+            draft.RiverSize = d.RiverSize;
             draft.Autoencoder = d.Autoencoder;
             draft.FineGround = d.FineGround;
             draft.Gullies = d.Gullies;

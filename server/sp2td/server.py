@@ -42,8 +42,8 @@ from . import autoencoder, backend_onnx, backend_torch, blocks, cpu, drainage, g
 from .pipeline import Layout, make_pipeline_class
 from .settings import WorldSettings
 
-VERSION = "0.19.0"
-API = 11
+VERSION = "0.20.0"
+API = 12
 log = logging.getLogger("sp2td")
 
 PRIO_WORLD, PRIO_INTERACTIVE, PRIO_PREGEN, PRIO_MAP = 0, 1, 2, 3
@@ -619,7 +619,7 @@ class Server:
             if make:
                 raise RuntimeError(f"region ({u},{v}): its files are missing")
             return None
-        return valleys.block_plan(plan, edges, ground, bi, bj)
+        return valleys.block_plan(plan, edges, ground, bi, bj, w.layout.s.river_size, w.spacing)
 
     def _run_lowres(self, w: World, job: Job):
         if w.store.has(job.bi, job.bj) or w.store.has_lowres(job.bi, job.bj):

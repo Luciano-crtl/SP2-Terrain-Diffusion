@@ -25,11 +25,12 @@ namespace SP2TerrainDiffusion.WorldMap
     {
         private const int Tile = 256;
         private const int MaxLevel = 12;
-        private static readonly string[] Layers = { "terrain", "plates", "input", "geology", "water" };
-        private static readonly string[] LayerNames = { "Satellite", "Plates", "Model input", "Geology", "Water" };
+        private static readonly string[] Layers = { "terrain", "plates", "input", "geology", "water", "basins" };
+        private static readonly string[] LayerNames = { "Satellite", "Plates", "Model input", "Geology", "Water", "Basins" };
         private const int InputLayer = 2;
         private const int GeologyLayer = 3;
         private const int WaterLayer = 4;
+        private const int BasinLayer = 5;
 
         // The "water" layer: rivers and lakes (the same colours as maptiles.RIVER_RGB / LAKE_RGB on the server) over the runoff
         // (maptiles.RUNOFF_STOPS: mm a year).
@@ -137,7 +138,7 @@ namespace SP2TerrainDiffusion.WorldMap
         private static RectTransform marker;
         private static RectTransform scaleBar;
         private static Text statusText, coordText, scaleText, noticeText;
-        private static GameObject legend, inputLegend, geologyLegend, waterLegend;
+        private static GameObject legend, inputLegend, geologyLegend, waterLegend, basinLegend;
         private static Task<ServerReply> probeRequest;
         private static long probeAsked = long.MinValue, probeShown = long.MinValue;
         private static int probeAskedMode;
@@ -541,7 +542,7 @@ namespace SP2TerrainDiffusion.WorldMap
                 Vector2 m = mouse.position.ReadValue();
                 double x = centerX + (m.x - Screen.width * 0.5) * metresPerPixel;
                 double z = centerZ + (m.y - Screen.height * 0.5) * metresPerPixel;
-                coordText.text = "x " + Km(x) + "   z " + Km(z) + (layer == InputLayer || layer == GeologyLayer || layer == WaterLayer ? Probe(x, z, serverOk) : "");
+                coordText.text = "x " + Km(x) + "   z " + Km(z) + (layer == InputLayer || layer == GeologyLayer || layer == WaterLayer || layer == BasinLayer ? Probe(x, z, serverOk) : "");
             }
             double pixel = Math.Pow(2.0, level) * spacing;
             string detail = pixel >= 1000.0 ? (pixel / 1000.0).ToString("0.##", CultureInfo.InvariantCulture) + " km"
@@ -561,6 +562,7 @@ namespace SP2TerrainDiffusion.WorldMap
             inputLegend.SetActive(layer == InputLayer);
             geologyLegend.SetActive(layer == GeologyLayer);
             waterLegend.SetActive(layer == WaterLayer);
+            basinLegend.SetActive(layer == BasinLayer);
         }
 
         // Value of the model input (or the rock, or the water) under the cursor: one /map/probe at a time, asked again when the cursor
@@ -568,10 +570,10 @@ namespace SP2TerrainDiffusion.WorldMap
         private static string Probe(double x, double z, bool serverOk)
         {
             bool rock = layer == GeologyLayer;
-            int mode = rock ? 1 : layer == WaterLayer ? 2 : 0;
+            int mode = rock ? 1 : layer == WaterLayer ? 2 : layer == BasinLayer ? 3 : 0;
             double cell = (rock ? 8.0 : 256.0) * spacing;
             long ci = (long)Math.Floor(-z / cell), cj = (long)Math.Floor(x / cell);
-            long id = (ci * 1000003L + cj) * 3 + mode;
+            long id = (ci * 1000003L + cj) * 4 + mode;
             if (probeRequest != null && probeRequest.IsCompleted)
             {
                 ServerReply r = probeRequest.IsFaulted || probeRequest.IsCanceled ? null : probeRequest.Result;
@@ -582,6 +584,7 @@ namespace SP2TerrainDiffusion.WorldMap
                     probeShown = probeAsked;
                     probeText = probeAskedMode == 1 ? "   rock: " + MiniJson.Str(j, "rock", "?")
                               : probeAskedMode == 2 ? WaterProbeText(MiniJson.Obj(j, "water"))
+                              : probeAskedMode == 3 ? BasinProbeText(MiniJson.Obj(j, "water"), MiniJson.Obj(j, "basin"))
                               : "   model input " + MiniJson.Num(j, "inputM").ToString("0", CultureInfo.InvariantCulture) + " m" +
                                 " (sqrt " + MiniJson.Num(j, "modelValue").ToString("0.0", CultureInfo.InvariantCulture) + ")";
                 }
@@ -593,7 +596,7 @@ namespace SP2TerrainDiffusion.WorldMap
                 probeRequest = ServerApi.Get("/map/probe" + ServerApi.Query("world", worldId, "x", x.ToString("0.#", CultureInfo.InvariantCulture),
                                                                            "z", z.ToString("0.#", CultureInfo.InvariantCulture)), 5f);
             }
-            return probeShown == id ? probeText : rock ? "   rock ..." : mode == 2 ? "   water ..." : "   model input ...";
+            return probeShown == id ? probeText : rock ? "   rock ..." : mode == 2 ? "   water ..." : mode == 3 ? "   basin ..." : "   model input ...";
         }
 
         private static string WaterProbeText(Dictionary<string, object> w)
@@ -610,6 +613,16 @@ namespace SP2TerrainDiffusion.WorldMap
             if (lake.Length > 0)
                 text += "   " + (lake == "salt" ? "salt lake" : lake == "dry" ? "salt flat" : lake == "frozen" ? "frozen lake" : "lake") + " at " +
                         MiniJson.Num(w, "lakeLevelM").ToString("0", inv) + " m";
+            return text;
+        }
+
+        private static string BasinProbeText(Dictionary<string, object> water, Dictionary<string, object> basin)
+        {
+            if (water == null) return "   basin: not computed here yet";
+            if (basin == null) return "   sea";
+            CultureInfo inv = CultureInfo.InvariantCulture;
+            string text = "   basin of " + (MiniJson.Bool(basin, "whole") ? "" : "at least ") + MiniJson.Num(basin, "km2").ToString("#,0", inv) + " km²";
+            if (MiniJson.Bool(water, "river")) text += "   river " + MiniJson.Num(water, "dischargeM3s").ToString("0.#", inv) + " m³/s";
             return text;
         }
 
@@ -803,6 +816,7 @@ namespace SP2TerrainDiffusion.WorldMap
             BuildInputLegend(ui);
             BuildGeologyLegend(ui);
             BuildWaterLegend(ui);
+            BuildBasinLegend(ui);
         }
 
         private static void UpdateTarget(double w, double h)
@@ -962,6 +976,52 @@ namespace SP2TerrainDiffusion.WorldMap
                     : WaterNames[i];
             }
             waterLegend.SetActive(false);
+        }
+
+        private static void BuildBasinLegend(float ui)
+        {
+            string[] names = { "Divide between two basins", "Basins too small for their own colour at this zoom", "Not computed yet (zoom in)" };
+            Color32[] colours = { new Color32(28, 28, 34, 255), new Color32(226, 220, 204, 255), new Color32(176, 174, 168, 255) };
+            float row = 21f * ui;
+            RectTransform panel = NewRect("basin legend", root.transform);
+            panel.anchorMin = panel.anchorMax = new Vector2(1f, 1f);
+            panel.pivot = new Vector2(1f, 1f);
+            panel.anchoredPosition = new Vector2(-12f, -12f) * ui;
+            panel.sizeDelta = new Vector2(360f * ui, 128f * ui + names.Length * row);
+            Image bg = panel.gameObject.AddComponent<Image>();
+            bg.color = new Color(0.05f, 0.06f, 0.08f, 0.82f);
+            bg.raycastTarget = false;
+            basinLegend = panel.gameObject;
+
+            Text title = NewText("title", panel, Mathf.RoundToInt(15 * ui), TextAnchor.UpperLeft);
+            RectTransform tt = title.rectTransform;
+            tt.anchorMin = tt.anchorMax = new Vector2(0f, 1f);
+            tt.pivot = new Vector2(0f, 1f);
+            tt.anchoredPosition = new Vector2(12f, -10f) * ui;
+            tt.sizeDelta = new Vector2(340f, 112f) * ui;
+            title.text = "Basins: each colour is the land whose water ends at the same place, a river mouth or a closed lake. " +
+                         "Point at one to read its size. The larger rivers are drawn over it.";
+
+            for (int i = 0; i < names.Length; i++)
+            {
+                float y = -120f * ui - i * row;
+                RectTransform sw = NewRect("swatch", panel);
+                sw.anchorMin = sw.anchorMax = new Vector2(0f, 1f);
+                sw.pivot = new Vector2(0f, 1f);
+                sw.anchoredPosition = new Vector2(12f * ui, y - (i == 0 ? 8f * ui : 0f));
+                sw.sizeDelta = new Vector2(30f * ui, i == 0 ? 3f * ui : row - 2f * ui);
+                Image s = sw.gameObject.AddComponent<Image>();
+                s.color = colours[i];
+                s.raycastTarget = false;
+                Text t = NewText("label", panel, Mathf.RoundToInt(13 * ui), TextAnchor.MiddleLeft);
+                RectTransform tr = t.rectTransform;
+                tr.anchorMin = tr.anchorMax = new Vector2(0f, 1f);
+                tr.pivot = new Vector2(0f, 1f);
+                tr.anchoredPosition = new Vector2(52f * ui, y);
+                tr.sizeDelta = new Vector2(300f * ui, row);
+                t.text = names[i];
+            }
+            basinLegend.SetActive(false);
         }
 
         private static void BuildGeologyLegend(float ui)

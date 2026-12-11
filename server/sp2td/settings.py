@@ -9,7 +9,7 @@ import hashlib
 import json
 from dataclasses import asdict, dataclass, field
 
-GENERATOR = "p9.0"  # bump when the layout code changes what a block looks like: the server then drops cached blocks
+GENERATOR = "p11.0"  # bump when the layout code changes what a block looks like: the server then drops cached blocks
 
 
 def _clamp(v, lo, hi, default):
@@ -76,6 +76,8 @@ class WorldSettings:
     rock_relief: float = 1.0
     # Rivers and lakes (hydrology.py, drainage.py, valleys.py): 0 = off (no carving, the sea floods every basin below sea level).
     hydrology: float = 1.0
+    # How wide the rivers are for their water (1 = as on the Earth); their depth follows.
+    river_size: float = 1.0
     # Number format of the base and decoder networks: fp32, or fp16 (faster, less power; the ground moves by metres).
     precision: str = "fp32"
     # The network that draws the 30 m detail from the latents: "diffusion" (the model's decoder) or "autoencoder"
@@ -110,6 +112,7 @@ class WorldSettings:
             start_latitude_deg=_clamp(o.get("startLatitudeDeg"), 0.0, 60.0, 40.0),
             rock_relief=_clamp(o.get("rockRelief"), 0.0, 2.0, 1.0),
             hydrology=1.0 if _clamp(o.get("hydrology"), 0.0, 1.0, 1.0) >= 0.5 else 0.0,
+            river_size=_clamp(o.get("riverSize"), 0.5, 3.0, 1.0),
             precision="fp16" if str(o.get("precision", "")).lower() == "fp16" else "fp32",
             decoder="autoencoder" if str(o.get("decoder", "")).lower() == "autoencoder" else "diffusion",
         )
@@ -139,5 +142,5 @@ class WorldSettings:
                 f"elevation noise {self.elevation_cond_noise:g}, {self.temperature_offset_c:+g} C, "
                 f"humidity {self.humidity:g}, wind from {self.prevailing_wind_deg:g}, climate geography x{self.climate_geography:g}, "
                 f"latitude zones {f'{self.climate_zones_km:g} km from {self.start_latitude_deg:g} deg' if self.climate_zones_km > 0 else 'off'}, "
-                f"rock relief x{self.rock_relief:g}, rivers {'on' if self.hydrology > 0 else 'off'}, {self.precision}, {self.decoder} decoder; "
+                f"rock relief x{self.rock_relief:g}, rivers {f'x{self.river_size:g}' if self.hydrology > 0 else 'off'}, {self.precision}, {self.decoder} decoder; "
                 f"zones: {z}")

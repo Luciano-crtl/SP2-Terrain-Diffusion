@@ -109,6 +109,7 @@ namespace SP2TerrainDiffusion.Addons
                 { "startLatitudeDeg", w.StartLatitudeDeg },
                 { "rockRelief", w.RockRelief },
                 { "hydrology", w.Hydrology ? 1f : 0f },
+                { "riverSize", w.RiverSize },
                 { "zones", zones.Select(z => (object)z.ToJson()).ToList() },
             };
         }

@@ -10,8 +10,10 @@ its seasonality, rain and its variability):
 - potential evaporation PET: Thornthwaite on a sine year (mean temperature +- sqrt(2) x its standard deviation);
 - runoff: rain minus the actual evaporation of the Budyko curve in Fu's form, E/P = 1 + PET/P - (1 + (PET/P)^w)^(1/w),
   w from the rock (geology.py classes; permeable rock keeps more water for the plants);
-- routing: priority-flood (Barnes et al. 2014) with a small slope across flats, on the p5 elevation (the low ground of
-  a cell, where its rivers run), from the sea and the window's edge; every cell drains to one of its 8 neighbours;
+- routing: priority-flood (Barnes et al. 2014) with a small slope across flats, on the mean elevation, from the sea and the
+  window's edge; every cell drains to one of its 8 neighbours. (On the low ground of the cells, p5, the rivers went
+  through the ridges inside a cell: against the routing on 430 x 307 km of 240 m ground, p5 found 42 % of the rivers over
+  200 m3/s and a third of its own were wrong; the mean found 78 %, none wrong.)
 - lakes: a depression fills to its spill height when its inflow covers the evaporation of the lake at that height
   (open lake: the rest flows on); otherwise the level sits where inflow = evaporation (closed, salty lake), and a
   closed lake smaller than PLAYA_KM2 dries to a salt flat. The lake's area at a height comes from each cell's spread of
@@ -25,7 +27,7 @@ its seasonality, rain and its variability):
 
 Tiles: a tile's core is UNIT x UNIT coarse cells, rows [UNIT u - HALF, UNIT u + HALF) (so the world's origin sits in
 the middle of tile (0, 0) and a new world needs one tile), computed on a window MARGIN cells wider on every side, of
-which only the core is kept. Rivers longer than the margin (~370 km) get their discharge from inside the window only.
+which only the core is kept. Rivers longer than the margin (~740 km) get their discharge from inside the window only.
 """
 from __future__ import annotations
 
@@ -45,11 +47,13 @@ from .noise import smoothstep
 
 UNIT = 48                 # cells per tile side (maptiles.UNIT)
 HALF = UNIT // 2          # tile (u, v) starts at cell UNIT u - HALF
-MARGIN = UNIT             # cells of context on every side of the core
+MARGIN = 2 * UNIT         # cells of context on every side of the core
 YEAR_S = 365.25 * 86400.0
 CELL_PX = 256             # native px per coarse cell (pipeline.CELL_PX)
 EPS = 0.005               # m: slope given to filled flats, per cell step
 DEP_MIN = 3.0             # m: shallowest depression that can hold a lake
+CUT, CUT_MOST = 15.0, 200.0  # m: the outlet of a depression is cut down by CUT sqrt(m3/s), at most CUT_MOST
+SEA_EDGE_KM2 = 5000.0     # the same where it touches the window's edge (it may go on there)
 SEA_MIN_KM2 = 20000.0     # a connected area below sea level at least this big is sea (smaller: an inland basin)
 PLAYA_KM2 = 4.0           # a closed lake smaller than this dries out (salt flat)
 Q_RIVER = 2.0             # m3/s: rivers on the coarse map
@@ -60,7 +64,8 @@ LAKE_EVAP = 1.25          # open-water evaporation / Thornthwaite PET (Thornthwa
 SIGMA_MIN = 2.0           # m: spread of the fine elevation in the flattest cell
 
 # Cell kinds (bits)
-RIVER, INTERMITTENT, LAKE, SALT, PLAYA, SEA, KARST, LOW = (1 << k for k in range(8))
+RIVER, INTERMITTENT, LAKE, SALT, PLAYA, SEA, KARST, LOW, EDGE_END = (1 << k for k in range(9))
+NO_BASIN = -(1 << 62)     # the basin of the sea
 # Lake kinds (per cell of a depression: the lake it belongs to)
 NO_LAKE, OPEN, CLOSED, DRY = 0, 1, 2, 3
 LAKE_KINDS = {"open": OPEN, "closed": CLOSED, "playa": DRY}
@@ -174,7 +179,7 @@ def window_of(u: int, v: int) -> tuple[int, int, int, int]:
 
 # --- one tile ------------------------------------------------------------------------------------------------------
 
-FIELD_TYPES = {"rcv": np.int8, "kind": np.uint16, "lake": np.int64, "lkind": np.int8, "rock": np.int8}  # else float32
+FIELD_TYPES = {"rcv": np.int8, "kind": np.uint16, "lake": np.int64, "lkind": np.int8, "rock": np.int8, "basin": np.int64}  # else float32
 
 
 def compute_tile(layout, u: int, v: int, window: np.ndarray) -> dict:
@@ -186,7 +191,7 @@ def compute_tile(layout, u: int, v: int, window: np.ndarray) -> dict:
     cs = CELL_PX * layout.spacing
     A = cs * cs
 
-    # The sea: large areas below sea level, anything below it touching the window's edge, the reserved water zones.
+    # The sea: large areas below sea level, smaller ones too where they touch the window's edge, the reserved water zones.
     below = mean < 0.0
     lab, nl = ndimage.label(below, structure=np.ones((3, 3)))
     sea_lab = np.zeros(nl + 1, dtype=bool)
@@ -194,7 +199,7 @@ def compute_tile(layout, u: int, v: int, window: np.ndarray) -> dict:
         sizes = ndimage.sum(below, lab, index=np.arange(1, nl + 1)) * A / 1e6
         sea_lab[1:] = sizes >= SEA_MIN_KM2
         for k in np.unique(np.concatenate([lab[0], lab[-1], lab[:, 0], lab[:, -1]])):
-            sea_lab[k] = k > 0
+            sea_lab[k] = k > 0 and sizes[k - 1] >= SEA_EDGE_KM2
     sea = sea_lab[lab]
     if not layout.lake.empty:
         frac_zone, _ = layout.lake.water_fraction(ci0, ci0 + n, cj0, cj0 + n, CELL_PX)
@@ -212,7 +217,7 @@ def compute_tile(layout, u: int, v: int, window: np.ndarray) -> dict:
     edge = np.zeros((n, n), dtype=bool)
     edge[0], edge[-1], edge[:, 0], edge[:, -1] = True, True, True, True
     seed = sea | edge
-    z = p5.copy()
+    z = mean.copy()
     F, rcv = priority_flood(z, seed, np.where(sea, 0.0, z))
     ridx = receiver_index(rcv)
 
@@ -220,7 +225,6 @@ def compute_tile(layout, u: int, v: int, window: np.ndarray) -> dict:
     filled = (F > z + FILLED) & ~seed
     dlab, nd = ndimage.label(filled, structure=np.ones((3, 3)))
     Ff = F.ravel()
-    zf = z.ravel()
     exits = {}
     regions = []
     if nd:
@@ -233,8 +237,9 @@ def compute_tile(layout, u: int, v: int, window: np.ndarray) -> dict:
             jj = jj + sl[1].start
             flat = ii * n + jj
             e = int(flat[np.argmin(Ff[flat])])
-            spill = float(Ff[e])
-            bottom = float(zf[flat].min())
+            # the water leaves by the valley of the exit cell, and pools on the low ground: both lie under the cells' means
+            spill = float(Ff[e] - (mean.flat[e] - p5.flat[e]))
+            bottom = float(p5.ravel()[flat].min())
             if spill - bottom < DEP_MIN or spill <= 0.5:
                 continue  # a flat, or coastal low ground at sea level
             regions.append({"cells": flat, "exit": e, "spill": spill, "bottom": bottom})
@@ -262,8 +267,10 @@ def compute_tile(layout, u: int, v: int, window: np.ndarray) -> dict:
             reg = regions[k]
             qin = float(q[idx])
             cells = reg["cells"]
+            # the river has cut the outlet down, as the ground's hollows are (drainage.incise)
+            reg["spill"] = max(reg["spill"] - min(CUT * qin ** 0.5, CUT_MOST), reg["bottom"] + SIGMA_MIN)
             kind, level, qout = _lake_balance(meanf[cells], sig[cells], e_net[cells], A, qin, reg["spill"],
-                                              float(zf[cells].min()))
+                                              reg["bottom"])
             reg.update(kind=kind, level=level, inflow=qin, outflow=qout)
             if qin > 0:
                 frac_out = qout / qin
@@ -326,6 +333,19 @@ def compute_tile(layout, u: int, v: int, window: np.ndarray) -> dict:
     kind[seaf] |= SEA
     kind[(meanf < 0.0) & ~seaf] |= LOW
 
+    # Basins: where every cell's water ends. basin: that cell's id (the coast, a closed lake; with EDGE_END: the window's edge,
+    # the next tile knows more); basin_km2: how much land drains there, as far as the window sees.
+    end = np.arange(n * n)
+    for idx in order[::-1].tolist():
+        r = ridx[idx]
+        if r >= 0 and not closed_exit[idx] and not seaf[idx] and not seaf[r]:
+            end[idx] = end[r]
+    km2 = np.bincount(end[~seaf], minlength=n * n) * A / 1e6
+    cut_off = (ridx < 0) & ~seaf & ~closed_exit
+    basin_id = ((ci0 + end // n) << 32) | ((cj0 + end % n) & 0xFFFFFFFF)
+    basin_id[seaf] = NO_BASIN
+    kind[cut_off[end] & ~seaf] |= EDGE_END
+
     # The core
     core = (slice(MARGIN, MARGIN + UNIT), slice(MARGIN, MARGIN + UNIT))
 
@@ -337,6 +357,7 @@ def compute_tile(layout, u: int, v: int, window: np.ndarray) -> dict:
         "mean": cut(mean), "p5": cut(p5), "G": cut(G), "F": cut(F), "q": cut(q), "level": cut(level),
         "frac": cut(frac), "runoff": cut(runoff), "pet": cut(pet), "rain": cut(P), "temp": cut(temp), "cv": cut(cv),
         "bfi": cut(bfi), "uparea": cut(up_area / 1e6), "rcv": cut(rcv, np.int8), "kind": cut(kind, np.uint16),
+        "basin": cut(basin_id, np.int64), "basinKm2": cut(km2[end]),
         "lake": cut(lake, np.int64), "lkind": cut(lkind, np.int8), "rock": cut(cls, np.int8),
     }
     core_set = set()

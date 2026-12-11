@@ -46,8 +46,9 @@ LOWRES_LEVELS = 3
 COARSE_LEVELS = 8
 UNIT = 48  # coarse cells per side of a "mapcoarse" job
 QUALITY = ("outline", "coarse", "lowres", "full")
-LAYERS = ("terrain", "plates", "input", "geology", "water")
+LAYERS = ("terrain", "plates", "input", "geology", "water", "basins")
 WATER_LEVELS = 6  # the map asks for hydrology tiles up to this level (one tile = 48 x 48 coarse cells)
+BASIN_LEVELS = 7  # ... and up to this one for the basins, which are seen from afar
 PLAN_LEVELS = 3  # the map asks for the regions' plans up to this level (a region is 123 km and costs ~10 s of GPU)
 PLAN_DRAW = 8  # and draws those there are up to this one
 RIVER_DRAW_Q = 10.0  # m3/s: smallest coarse river drawn at level 4, x3 per level above (cell-to-cell lines of small rivers
@@ -102,6 +103,7 @@ class MapState:
         self.tiles: OrderedDict = OrderedDict()
         self.fields: OrderedDict = OrderedDict()
         self.blocks: OrderedDict = OrderedDict()
+        self.ends: OrderedDict = OrderedDict()  # basins of the regions' plans (_plan_ends)
         self._vanilla = None
         self._vanilla_checked = -1e9
 
@@ -280,12 +282,15 @@ def render(server, w, layer: str, level: int, tx: int, ty: int) -> dict:
         img = _plates_image(w, level, tx, ty, elev, pixel_m)
     elif layer == "geology":
         img = geology_image(w, level, tx, ty, ii, jj, elev, pixel_m)
+    elif layer == "basins":
+        img, basin_q = basins_image(server, w, level, ii, jj, elev, pixel_m)
+        queued += basin_q
     elif layer == "water":
         img = satellite(elev, temp, prec, pixel_m, level)  # replaced below where the hydrology is known
     else:
         img = satellite(elev, temp, prec, pixel_m, level)
     water_q = 0
-    if layer in ("terrain", "water") and getattr(w, "hydro", None) is not None and level <= COARSE_LEVELS:
+    if layer in ("terrain", "water", "basins") and getattr(w, "hydro", None) is not None and level <= COARSE_LEVELS:
         img, water_q = water_overlay(server, w, layer, level, tx, ty, ii, jj, img, elev, quality, pixel_m)
         queued += water_q
 
@@ -509,6 +514,9 @@ def probe(w, x: float, z: float) -> dict:
                 "lakeLevelM": None if lk == 0 else round(float(t["level"][a, b]) * w.settings.vertical_exaggeration, 1),
             }
             _probe_plan(w, x, z, out["water"])
+            if not kind & hydrology.SEA:
+                end, km2, beyond = basin_end(w, int(t["basin"][a, b]), float(t["basinKm2"][a, b]), bool(kind & hydrology.EDGE_END))
+                out["basin"] = {"id": str(end), "km2": round(km2), "whole": not beyond}
     return out
 
 
@@ -574,6 +582,194 @@ def geology_image(w, level, tx, ty, ii, jj, elev, pixel_m) -> np.ndarray:
     return np.clip(img, 0, 255).astype(np.uint8)
 
 
+# --- basins ------------------------------------------------------------------------------------------------------------
+
+BASIN_GREY = np.array([176.0, 174.0, 168.0])   # not computed yet
+BASIN_SMALL = np.array([226.0, 220.0, 204.0])  # basins too small for a colour of their own at this zoom
+BASIN_LINE = np.array([28.0, 28.0, 34.0])
+
+
+def basin_end(w, end: int, km2: float, beyond: bool):
+    """Where the water of a basin really ends: a tile only follows it to its window's edge, the tile there goes on. Returns (the
+    last cell's id, the basin's land in km2 as far as known, does it go on beyond the tiles there are)."""
+    seen = set()
+    while beyond and end not in seen:
+        seen.add(end)
+        ci, cj = end >> 32, ((end & 0xFFFFFFFF) ^ 0x80000000) - 0x80000000
+        t = w.hydro.tile(hydrology.tile_of(ci), hydrology.tile_of(cj))
+        if t is None:
+            break
+        a, b = ci - hydrology.core_start(t["u"]), cj - hydrology.core_start(t["v"])
+        nxt = int(t["basin"][a, b])
+        if nxt == hydrology.NO_BASIN:
+            return end, km2, False
+        km2 = max(km2, float(t["basinKm2"][a, b]))
+        beyond = bool(int(t["kind"][a, b]) & hydrology.EDGE_END)
+        if nxt == end:
+            break
+        end = nxt
+    return end, km2, beyond
+
+
+def _basin_rgb(ids: np.ndarray) -> np.ndarray:
+    """A colour for every basin, the same in every tile: bright and light, like the basins of a school atlas."""
+    h = ids.astype(np.uint64)
+    h = (h ^ (h >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
+    h = (h ^ (h >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
+    h ^= h >> np.uint64(31)
+    hue = np.floor((h & np.uint64(0xFFFF)).astype(np.float64) / 65536.0 * 15.0) / 15.0 * 6.0
+    sat = 0.28 + 0.11 * ((h >> np.uint64(16)) & np.uint64(3)).astype(np.float64)
+    val = 0.88 + 0.12 * ((h >> np.uint64(18)) & np.uint64(1)).astype(np.float64)
+    k = lambda n: (n + hue) % 6.0
+    f = lambda n: val - val * sat * np.clip(np.minimum(k(n), 4.0 - k(n)), 0.0, 1.0)
+    return np.stack([f(5.0), f(3.0), f(1.0)], axis=-1) * 255.0
+
+
+def _plan_exits(w, u: int, v: int) -> dict:
+    """Where the rivers of a region leave it: {flat cell: (region u, v, flat cell there)}."""
+    n, out = drainage.N, {}
+    for side, (axis, x, y) in drainage.region_edges(u, v).items():
+        e = w.plans.edge(axis, x, y)
+        if e is None:
+            continue
+        for g in e["gates"]:
+            if (g[2] > 0) == (side in ("n", "w")):
+                continue  # comes in
+            i, j = int(g[0]), int(g[1])
+            out[{"n": i, "s": (n - 1) * n + i, "w": i * n, "e": i * n + n - 1}[side]] = {
+                "n": (u - 1, v, (n - 1) * n + j), "s": (u + 1, v, j), "w": (u, v - 1, j * n + n - 1), "e": (u, v + 1, j * n)}[side]
+    return out
+
+
+def _plan_ends(w, u: int, v: int):
+    """Per cell of a region's plan, where its water ends: (basin id, its land in km2 as far as known, kind bits). The way goes on
+    through the neighbours that are planned; beyond them the coarse map's basin there counts."""
+    n = drainage.N
+    di, dj = (np.array([d[k] for d in hydrology.D8] + [0]) for k in (0, 1))
+
+    def down(a, b):  # the last cell of every cell of a region, and its exits
+        got = w.map._lru_get(w.map.ends, ("down", a, b))
+        if got is None:
+            plan = w.plans.region(a, b)
+            if plan is None:
+                return None
+            rcv = plan["rcv"]
+            ii, jj = np.indices((n, n))
+            to = np.where(rcv >= 0, (ii + di[rcv]) * n + jj + dj[rcv], ii * n + jj).ravel()
+            for _ in range(18):  # 2^18 steps
+                nxt = to[to]
+                if np.array_equal(nxt, to):
+                    break
+                to = nxt
+            got = (to, _plan_exits(w, a, b))
+            w.map._lru_put(w.map.ends, ("down", a, b), got, 12)
+        return got
+
+    key = (u, v, w.map.version)
+    got = w.map._lru_get(w.map.ends, key)
+    if got is not None:
+        return got
+    mine = down(u, v)
+    if mine is None:
+        return None
+    to = mine[0]
+    k = CELL_PX // drainage.CELL
+    names, back, count = np.unique(to, return_inverse=True, return_counts=True)
+    ids = np.empty(names.size, np.int64)
+    km2 = count * (drainage.CELL * w.spacing / 1000.0) ** 2
+    kinds = np.zeros(names.size, np.uint16)
+    for m, p in enumerate(names.tolist()):
+        a, b, seen = u, v, set()
+        while (a, b, p) not in seen:
+            seen.add((a, b, p))
+            here = down(a, b)
+            if here is None or p not in here[1]:
+                break
+            a, b, p = here[1][p]
+            there = down(a, b)
+            if there is None:
+                break
+            p = int(there[0][p])
+        r, c = (drainage.region_start(a) + p // n) // k, (drainage.region_start(b) + p % n) // k
+        ids[m] = hydrology.lake_id(r, c)
+        t = w.hydro.tile(hydrology.tile_of(r), hydrology.tile_of(c))
+        if t is not None:
+            x, y = r - hydrology.core_start(t["u"]), c - hydrology.core_start(t["v"])
+            if int(t["basin"][x, y]) != hydrology.NO_BASIN:
+                ids[m], kinds[m] = int(t["basin"][x, y]), int(t["kind"][x, y])
+                km2[m] = max(km2[m], float(t["basinKm2"][x, y]))
+    out = tuple(x[back].reshape(n, n) for x in (ids, km2.astype(np.float32), kinds))
+    # trickles that leave over the border beside its crossings: strips that go with the basin next to them
+    i, j = np.divmod(names, n)
+    edge = (np.minimum(i, j) == 0) | (np.maximum(i, j) == n - 1)
+    strip = (edge & ~w.plans.region(u, v)["sea"].ravel()[names] & ~np.isin(names, list(mine[1])))[back].reshape(n, n)
+    if strip.any() and not strip.all():
+        near = tuple(ndimage.distance_transform_edt(strip, return_distances=False, return_indices=True))
+        out = tuple(x[near] for x in out)
+    w.map._lru_put(w.map.ends, key, out, 12)
+    return out
+
+
+def basins_image(server, w, level, ii, jj, elev, pixel_m):
+    """The drainage basins, every one in a colour of its own with its divides as dark lines, over the terrain's shading: from the
+    regions' plans up close, from the coarse hydrology elsewhere. The sea as in the other layers. Returns (image, jobs queued)."""
+    shade = hillshade(elev, pixel_m, level)[..., None]
+    depth = smoothstep(0.0, 4000.0, -elev)
+    sea = _mix(np.array([150.0, 190.0, 220.0]), np.array([84.0, 128.0, 176.0]), depth) * (0.92 + 0.08 * shade)
+    land = (elev > 0.0)
+    grey = BASIN_GREY * (0.72 + 0.34 * shade)
+    if getattr(w, "hydro", None) is None or level > COARSE_LEVELS:
+        return np.clip(np.where(land[..., None], grey, sea), 0, 255).astype(np.uint8), 0
+    # one pixel more on two sides, for the lines between tiles
+    p = float(ii[1, 0] - ii[0, 0])
+    pi = np.concatenate([ii[:, :1] * 1.0, ii[-1:, :1] + p])
+    pj = np.concatenate([jj[:1] * 1.0, jj[:1, -1:] + p], axis=1)
+    pi, pj = pi * np.ones((1, TILE + 1)), pj * np.ones((TILE + 1, 1))
+    # the coarse cells are squares of 7.68 km: their edges wander, so that a divide is no staircase
+    sx, sy = pj / (CELL_PX * 0.9), pi / (CELL_PX * 0.9)
+    ci = np.floor(pi / CELL_PX + 0.55 * fbm(sx, sy, w.layout.seed, 881, 3)).astype(np.int64)
+    cj = np.floor(pj / CELL_PX + 0.55 * fbm(sx, sy, w.layout.seed, 882, 3)).astype(np.int64)
+    a0, b0 = int(ci.min()), int(cj.min())
+    f, have, missing = w.hydro.cells_partial(a0, int(ci.max()) + 1, b0, int(cj.max()) + 1, ["basin", "basinKm2", "kind"])
+    queued = 0
+    if WATER_LEVELS < level <= BASIN_LEVELS:  # closer, the water over this image asks for them
+        for u, v in missing:
+            queued += server.map_job(w, "hydro", u, v)
+    ids, km2, kind = (f[k][ci - a0, cj - b0] for k in ("basin", "basinKm2", "kind"))
+    known = have[ci - a0, cj - b0]
+    if level <= LOWRES_LEVELS and getattr(w, "plans", None) is not None:
+        r, c = np.floor(pi / drainage.CELL).astype(np.int64), np.floor(pj / drainage.CELL).astype(np.int64)
+        ru, cv = (r - drainage.region_start(0)) // drainage.N, (c - drainage.region_start(0)) // drainage.N
+        for u in np.unique(ru):
+            for v in np.unique(cv):
+                ends = _plan_ends(w, int(u), int(v))
+                if ends is None:
+                    continue
+                m = (ru == u) & (cv == v)
+                x, y = r[m] - drainage.region_start(int(u)), c[m] - drainage.region_start(int(v))
+                ids[m], km2[m], kind[m] = (e[x, y] for e in ends)
+                known[m] = True
+    known &= ids != hydrology.NO_BASIN
+    names, back = np.unique(ids[known], return_inverse=True)
+    if names.size:
+        area, beyond = np.zeros(names.size), np.zeros(names.size, dtype=bool)
+        np.maximum.at(area, back, np.nan_to_num(km2[known]).astype(np.float64))
+        np.logical_or.at(beyond, back, (kind[known] & hydrology.EDGE_END) > 0)
+        ends = [basin_end(w, int(e), float(s), bool(o)) for e, s, o in zip(names, area, beyond)]
+        ids[known] = np.array([e[0] for e in ends], dtype=np.int64)[back]
+        km2[known] = np.array([e[1] for e in ends])[back]
+    ids[~known] = hydrology.NO_BASIN
+    least = max((14.0 * pixel_m / 1000.0) ** 2, 100.0)  # km2
+    small = known & (km2 < least)
+    colour = np.where(small[..., None], BASIN_SMALL, _basin_rgb(ids))[:TILE, :TILE]
+    img = np.where(known[:TILE, :TILE, None], colour * (0.66 + 0.4 * shade), grey)
+    ids[small] = 0  # no lines between the small ones
+    line = (ids[:-1, :-1] != ids[1:, :-1]) | (ids[:-1, :-1] != ids[:-1, 1:])
+    line &= known[:-1, :-1] & known[1:, :-1] & known[:-1, 1:]
+    img[line] = BASIN_LINE
+    return np.clip(np.where(land[..., None], img, sea), 0, 255).astype(np.uint8), queued
+
+
 # --- water -------------------------------------------------------------------------------------------------------------
 
 def water_overlay(server, w, layer, level, tx, ty, ii, jj, img, elev, quality, pixel_m):
@@ -610,8 +806,8 @@ def water_overlay(server, w, layer, level, tx, ty, ii, jj, img, elev, quality, p
     queued += q_jobs
     # rivers from the coarse cells
     kind = f["kind"]
-    q_draw = RIVER_DRAW_Q * 3.0 ** max(level - 4, 0)  # zoomed out, only the larger rivers
-    sel = (((kind & hydrology.RIVER) > 0) & ((kind & hydrology.SEA) == 0) & (f["rcv"] >= 0) & have
+    q_draw = RIVER_DRAW_Q * (2.0 if layer == "basins" else 3.0) ** max(level - 4, 0)  # zoomed out, only the larger rivers
+    sel = (((kind & hydrology.SEA) == 0) & (f["rcv"] >= 0) & have
            & (np.nan_to_num(f["q"]) >= q_draw))
     if level <= LOWRES_LEVELS:
         sel[:] = False  # cell-to-cell lines are too coarse this close: only the blocks' own rivers
@@ -713,7 +909,7 @@ def _plan_water(server, w, level, i0, j0, p, ii, jj, elev, fine, img):
             Y = ((x + ro + 0.5) * C - i0) / p - 0.5
             X = ((y + co + 0.5) * C - j0) / p - 0.5
             qs = q[x, y]
-            wide = np.maximum(valleys.width_m(qs) / (p * w.spacing), np.log10(np.maximum(qs, 1.0)) * 0.8)
+            wide = np.maximum(valleys.width_m(qs) * w.layout.s.river_size / (p * w.spacing), np.log10(np.maximum(qs, 1.0)) * 0.8)
             _draw_rivers(img, free & (elev > 0.0), Y, X, Y + di * C / p, X + dj * C / p, qs, wide)
     return planned, queued
 

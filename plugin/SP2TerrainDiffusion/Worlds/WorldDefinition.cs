@@ -44,6 +44,8 @@ namespace SP2TerrainDiffusion.Worlds
         public static readonly Range LakeSizeKm = new Range(5f, 200f, 25f, 39);
         // Rock relief the geology carves into the terrain (ledges, joints, ribs, gullies on steep ground); 0 = off.
         public static readonly Range RockRelief = new Range(0f, 2f, 1f, 20);
+        // How wide the rivers are for their water: 1 = as on the Earth.
+        public static readonly Range RiverSize = new Range(0.5f, 3f, 1f, 25);
         public static readonly Range PlateSizeKm = new Range(100f, 8000f, 5000f, 79);
         // The small plates the large ones are made of; the generator caps it at the plate size (then: one level).
         public static readonly Range SubPlateKm = new Range(25f, 2000f, 1250f, 79);
@@ -81,6 +83,7 @@ namespace SP2TerrainDiffusion.Worlds
         public float RockRelief = WorldLimits.RockRelief.Default;
         // Rivers and lakes from the rain (drainage on the coarse map, carved into the blocks, raised water in Crest).
         public bool Hydrology = true;
+        public float RiverSize = WorldLimits.RiverSize.Default;
         // The network that draws the 30 m detail: false = the model's diffusion decoder, true = its autoencoder (faster, smoother).
         public bool Autoencoder;
         // 7.5 m ground near the aircraft (TerrainSR on the server). Not part of the generation key: the blocks stay the same.
@@ -138,6 +141,7 @@ namespace SP2TerrainDiffusion.Worlds
                      })
                 sb.Append('|').Append(v.ToString("R", CultureInfo.InvariantCulture));
             sb.Append("|h:").Append(Hydrology ? 1 : 0);
+            if (Hydrology && RiverSize != 1f) sb.Append("|r:").Append(RiverSize.ToString("R", CultureInfo.InvariantCulture));
             if (Autoencoder) sb.Append("|d:ae");   // off keeps the keys from before the option
             foreach (string a in Addons.OrderBy(x => x, StringComparer.Ordinal))
                 sb.Append("|a:").Append(a);
@@ -153,6 +157,7 @@ namespace SP2TerrainDiffusion.Worlds
             WaterBias = WorldLimits.WaterBias.Clamp(WaterBias);
             LakeSizeKm = WorldLimits.LakeSizeKm.Clamp(LakeSizeKm);
             RockRelief = WorldLimits.RockRelief.Clamp(RockRelief);
+            RiverSize = WorldLimits.RiverSize.Clamp(RiverSize);
             PlateSizeKm = WorldLimits.PlateSizeKm.Clamp(PlateSizeKm);
             SubPlateKm = WorldLimits.SubPlateKm.Clamp(SubPlateKm);
             TectonicActivity = WorldLimits.TectonicActivity.Clamp(TectonicActivity);
@@ -188,6 +193,7 @@ namespace SP2TerrainDiffusion.Worlds
                         { "lakeSizeKm", LakeSizeKm },
                         { "rockRelief", RockRelief },
                         { "hydrology", Hydrology },
+                        { "riverSize", RiverSize },
                         { "autoencoder", Autoencoder },
                         { "fineGround", FineGround },
                         { "gullies", Gullies },
@@ -237,6 +243,7 @@ namespace SP2TerrainDiffusion.Worlds
             w.LakeSizeKm = F(shape, "lakeSizeKm", w.LakeSizeKm);
             w.RockRelief = F(shape, "rockRelief", w.RockRelief);
             w.Hydrology = MiniJson.Bool(shape, "hydrology", w.Hydrology);
+            w.RiverSize = F(shape, "riverSize", w.RiverSize);
             w.Autoencoder = MiniJson.Bool(shape, "autoencoder", w.Autoencoder);
             w.FineGround = MiniJson.Bool(shape, "fineGround", w.FineGround);
             w.Gullies = MiniJson.Bool(shape, "gullies", w.Gullies);

@@ -68,9 +68,10 @@ def _smooth(x):
 
 # --- the plan around a block -----------------------------------------------------------------------------------------
 
-def block_plan(plan: dict, edges: dict, ground: np.ndarray, bi: int, bj: int) -> dict:
+def block_plan(plan: dict, edges: dict, ground: np.ndarray, bi: int, bj: int, size: float = 1.0, px: float = 30.0) -> dict:
     """What a block needs of its region's plan. edges: the region's four borders (drainage.region_edges); ground: the
-    240 m ground of the block's cells with M cells around (PlanStore.ground_window)."""
+    240 m ground of the block's cells with M cells around (PlanStore.ground_window). size: the rivers' width for their
+    water (1 = natural): from here on every discharge is the one a natural river that wide has."""
     r = D.block_start(bi) - D.region_start(D.region_of(bi))
     c = D.block_start(bj) - D.region_start(D.region_of(bj))
     out = {"r": r, "c": c, "bi": bi, "bj": bj, "ground": ground}
@@ -84,11 +85,15 @@ def block_plan(plan: dict, edges: dict, ground: np.ndarray, bi: int, bj: int) ->
     out["kind"][~inside] = 0
     out["q"][~inside] = 0.0
     out["rcv"][~inside] = -1
-    out["gates"] = [g for e in ("n", "s", "w", "e") for g in _edge_gates(plan, edges, r, c, e, bi, bj)]
+    out["gates"] = [g for e in ("n", "s", "w", "e") for g in _edge_gates(plan, edges, r, c, e, bi, bj, size, px)]
+    if size != 1.0:
+        q = out["q"]
+        out["q"] = np.where(q >= Q_MIN, np.maximum(q * size ** 2, Q_MIN), q).astype(q.dtype)
+        out["qloc"] = out["qloc"] * np.float32(size ** 2)
     return out
 
 
-def _edge_gates(plan, edges, r, c, side, bi, bj):
+def _edge_gates(plan, edges, r, c, side, bi, bj, size=1.0, px=30.0):
     """The rivers crossing one edge of the block at region cells (r, c), in order along it: dicts with the cells a -> b
     (block cells along the edge), into (this block?), q, lo, hi, and the gate's place t (px) with the range it may take."""
     horizontal = side in ("n", "s")
@@ -124,13 +129,15 @@ def _edge_gates(plan, edges, r, c, side, bi, bj):
     centre = [int(round(4.0 * (f[0] + f[1]) + 3.5)) for f in found]
     out = []
     for k, (a, b, d, q, lo, hi) in enumerate(found):
-        t0 = max(centre[k] - GATE_REACH, CORNER)
-        t1 = min(centre[k] + GATE_REACH, BLOCK - CORNER)
+        q = max(q * size ** 2, Q_MIN)
+        corner = max(CORNER, int(np.ceil(_half_px(q, px))) + CORNER + 2)  # a wide river keeps its banks off the corners too
+        t0 = max(centre[k] - GATE_REACH, corner)
+        t1 = min(centre[k] + GATE_REACH, BLOCK - corner)
         if k > 0:
             t0 = max(t0, (centre[k - 1] + centre[k]) // 2 + 2)
         if k + 1 < len(found):
             t1 = min(t1, (centre[k] + centre[k + 1]) // 2 - 2)
-        t = int(np.clip(centre[k], CORNER, BLOCK - CORNER))
+        t = int(np.clip(centre[k], corner, BLOCK - corner))
         if t1 < t0:
             t0 = t1 = t
         into = (d > 0) == (side in ("n", "w"))
@@ -461,7 +468,7 @@ def _natural(par, river, q, src, start, route, seed, bp, px):
     across = np.abs(gi * tj - gj * ti) / np.maximum(np.hypot(ti, tj), 1e-6)
     reach = np.minimum(BEND_M / np.maximum(across * px, 1e-3), 8.0)
     rim = np.minimum(np.minimum(i, BLOCK - i), np.minimum(j, BLOCK - j))
-    reach *= _smooth((rim - 8.0) / 24.0)
+    reach *= _smooth((rim - np.maximum(8.0, _half_px(q[idx], px) + 4.0)) / 24.0)
     reach[fixed] = 0.0
     # reach falls to nothing towards the fixed places, so a river does not jump there
     for _ in range(12):
@@ -683,7 +690,9 @@ def carve(h: np.ndarray, bp: dict, store, px: float, seed: int) -> dict:
     r = np.arange(SAMPLES)
     rim = np.minimum(np.minimum(r, BLOCK - r)[:, None], np.minimum(r, BLOCK - r)[None, :])
     route = ground + ROUTE_NOISE * noise.astype(np.float32)
-    route += np.where(corridor, 0.0, 40.0 * np.clip(1.0 - rim / 20.0, 0.0, 1.0) ** 2).astype(np.float32)
+    widest = float(_half_px(max([k["q"] for k in gates] + [float(q_c[river_c].max(initial=0.0))]), px))
+    strip = max(20.0, 2.0 * widest + 8.0)  # the strip along the edges rivers keep out of: the widest has to fit beside it
+    route += np.where(corridor, 0.0, 40.0 * np.clip(1.0 - rim / strip, 0.0, 1.0) ** 2).astype(np.float32)
     route = np.ascontiguousarray(route.astype(np.float32))
     ups = np.zeros((SIDE, SIDE), dtype=bool)
     for i, j in zip(*np.nonzero(river_c)):

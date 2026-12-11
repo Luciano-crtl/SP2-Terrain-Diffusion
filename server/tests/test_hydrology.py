@@ -86,7 +86,7 @@ class World:
         edges = {k: plans.edge(*e) for k, e in D.region_edges(u, v).items()}
         r, c = D.block_start(bi), D.block_start(bj)
         ground = plans.ground_window(r - V.M, r + D.SIDE + V.M, c - V.M, c + D.SIDE + V.M)
-        bp = V.block_plan(plans.region(u, v), edges, ground, bi, bj)
+        bp = V.block_plan(plans.region(u, v), edges, ground, bi, bj, self.layout.s.river_size, self.layout.spacing)
         pad = self.layout.block_pad
         i0, j0 = blocks.origin(bi, bj)
         n = blocks.SAMPLES
@@ -221,7 +221,8 @@ class Regions(unittest.TestCase):
                 np.testing.assert_array_equal(a[k], b[k], err_msg=f"{uv} {k}")
 
     def test_plan_flows_down(self):
-        """The water follows the receivers down to an exit, a lake or the sea; the discharge is the sum of what comes in."""
+        """The water follows the receivers down to an exit, a lake or the sea; the discharge is the sum of what comes in, but for
+        the rivers whose exits were told another one."""
         p = self.made[0][0].region(0, 0)
         i, j = np.nonzero((p["rcv"] >= 0) & (p["q"] >= D.Q_MIN))
         d = np.array(H.D8)[p["rcv"][i, j]]
@@ -230,7 +231,7 @@ class Regions(unittest.TestCase):
         rise = p["level"][a, b] - p["level"][i, j]
         self.assertLessEqual(float(rise[river].max()), 0.01)
         self.assertLessEqual(float(rise.max()), 2.0)  # a lake's level is rounded for Crest (half_level)
-        self.assertTrue(np.all(p["q"][a, b][river] >= p["q"][i, j][river] * 0.999))
+        self.assertGreater(np.mean(p["q"][a, b][river] >= p["q"][i, j][river] * 0.999), 0.95)
 
     def test_borders_agree(self):
         """Both regions take the same crossings of their border, as the border's own plan has them."""
@@ -238,11 +239,12 @@ class Regions(unittest.TestCase):
         gates = plans.edge("v", 0, 1)["gates"]
         self.assertGreater(len(gates), 3)
         west, east = plans.region(0, 0), plans.region(0, 1)
-        for a, b, d, q, lo, hi, _ in gates:
+        for a, b, d, q, lo, hi in gates[:, :6]:
             self.assertLessEqual(lo, hi)
             src, dst = ((west, D.N - 1, a), (east, 0, b)) if d > 0 else ((east, 0, a), (west, D.N - 1, b))
             self.assertGreaterEqual(dst[0]["q"][int(dst[2]), dst[1]], q * 0.999)  # the water comes in
             self.assertEqual(src[0]["rcv"][int(src[2]), src[1]], -1)  # and leaves the other region there
+            self.assertLess(abs(src[0]["q"][int(src[2]), src[1]] / q - 1.0), 0.01)  # as much of it
 
     def test_seams_and_order(self):
         """Neighbouring blocks match exactly on their shared edges, also across regions, whichever is made first."""
@@ -372,6 +374,82 @@ class Regions(unittest.TestCase):
         self.assertIsNone(V.level_map(h, np.full(h.shape, np.nan), np.zeros(h.shape, dtype=bool)))
 
 
+class LargeRivers(unittest.TestCase):
+    """The coarse map's large rivers across the regions (drainage.coarse_links, _lead) and the world's river size."""
+
+    def test_steps_across_a_corner(self):
+        """A diagonal step over the corner of four regions crosses two borders, one after the other."""
+        k = H.CELL_PX // D.CELL
+        n = D.N // k
+        r, c = D.region_start(1) // k - 1, D.region_start(1) // k - 1  # the last cell of region (0, 0)
+
+        class Store:
+            def cells(self, a0, a1, b0, b1, names=None):
+                f = {"q": np.zeros((a1 - a0, b1 - b0), np.float32), "rcv": np.full((a1 - a0, b1 - b0), -1, np.int8),
+                     "kind": np.zeros((a1 - a0, b1 - b0), np.uint16)}
+                for m in range(-30, 30):  # a river running south-east through the corner
+                    i, j = r + m - a0, c + m - b0
+                    if 0 <= i < a1 - a0 and 0 <= j < b1 - b0:
+                        f["q"][i, j], f["rcv"][i, j] = 300.0 + m, 3
+                return f
+
+        s = Store()
+        south = [x for x in D.coarse_crossings(s, "h", 1, 0)]
+        east = [x for x in D.coarse_crossings(s, "v", 1, 1)]
+        self.assertEqual([x[3:] for x in south], [(r, c, 0)])
+        self.assertEqual([x[3:] for x in east], [(r, c, 1)])
+        self.assertEqual((south[0][0], east[0][0]), (D.N - k // 2, k // 2))
+        self.assertEqual(D.coarse_crossings(s, "h", 1, 1) + D.coarse_crossings(s, "v", 0, 1), [])
+        links = D.coarse_links(s, 1, 0)
+        self.assertEqual([(a, b) for a, b, _ in links], [((r, c, 0), (r, c, 1))])
+        self.assertEqual(len(D.coarse_links(s, 0, 0)), 1)
+        self.assertEqual(n, 16)
+
+    def test_led_to_its_crossing(self):
+        """A river goes where it is told although another way out is lower, and the way follows the low ground."""
+        z = np.full((D.N, D.N), 300.0, np.float32)
+        z[250:260, :] = np.linspace(100.0, 60.0, D.N)[None, :]  # a valley out to the east
+        z[255:, 250:260] = 130.0  # a side valley to the south, 30 m higher at its head
+        Z0 = D._noisy(z)
+        sea = np.zeros(z.shape, dtype=bool)
+        seed = np.zeros(z.shape, dtype=bool)
+        seed[255, D.N - 1] = seed[D.N - 1, 255] = True
+        gate_at = {(1, 1, 0): ((255, 0), 100.0), (2, 2, 0): ((D.N - 1, 255), 75.0)}
+        Z0[D.N - 1, 255] = 75.0
+        flood = lambda g: D.flood(g, seed, D.SIDE)
+        self.assertEqual(D._lead(Z0, [((1, 1, 0), (2, 2, 0), 400.0)], gate_at, sea, flood), 0)
+        par = flood(Z0)[1]
+        p = 255 * D.N
+        while par[p] >= 0:
+            p = int(par[p])
+        self.assertEqual(divmod(p, D.N), (D.N - 1, 255))
+        self.assertLess(float((z - Z0)[:, 300:].max()), 1.0)  # nothing is dug in the other valley
+
+    def test_wide_rivers_meet(self):
+        """Rivers three times as wide still match at the blocks' edges, ground and water."""
+        w = World(tiles=((0, 0), (0, 1)), river_size=3.0)
+        try:
+            plans, gates = w.plans(), H.GateStore(Path(tempfile.mkdtemp(prefix="sp2td_gates_")))
+            made = {k: w.block(*k, plans, gates) for k in ((0, 2), (0, 3), (0, 4), (1, 3))}
+            wet = odd = 0
+            for p, q, e, f in (((0, 2), (0, 3), np.s_[:, -1], np.s_[:, 0]), ((0, 3), (0, 4), np.s_[:, -1], np.s_[:, 0]),
+                               ((0, 3), (1, 3), np.s_[-1], np.s_[0])):
+                np.testing.assert_array_equal(made[p][0][e], made[q][0][f], err_msg=f"{p} {q}")
+                a, b = w.every[p][e], w.every[q][f]
+                g = made[p][0][e]
+                a, b = np.where(a > g, a, -999.0), np.where(b > g, b, -999.0)  # what shows
+                wet += int((np.maximum(a, b) > -999.0).sum())
+                odd += int((np.abs(a - b) > 0.5).sum())
+            self.assertGreater(wet, 1)
+            self.assertEqual(odd, 0)
+            widest = max(float(a[:, 3].max()) for m in made.values() for a in V.unpack_lines(m[2]))
+            self.assertGreater(widest, 12.0)
+            shutil.rmtree(plans.folder, ignore_errors=True)
+            shutil.rmtree(gates.path.parent, ignore_errors=True)
+        finally:
+            w.close()
+
+
 class MapWater(unittest.TestCase):
     """The map's water: coarse rivers and lakes, the blocks' own water up close, the probe, jobs for missing tiles."""
 
@@ -427,6 +505,20 @@ class MapWater(unittest.TestCase):
         self.assertGreater(self.count(close, self.M.RIVER_RGB), 50)
         plan, _ = self.image("terrain", 3, -1, -1)  # no blocks there: the region's plan
         self.assertGreater(self.count(plan, self.M.RIVER_RGB), 50)
+
+    def test_basins(self):
+        img, t = self.image("basins", 5, -1, -1)
+        self.assertGreater(self.count(img, self.M.BASIN_LINE), 50)
+        flat = img.reshape(-1, 3).astype(int)
+        self.assertGreater(np.mean(flat.max(axis=1) - flat.min(axis=1) > 25), 0.4)  # in colour
+        ends = self.M._plan_ends(self.w, 0, 0)
+        plan = self.plans.region(0, 0)
+        i, j = np.nonzero((plan["rcv"] >= 0) & (plan["q"] >= 1.0))
+        d = np.array(H.D8)[plan["rcv"][i, j]]
+        same = ends[0][i, j] == ends[0][i + d[:, 0], j + d[:, 1]]
+        self.assertTrue(same.all())  # a river stays in its basin
+        b = self.M.probe(self.w, 2000.0, -3000.0)["basin"]
+        self.assertGreater(b["km2"], 50)
 
     def test_missing_tiles_queue_jobs(self):
         before = len(self.jobs)

@@ -48,6 +48,12 @@ GROUND = N // 4           # cells per ground tile side
 TILES = (N // GROUND + 2) ** 2  # ground tiles a region and its borders need
 EDGE = GROUND             # how far an edge's window reaches to each side of it (and past its ends)
 Q_MIN = 0.3               # m3/s: the smallest river
+BIG = 50.0                # m3/s: rivers of the coarse map from here on leave a region where that map says
+MOST_CLIMB = 180.0        # m: ... unless a ridge higher than this is in the way (the coarse map does not see all of them)
+CROSS_CUT = 30.0          # m: how deep one may lie in the ground where it crosses a border the streams there do not cross
+VALLEY = 20.0             # m: it crosses no higher than this above the lowest ground of the border near it
+APART = 12                # cells: other crossings this close to one made for it go
+UPHILL = 15.0             # cells of detour a river takes to save a metre of climb on its way there
 RIM = 5                   # cells: no lake this close to a region's border
 CUT, CUT_Q = 15.0, 0.5    # m: how deep a river of Q m3/s cuts the outlet of a hollow, CUT Q^CUT_Q ...
 CUT_LEAST = 4.0           # ... at least this much ...
@@ -399,15 +405,15 @@ def edge_window(axis: str, u: int, v: int) -> tuple[int, int, int, int]:
     return r0 - EDGE, r0 + N + EDGE, c0 - EDGE, c0 + EDGE
 
 
-GATE_FIELDS = ("a", "b", "dir", "q", "lo", "hi", "level")
+GATE_FIELDS = ("a", "b", "dir", "q", "lo", "hi", "level", "row", "col", "half")
 
 
 def solve_edge(axis: str, ground: np.ndarray, qloc, enet, coarse_sea, px: float, coarse_rivers=()) -> dict:
     """The crossings of a border. ground and the fields cover edge_window; the border runs between rows (axis "h") or
     columns EDGE - 1 and EDGE, and its own cells are EDGE .. EDGE + N - 1 along it.
 
-    Returns gates (n x 7, GATE_FIELDS: position of the cell before and after the border, counted along it from its
-    start; dir +1 = southwards / eastwards; discharge; the level's band; the plan's level) and paths (n arrays of (row,
+    Returns gates (n x 10, GATE_FIELDS: position of the cell before and after the border, counted along it from its
+    start; dir +1 = southwards / eastwards; discharge; the level's band; the plan's level; the step of the coarse map's river it carries, or -1) and paths (n arrays of (row,
     col, level) in window coordinates, both sides). coarse_rivers: (position along the border, dir, m3/s) of the coarse
     map's large rivers crossing it: their water comes from further than the window sees, so the matching crossing takes
     it."""
@@ -415,9 +421,65 @@ def solve_edge(axis: str, ground: np.ndarray, qloc, enet, coarse_sea, px: float,
         out = solve_edge("h", ground.T, qloc.T, enet.T, coarse_sea.T, px, coarse_rivers)
         out["paths"] = [p[:, [1, 0, 2]] for p in out["paths"]]
         return out
-    h, w = ground.shape
     sea = sea_mask(ground, coarse_sea)
     Z0 = _noisy(ground)
+    g, paths = _border(Z0, sea, qloc, enet, px)
+    low = np.where(sea[EDGE - 1:EDGE + 1].any(axis=0), np.inf, Z0[EDGE - 1:EDGE + 1].max(axis=0))[EDGE:EDGE + N]
+    for river in _take_coarse(g, coarse_rivers, low):  # a large one the ground here has no crossing for: it gets one
+        made = _open_border(Z0, sea, river) if river[2] >= BIG else None
+        if made is None:
+            continue
+        near = np.abs(g[:, 0] - made[0][0]) < APART  # its valley is not another river's too
+        paths = [p for p, n in zip(paths, near) if not n] + [made[1]]
+        g = np.vstack([g[~near], made[0]])
+    return {"gates": g, "paths": paths}
+
+
+def _open_border(Z0, sea, river):
+    """A crossing for a large river of the coarse map where the valley lies that the border's low ground near it belongs to:
+    (its row of gates, its course), or None."""
+    reach = 2 * H.CELL_PX // CELL
+    w = Z0.shape[1]
+    pos, d, q = EDGE + int(river[0]), river[1], river[2]
+    a, b = max(pos - reach, EDGE + 4), min(pos + reach, EDGE + N - 4)
+    z = np.where(sea, np.inf, Z0)
+    up, down = np.s_[EDGE - reach:EDGE - reach // 2, a:b], np.s_[EDGE + reach // 2:EDGE + reach, a:b]
+    if d < 0:
+        up, down = down, up
+    if not np.isfinite(z[up]).any():
+        return None
+    i, j = np.unravel_index(int(np.argmin(z[up])), z[up].shape)
+    start = (up[0].start + int(i)) * w + up[1].start + int(j)
+    target = np.zeros(Z0.shape, dtype=bool)
+    if np.isfinite(z[down]).any():
+        i, j = np.unravel_index(int(np.argmin(z[down])), z[down].shape)
+        target[down[0].start + int(i), down[1].start + int(j)] = True
+    else:
+        target[down] = True
+    closed = np.zeros(Z0.shape, dtype=bool)
+    closed[EDGE - 1:EDGE + 1] = True
+    closed[EDGE - 1:EDGE + 1, a:b] = sea[EDGE - 1:EDGE + 1, a:b]
+    way = _way(Z0, start, target, closed, SIDE, UPHILL)
+    if way.size < 2:
+        return None
+    ground = Z0.ravel()[way]
+    level = np.maximum(np.minimum.accumulate(ground), ground - CROSS_CUT)
+    level = np.minimum.accumulate(level)
+    r, c = way // w, way % w
+    side = r >= EDGE
+    over = np.nonzero(side[1:] != side[:-1])[0]
+    if over.size == 0 or ground.max() - ground[0] > MOST_CLIMB:
+        return None
+    k = int(over[-1])  # it may touch the border more than once: the last time counts
+    f = float(level[k])
+    gate = [float(c[k] - EDGE), float(c[k + 1] - EDGE), float(d), float(q), f - 2.0, f + 1.0, f, *(float(x) for x in river[3:6])]
+    course = np.column_stack([r, c, level]).astype(np.float64)[max(k - STUB, 0):k + STUB]
+    return gate, course
+
+
+def _border(Z0, sea, qloc, enet, px):
+    """The crossings and their courses on the ground Z0 (solve_edge)."""
+    h, w = Z0.shape
     seed = sea | _rim((h, w), 1)
     line = np.zeros((h, w), dtype=bool)
     line[EDGE - RIM:EDGE + RIM] = True
@@ -446,11 +508,10 @@ def solve_edge(axis: str, ground: np.ndarray, qloc, enet, coarse_sea, px: float,
                 continue
             f, n_, u_ = float(F[p]), float(lo[p]), float(hi[p])
             gates.append([j - EDGE, b - EDGE, 1.0 if i == EDGE - 1 else -1.0, float(acc[p]),
-                          f - 0.25 * max(f - n_, 0.0), f + min(0.25 * max(u_ - f, 0.0), 3.0), f])
+                          f - 0.25 * max(f - n_, 0.0), f + min(0.25 * max(u_ - f, 0.0), 3.0), f, -1.0, -1.0, -1.0])
             paths.append(_course(F, par, acc, stop, p, w))
     g = np.array(gates, dtype=np.float64).reshape(-1, len(GATE_FIELDS))
-    _take_coarse(g, coarse_rivers)
-    return {"gates": g, "paths": paths}
+    return g, paths
 
 
 def _course(F, par, acc, stop, p, w):
@@ -478,43 +539,263 @@ def _course(F, par, acc, stop, p, w):
     return np.array(out, dtype=np.float64).reshape(-1, 3)
 
 
-def _take_coarse(g, coarse_rivers, reach=2 * H.CELL_PX // CELL):
-    """Gives the coarse map's large rivers to the largest crossing near them in the same direction."""
+def _take_coarse(g, coarse_rivers, low=None, reach=2 * H.CELL_PX // CELL):
+    """Gives the coarse map's large rivers to the largest crossing near them in the same direction, with their step (its
+    id in the last columns): one in the valley there, not a stream up its side (low: the ground along the border).
+    Returns the rivers that found none."""
     used = set()
-    for pos, d, q in sorted(coarse_rivers, key=lambda x: -x[2]):
+    lost = []
+    for river in sorted(coarse_rivers, key=lambda x: -x[2]):
+        pos, d, q = river[:3]
         best = None
+        floor = np.inf if low is None else float(low[max(int(pos) - reach, 0):int(pos) + reach].min(initial=np.inf))
         for k in range(g.shape[0]):
-            if k in used or g[k, 2] != d or abs(g[k, 0] - pos) > reach:
+            if k in used or g[k, 2] != d or abs(g[k, 0] - pos) > reach or g[k, 6] > floor + VALLEY:
                 continue
             if best is None or g[k, 3] > g[best, 3]:
                 best = k
-        if best is not None:
-            used.add(best)
-            g[best, 3] = max(g[best, 3], q)
+        if best is None:
+            lost.append(river)
+            continue
+        used.add(best)
+        g[best, 3] = max(g[best, 3], q)
+        g[best, 7:10] = river[3:6] if len(river) > 3 else -1.0
+    return lost
+
+
+def _coarse_steps(hydro, r0: int, c0: int, h: int, w: int, q_min: float):
+    """The steps of the coarse map's rivers out of the cells [r0, r0 + h) x [c0, c0 + w): {(row, col, half): (row from, col
+    from, row to, col to, m3/s)}. A step across the corner of four regions is made in two (halves 0 and 1), by way of the
+    region below or above: every step crosses one border."""
+    f = hydro.cells(r0, r0 + h, c0, c0 + w, names=["q", "rcv", "kind"])
+    if f is None:
+        return {}
+    n = N // (H.CELL_PX // CELL)
+    first = region_start(0) // (H.CELL_PX // CELL)
+    out = {}
+    for i, j in zip(*np.nonzero((f["q"] >= q_min) & (f["rcv"] >= 0) & ((f["kind"] & H.SEA) == 0))):
+        di, dj = H.D8[int(f["rcv"][i, j])]
+        a, b, q = r0 + int(i), c0 + int(j), float(f["q"][i, j])
+        x, y = a + di, b + dj
+        if (a - first) // n != (x - first) // n and (b - first) // n != (y - first) // n:
+            out[a, b, 0] = (a, b, x, b, q)
+            out[a, b, 1] = (x, b, x, y, q)
+        else:
+            out[a, b, 0] = (a, b, x, y, q)
+    return out
 
 
 def coarse_crossings(hydro, axis: str, u: int, v: int, q_min: float = 20.0):
-    """The coarse map's rivers across a border: (position of the middle of the cell along it, in cells; dir; m3/s)."""
+    """The coarse map's rivers across a border: (position of the middle of the cell along it, in cells; dir; m3/s; the
+    step's id: row, col, half)."""
     k = H.CELL_PX // CELL
     r0, c0 = region_start(u) // k, region_start(v) // k
     n = N // k
     out = []
-    names = ["q", "rcv", "kind"]
     if axis == "h":
-        f = hydro.cells(r0 - 1, r0 + 1, c0, c0 + n, names=names)
-        sides = ((0, 1.0, (3, 4, 5)), (1, -1.0, (7, 0, 1)))
+        for key, (a, b, x, _, q) in _coarse_steps(hydro, r0 - 1, c0, 2, n, q_min).items():
+            if {a, x} == {r0 - 1, r0} and c0 <= b < c0 + n:
+                out.append(((b - c0) * k + k // 2, float(x - a), q, *key))
     else:
-        f = hydro.cells(r0, r0 + n, c0 - 1, c0 + 1, names=names)
-        sides = ((0, 1.0, (1, 2, 3)), (1, -1.0, (5, 6, 7)))
-    if f is None:
-        return out
-    if axis == "v":
-        f = {key: f[key].T for key in names}
-    for row, d, codes in sides:
-        for j in range(n):
-            if f["q"][row, j] >= q_min and int(f["rcv"][row, j]) in codes and not int(f["kind"][row, j]) & H.SEA:
-                out.append((j * k + k // 2, d, float(f["q"][row, j])))
+        for key, (a, b, _, y, q) in _coarse_steps(hydro, r0 - 1, c0 - 1, n + 2, 2, q_min).items():
+            if {b, y} == {c0 - 1, c0} and r0 <= a < r0 + n:
+                out.append(((a - r0) * k + k // 2, float(y - b), q, *key))
     return out
+
+
+def coarse_links(hydro, u: int, v: int) -> list:
+    """Where the coarse map's large rivers (BIG) run through a region: (where one comes in: the id of its step, or the
+    coarse cell it starts in; the id of the step it leaves by, or None: it ends in the sea here; m3/s at that end)."""
+    k = H.CELL_PX // CELL
+    r0, c0 = region_start(u) // k, region_start(v) // k
+    n = N // k
+    steps = _coarse_steps(hydro, r0 - 1, c0 - 1, n + 2, n + 2, 1.0)
+    f = hydro.cells(r0 - 1, r0 + n + 1, c0 - 1, c0 + n + 1, names=["kind"])
+    inside = lambda a, b: r0 <= a < r0 + n and c0 <= b < c0 + n
+    starts = []
+    fed = set()
+    for key, (a, b, x, y, q) in steps.items():
+        if q < BIG:
+            continue
+        if key[2] == 0 and (*key[:2], 1) in steps:
+            pass  # the cell on the way is not a river's own
+        else:
+            fed.add((x, y))
+        if inside(x, y) and not inside(a, b):
+            starts.append((key, key))
+    for key, (a, b, x, y, q) in steps.items():
+        if q >= BIG and key[2] == 0 and inside(a, b) and (a, b) not in fed:
+            starts.append(((a - r0, b - c0), key))
+    out = []
+    for start, key in starts:
+        for _ in range(4 * n * n):
+            _, _, x, y, q = steps[key]
+            if not inside(x, y):
+                out.append((start, key, q))
+                break
+            nxt = (key[0], key[1], 1) if key[2] == 0 and (key[0], key[1], 1) in steps else (x, y, 0)
+            if nxt not in steps:
+                if int(f["kind"][x - r0 + 1, y - c0 + 1]) & H.SEA:
+                    out.append((start, None, q))
+                break
+            key = nxt
+    return out
+
+
+@njit(cache=True, nogil=True)
+def _way(Z, start, target, closed, side, uphill):
+    """The cheapest way for a river from start to the nearest target cell: its length (cells) + uphill x the metres it
+    climbs. No diagonal step across a block's corner. Flat indices, start first (empty: there is none)."""
+    h, w = Z.shape
+    z = Z.ravel()
+    tg = target.ravel()
+    cl = closed.ravel()
+    size = h * w
+    cost = np.full(size, np.inf, np.float32)
+    back = np.full(size, -1, np.int32)
+    K = np.empty(8 * size, np.float32)
+    I = np.empty(8 * size, np.int32)
+    cost[start] = 0.0
+    n = _up(K, I, 0, np.float32(0.0), start)
+    end = -1
+    while n > 0:
+        k = K[0]
+        p, n = _down(K, I, n)
+        if k > cost[p]:
+            continue
+        if tg[p]:
+            end = p
+            break
+        i = p // w
+        j = p - i * w
+        for a in range(max(i - 1, 0), min(i + 2, h)):
+            for b in range(max(j - 1, 0), min(j + 2, w)):
+                q = a * w + b
+                if cl[q] or q == p:
+                    continue
+                slant = a != i and b != j
+                if slant and max(a, i) % side == 0 and max(b, j) % side == 0:
+                    continue
+                c = k + (1.4142 if slant else 1.0) + uphill * max(z[q] - z[p], 0.0)
+                if c < cost[q]:
+                    cost[q] = c
+                    back[q] = p
+                    n = _up(K, I, n, np.float32(c), q)
+    out = []
+    p = end
+    while p >= 0:
+        out.append(p)
+        p = back[p]
+    return np.array(out[::-1], dtype=np.int64) if end >= 0 else np.empty(0, dtype=np.int64)
+
+
+def _dig(Z0, way, top, q, drop):
+    """Opens a river's way through the ground (Z0, in place): never rising, drop m deeper than it has to be so that no other
+    valley beside it takes the water, no more than a river of q m3/s cuts."""
+    z = Z0.ravel()
+    g = z[way]
+    low = np.minimum.accumulate(np.minimum(g, top))
+    k = np.arange(way.size)
+    low = low - drop * np.minimum(np.minimum(k, k[::-1]) / 8.0, 1.0)
+    low = np.maximum(low, g - min(max(CUT_LEAST, CUT * q ** CUT_Q) * CUT_STEEP, CUT_MOST + 150.0))
+    z[way] = np.minimum(g, np.maximum(low, np.minimum(g, 0.5)))
+
+
+def _lead(Z0, links, gate_at, sea, flood_):
+    """Makes the coarse map's large rivers leave a region where it says they do: their way from where they come in (or
+    start) to that crossing, along the valleys there are, is opened until the water takes it. gate_at: the cell and level of a
+    crossing by its step's id. Returns how many still go elsewhere."""
+    k = H.CELL_PX // CELL
+    owner = np.full(Z0.shape, -1, np.int32)
+    ends = {}
+    todo = []
+    missed = 0
+    Zv = Z0.copy()  # with the ways found so far open: later rivers may join them
+    level = lambda start: gate_at[start][1] if start in gate_at else np.inf
+    # the largest first; of those that leave together the lowest, whose way the others can follow
+    for start, end, q in sorted(links, key=lambda x: (-x[2], str(x[1]), level(x[0]))):
+        if end is not None and end not in gate_at or end is None and not sea.any():
+            continue
+        if len(start) == 3:
+            if start not in gate_at:
+                continue
+            (i, j), top = gate_at[start]
+        else:
+            a, b = start[0] * k, start[1] * k
+            m = np.where(sea[a:a + k, b:b + k], np.inf, Z0[a:a + k, b:b + k])
+            i, j = np.unravel_index(int(np.argmin(m)), m.shape)
+            if not np.isfinite(m[i, j]):
+                continue
+            i, j = a + int(i), b + int(j)
+            top = float(Z0[i, j])
+        mine = ends.setdefault(end, len(ends))
+        target = sea.copy()
+        if end is not None:
+            target[:] = False
+            target[gate_at[end][0]] = True
+        closed = (owner >= 0) & (owner != mine) & ~target
+        if end is not None:
+            closed |= sea
+        way = _way(Zv, i * N + j, target, closed, SIDE, UPHILL)
+        if way.size < 2:
+            continue
+        g = Z0.ravel()[way]
+        if float((g - np.minimum.accumulate(np.minimum(g, top))).max()) > MOST_CLIMB:
+            missed += 1
+            continue
+        o = owner.ravel()
+        o[way[o[way] < 0]] = mine
+        Zv.ravel()[way] = np.minimum.accumulate(np.minimum(Zv.ravel()[way], top))
+        todo.append((way, top, q, end, mine))
+    lost = 0
+    for drop in (1.0, 4.0, 12.0, 30.0):
+        wrong = []
+        F, par = flood_(Z0)[:2]
+        for t in todo:
+            way, top, q, end, mine = t
+            p = int(way[0])
+            while par[p] >= 0:
+                p = int(par[p])
+            ok = sea.ravel()[p] if end is None else p == gate_at[end][0][0] * N + gate_at[end][0][1]
+            if not ok:
+                wrong.append(t)
+        lost = len(wrong)
+        if not wrong:
+            break
+        for way, top, q, end, mine in wrong:
+            _dig(Z0, way, top, q, drop)
+    else:
+        F, par = flood_(Z0)[:2]
+        lost = 0
+        for way, top, q, end, mine in todo:
+            p = int(way[0])
+            while par[p] >= 0:
+                p = int(par[p])
+            lost += not (sea.ravel()[p] if end is None else p == gate_at[end][0][0] * N + gate_at[end][0][1])
+    return lost + missed
+
+
+def _agree(acc, par, stop, exits):
+    """Makes the discharge at every exit what the next region was told (exits: flat cell, m3/s): the difference is spread
+    along the river's main stem upstream, so it grows or shrinks on the way instead of at the border. Changes acc."""
+    a = acc.reshape(N, N)
+    for p, q in exits:
+        stem = [p]
+        c = p
+        while True:
+            i, j = c // N, c % N
+            best, most = -1, Q_MIN
+            for x in range(max(i - 1, 0), min(i + 2, N)):
+                for y in range(max(j - 1, 0), min(j + 2, N)):
+                    k = x * N + y
+                    if par[k] == c and a[x, y] >= most and not stop[k]:
+                        best, most = k, a[x, y]
+            if best < 0:
+                break
+            c = best
+            stem.append(c)
+        w = 1.0 - np.arange(len(stem)) / max(len(stem) - 1, 1)  # nothing at its head: it may be an entry
+        acc[stem] = np.maximum(acc[stem] + (q - acc[p]) * w, Q_MIN)
 
 
 def _lakes(Z, unit, root, ev, qin, dmax, cnt, banned, enet, px):
@@ -609,13 +890,14 @@ def half_level(level, vertical: float):
 
 
 def solve_region(u: int, v: int, ground: np.ndarray, qloc, enet, temp, sea: np.ndarray, edges: dict, px: float,
-                 vertical: float = 1.0) -> dict:
+                 vertical: float = 1.0, links=()) -> dict:
     """The plan of region (u, v) from its ground (N x N cells) and fields, its sea, and its four borders: edges["n"],
-    ["s"], ["w"], ["e"] as solve_edge returns them (a gate's dir is absolute: +1 = south / east)."""
+    ["s"], ["w"], ["e"] as solve_edge returns them (a gate's dir is absolute: +1 = south / east). links: coarse_links."""
     Z0 = _noisy(ground)
     border = _rim((N, N), 1)
     seed = sea | border
     gates = []  # (cell inside, out?, q, lo, hi)
+    gate_at = {}  # the crossings of the coarse map's large rivers, by their step
     for side in ("n", "s", "w", "e"):
         e = edges[side]
         first = side in ("n", "w")  # the border before our first row / column
@@ -625,6 +907,8 @@ def solve_region(u: int, v: int, ground: np.ndarray, qloc, enet, temp, sea: np.n
             pos = int(g[1] if into else g[0])
             cell = {"n": (0, pos), "s": (N - 1, pos), "w": (pos, 0), "e": (pos, N - 1)}[side]
             gates.append((cell, not into, g[3], g[4], g[5]))
+            if len(g) > 7 and g[9] >= 0:
+                gate_at[tuple(int(x) for x in g[7:10])] = (cell, float(g[4] if into else g[5]))
             pi = path[:, 0].astype(np.int64) + off[0]
             pj = path[:, 1].astype(np.int64) + off[1]
             ok = (pi >= 0) & (pj >= 0) & (pi < N) & (pj < N)
@@ -651,6 +935,10 @@ def solve_region(u: int, v: int, ground: np.ndarray, qloc, enet, temp, sea: np.n
             out_cells[i, j] = True
     en = np.ascontiguousarray(np.asarray(enet, dtype=np.float32))
     rim = _rim((N, N))
+    for (i, j), _ in gate_at.values():  # nothing leaves beside the crossing of a large river
+        a, b = slice(max(i - 10, 0), i + 11), slice(max(j - 10, 0), j + 11)
+        seed[a, b] &= out_cells[a, b] | sea[a, b]
+    strays = _lead(Z0, links, gate_at, sea, lambda z: flood(z, seed, SIDE)) if links else 0
     Z = Z0.copy()
     zf = Z.ravel()
 
@@ -732,6 +1020,8 @@ def solve_region(u: int, v: int, ground: np.ndarray, qloc, enet, temp, sea: np.n
     wet[:-1] &= cnt >= FILL_CELLS
     fill = wet[unit].reshape(N, N) & ~lake & ~sea
     stop = (lake | sea).ravel()
+    made = float(max((abs(q - acc[i * N + j]) for (i, j), out, q, *_ in gates if out), default=0.0))
+    _agree(acc, par, stop, [(i * N + j, q) for (i, j), out, q, *_ in gates if out and not sea[i, j]])
     nlo, nhi = bands(F2, par, order, acc, stop, N, SIDE, Q_MIN, up0)
     code = np.full(N * N, -1, dtype=np.int8)
     p = np.nonzero(par >= 0)[0]
@@ -749,7 +1039,7 @@ def solve_region(u: int, v: int, ground: np.ndarray, qloc, enet, temp, sea: np.n
         "lo": (0.5 * (F2 + nlo)).astype(np.float32).reshape(shape),
         "hi": (0.5 * (F2 + nhi)).astype(np.float32).reshape(shape),
         "lakes": np.array(stats, dtype=np.float64).reshape(-1, 4),
-        "info": {"gates": len(gates), "lostExits": lost, "climbs": climbs, "sinks": len(sinks), "lakes": len(stats),
+        "info": {"gates": len(gates), "lostExits": lost, "climbs": climbs, "strays": strays, "unmatched": round(made, 1), "sinks": len(sinks), "lakes": len(stats),
                  "lakeKm2": round(float(lake.sum() * px * px / 1e6), 1),
                  "riverKm": round(float(((acc >= Q_MIN) & ~stop).sum() * px * 1.2 / 1000.0)),
                  "largest": round(float(np.where(sea.ravel(), 0.0, acc).max()), 1),
@@ -897,6 +1187,6 @@ def make_region(store: PlanStore, hydro, layout, u: int, v: int) -> dict:
     core = (slice(EDGE, EDGE + N), slice(EDGE, EDGE + N))
     sea = np.ascontiguousarray(sea_mask(g, csea)[core])
     plan = solve_region(u, v, np.ascontiguousarray(g[core]), qloc[core], enet[core], temp[core], sea, edges, px,
-                        layout.s.vertical_exaggeration)
+                        layout.s.vertical_exaggeration, coarse_links(hydro, u, v))
     store.put_region(u, v, plan)
     return plan
