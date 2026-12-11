@@ -254,7 +254,10 @@ namespace SP2TerrainDiffusion.Ground
                 to.SetTexture("_BumpMap", from.GetTexture("_BumpMap"));
                 to.EnableKeyword("_NORMALMAP");
             }
-            to.SetFloat("_Smoothness", 0.1f);
+            // No mirror of the sky: the shader does not turn the normal of a leaf seen from behind, takes it as seen at a grazing angle and
+            // reflects the sky there as strongly as smoothness + 0.04 allows. This makes that zero without a shader variant the game may lack.
+            to.SetFloat("_Smoothness", -0.04f);
+            to.SetFloat("_Metallic", 0f);
             to.SetFloat("_AlphaClip", 1f);
             to.SetFloat("_Cutoff", from.HasProperty("_Cutoff") ? Mathf.Clamp(from.GetFloat("_Cutoff"), 0.2f, 0.6f) : 0.35f);
             to.EnableKeyword("_ALPHATEST_ON");

@@ -647,7 +647,7 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   - `TreeModels.AddSpare` (arbustos = copas das Tree1–3 com o tronco enterrado, `Model.Sink`), `TreeKind.Umbrella` (savana quente), arbustos até o semideserto, mata a até ~7 m acima da água de rios e lagos.
 - P15.5 (11/12/2026; mostruário visto no jogo, estas correções **só compiladas**): o instanciador não tem versão do shader "Foliage" (copas das
   Tree1–6: aviso no Player.log), então `Convert` usa URP Lit com a cor da imagem de longe. Selva e cactos ganharam cor (`Tints`): o material perdido
-  coloria as texturas claras. `TreeModels.Prepared/Distant`: a imagem de longe deles sai preta no instanciador (causa não achada); cactos ficam com a
+  coloria as texturas claras. Azul visto por baixo = reflexo do céu no verso das folhas (URP Lit não vira a normal): `_Smoothness` −0,04 zera. `TreeModels.Prepared/Distant`: a imagem de longe deles sai preta no instanciador (causa não achada); cactos ficam com a
   malha mais simples, selva vira o impostor da Tree4 ampliado. `TreeKind.Jungle`: mangue em costa quente e ~2 % da floresta tropical.
 - Árvores no jogo (log de 11/12, 10 km e 300 por hectare): até 4,5 milhões desenhadas a 45–55 FPS. Cada quadrado levava ~2 s na CPU: `IsEmpty` do
   `ConcurrentDictionary` em `FineStore.Height` pega todas as travas (o vento lia por ali também). Sem ele, 12x mais rápido fora do jogo com 2
