@@ -654,6 +654,10 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   taboa/junco, flores, arbusto; 128–256 px, nos detailPrototypes dos terrenos Breadcrumb_Grassy1/2 e Maywar), `Ferns`, bananeira; solos `Grass`,
   `GrassHill`, `Moss0002`, areias `SoilBeach0074/0088`, terra vermelha `Gravel0160_1_S`, rocha árida `RocksArid0032`/`Cliffs0258`, `black_rock`, `Ice2`;
   malhas `rock_small_b` (80 triângulos) e `MountainBaseRock`. Faltam: pedras variadas e modelos de capim em 3D (basta cruzar placas).
+- Catálogo dos assets: `server/tools/game_catalog.py` (leitor próprio do formato 22 da Unity 6, sem type trees) gera
+  `server/data/catalog/index.html` (fora do git): miniatura de cada textura e malha de `resources.assets`, `globalgamemanagers.assets`, `level*` e
+  `sharedassets*` (6085 itens, ~3,5 min), com busca, uso (objetos e materiais) e caminho do `Resources.Load`. Sem imagem: 78 texturas crunched
+  (ícones) e 32 malhas comprimidas. As malhas das árvores AN se chamam `LOD0`/`LOD1`.
 - Árvores no jogo (log de 11/12, 10 km e 300 por hectare): até 4,5 milhões desenhadas a 45–55 FPS. Cada quadrado levava ~2 s na CPU: `IsEmpty` do
   `ConcurrentDictionary` em `FineStore.Height` pega todas as travas (o vento lia por ali também). Sem ele, 12x mais rápido fora do jogo com 2
   workers. Entregar a lista custa ~17 ms por milhão na thread principal: com muitas árvores, é entregue com menos frequência.
