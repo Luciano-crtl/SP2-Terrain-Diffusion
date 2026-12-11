@@ -650,6 +650,10 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   `TreeCrowns` refaz a copa (duas placas 2x maiores por placa; malha lida da GPU, porque não é legível em C#). Forma conferida fora do jogo. Selva e cactos ganharam cor (`Tints`): o material perdido
   coloria as texturas claras. Azul visto por baixo = reflexo do céu no verso das folhas (URP Lit não vira a normal): `_Smoothness` −0,04 zera. `TreeModels.Prepared/Distant`: a imagem de longe deles sai preta no instanciador (causa não achada); cactos ficam com a
   malha mais simples, selva vira o impostor da Tree4 ampliado. `TreeKind.Jungle`: mangue em costa quente e ~2 % da floresta tropical.
+- Material do jogo ainda sem uso (lido em `resources.assets` por um leitor próprio, 11/12/2026): texturas de capim `grass1`–`grass8` (tufos verdes,
+  taboa/junco, flores, arbusto; 128–256 px, nos detailPrototypes dos terrenos Breadcrumb_Grassy1/2 e Maywar), `Ferns`, bananeira; solos `Grass`,
+  `GrassHill`, `Moss0002`, areias `SoilBeach0074/0088`, terra vermelha `Gravel0160_1_S`, rocha árida `RocksArid0032`/`Cliffs0258`, `black_rock`, `Ice2`;
+  malhas `rock_small_b` (80 triângulos) e `MountainBaseRock`. Faltam: pedras variadas e modelos de capim em 3D (basta cruzar placas).
 - Árvores no jogo (log de 11/12, 10 km e 300 por hectare): até 4,5 milhões desenhadas a 45–55 FPS. Cada quadrado levava ~2 s na CPU: `IsEmpty` do
   `ConcurrentDictionary` em `FineStore.Height` pega todas as travas (o vento lia por ali também). Sem ele, 12x mais rápido fora do jogo com 2
   workers. Entregar a lista custa ~17 ms por milhão na thread principal: com muitas árvores, é entregue com menos frequência.
