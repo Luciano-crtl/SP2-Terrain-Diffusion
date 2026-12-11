@@ -30,7 +30,7 @@ namespace SP2TerrainDiffusion.Ground
         private readonly GPUIProfile profile;
         private readonly int[] keys;                     // the instancer's, one a model
         private readonly int[] capacity;
-        private readonly List<int>[] byKind = new List<int>[5];   // models of each TreeKind
+        private readonly List<int>[] byKind = new List<int>[6];   // models of each TreeKind
         private readonly Dictionary<long, TreePlanter.Cell> cells = new Dictionary<long, TreePlanter.Cell>();
         private readonly Dictionary<long, Task<TreePlanter.Cell>> planting = new Dictionary<long, Task<TreePlanter.Cell>>();
         private readonly Dictionary<long, float> notBefore = new Dictionary<long, float>();

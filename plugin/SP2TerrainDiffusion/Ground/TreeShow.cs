@@ -157,13 +157,13 @@ namespace SP2TerrainDiffusion.Ground
             for (int i = 0; i < drawn.Count; i++) Hand(i);
         }
 
-        private static bool IsUrp(Material m)
+        internal static bool IsUrp(Material m)
         {
             return m.shader != null && m.shader.isSupported && m.GetTag("RenderPipeline", false, "").IndexOf("Universal", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         // The old material's picture, colour and bumps on URP's plain shader, cut out where the picture is transparent.
-        private static Material Convert(Material from)
+        internal static Material Convert(Material from)
         {
             Material to = new Material(Shader.Find("Universal Render Pipeline/Lit")) { name = from.name + " (URP)" };
             foreach (string t in new[] { "_BaseMap", "_MainTex" })

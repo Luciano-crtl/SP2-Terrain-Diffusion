@@ -63,13 +63,26 @@ namespace SP2TerrainDiffusion.Ground
                 }
                 Growth g = Biomes.Grow(c, h);
                 // Closed woods where most of the land is wooded, loose ones where it is dry; a few trees alone in the open grass.
+                // Beside rivers and lakes the ground is wet whatever the rain: woods along the banks.
+                float above = h - WaterAt(x, z);
+                if (above < 0.5f) continue;
+                if (above < h - 0.01f && above < 7f && g.Temp > 4f)
+                {
+                    float bank = 0.8f * (1f - Biomes.Smooth(4f, 7f, above)) * (1f - g.Snow);
+                    if (bank > g.Trees)
+                    {
+                        g.Trees = bank;
+                        g.Dry = Mathf.Min(g.Dry, 0.9f);
+                    }
+                }
                 float chance = Mathf.Max(Biomes.Wooded(x, z, g.Trees) * (0.3f + 0.7f * Mathf.Min(g.Trees * 1.5f, 1f)), 0.035f * Mathf.Min(g.Trees * 4f, 1f));
-                if (luck >= chance) continue;
+                // Bushes between the trees, down to the semi-desert.
+                bool shrub = luck >= chance;
+                if (shrub && luck >= chance + 0.07f * g.Grass * Biomes.Smooth(0.7f, 1.6f, g.Dry)) continue;
                 float sx = (ground.Height(x + 6f, z) - ground.Height(x - 6f, z)) / 12f, sz = (ground.Height(x, z + 6f) - ground.Height(x, z - 6f)) / 12f;
                 float slope = Mathf.Sqrt(sx * sx + sz * sz);
-                if (luck >= chance * (1f - Biomes.Smooth(0.6f, 1.1f, slope))) continue;
-                if (h < WaterAt(x, z) + 0.5f) continue;
-                TreeKind kind = KindAt(g, c, RiverCurrent.Hash(gx, gz, 84), h);
+                if (RiverCurrent.Hash(gx, gz, 88) < Biomes.Smooth(0.6f, 1.1f, slope)) continue;
+                TreeKind kind = shrub ? TreeKind.Bush : KindAt(g, c, RiverCurrent.Hash(gx, gz, 84), h);
                 // Smaller towards the limits of where trees grow.
                 float size = RiverCurrent.Hash(gx, gz, 85) * (0.35f + 0.65f * Mathf.Min(g.Trees * 1.4f, 1f));
                 trees.Add(new Tree
@@ -88,6 +101,8 @@ namespace SP2TerrainDiffusion.Ground
             if (luck > 0.9f) return TreeKind.Bush;
             luck /= 0.9f;
             if (g.Temp > 20f && h < 40f && g.Dry < 2f && luck < 0.35f) return TreeKind.Palm;
+            // Flat-topped trees in the hot grasslands.
+            if (luck < 0.8f * Biomes.Smooth(0.9f, 1.3f, g.Dry) * Biomes.Smooth(15f, 19f, g.Temp)) return TreeKind.Umbrella;
             // Conifers where it is cold, and some in dry mild places.
             float conifers = 1f - Biomes.Smooth(3f, 13f, g.Temp);
             conifers = Mathf.Max(conifers, 0.35f * Biomes.Smooth(1f, 1.8f, g.Dry) * (1f - Biomes.Smooth(14f, 19f, g.Temp)));

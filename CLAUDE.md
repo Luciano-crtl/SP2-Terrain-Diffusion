@@ -637,6 +637,11 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
 - P15.1 mostruário (11/12/2026, **só compilado**): botão no painel de voo, `Ground/TreeShow`: modelos de planta de `Environment/Trees/*` (cact1-4,
   jungle1-4, palm, tree1-6) em 3 fileiras (original, material convertido para URP, instanciador), com nomes. Log `[SHOW]`: altura, triângulos, shaders.
   A textura RoofPlates (camada 10 do MicroSplat) não é usada por nós: vaga para um capim verde. Não há capim, arbusto nem acácia no jogo.
+- P15.2 espécies (11/12/2026; mostruário **visto no jogo**; o plantio novo rodou fora dele, desenho das espécies novas em massa não visto):
+  - Funcionam: Tree1–3 (arbustos baixos), Tree4–5 (arbustos grandes), Tree6 (copa larga), com impostores e até ~1400 triângulos; Palm e Palm (group)
+    com material convertido (220/660 triângulos, 1 LOD). Não servem: cact1–4 (sem shader; invisíveis) e jungle1–4 (sem shader nem textura; 6–24 mil
+    triângulos). Só malhas aproveitáveis.
+  - `TreeModels.AddSpare`, `TreeKind.Umbrella` (savana quente), arbustos até o semideserto, mata a até ~7 m acima da água de rios e lagos.
 - Árvores no jogo (log de 11/12, 10 km e 300 por hectare): até 4,5 milhões desenhadas a 45–55 FPS. Cada quadrado levava ~2 s na CPU: `IsEmpty` do
   `ConcurrentDictionary` em `FineStore.Height` pega todas as travas (o vento lia por ali também). Sem ele, 12x mais rápido fora do jogo com 2
   workers. Entregar a lista custa ~17 ms por milhão na thread principal: com muitas árvores, é entregue com menos frequência.

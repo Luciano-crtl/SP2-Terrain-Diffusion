@@ -9,7 +9,7 @@ using UnityEngine;
 
 namespace SP2TerrainDiffusion.Ground
 {
-    internal enum TreeKind { Broadleaf, Conifer, Palm, Bush, Dead }
+    internal enum TreeKind { Broadleaf, Conifer, Palm, Bush, Dead, Umbrella }
 
     // The game's own trees, from the island prefab TerrainLook also uses: each model with the settings its GPU Instancer manager draws it with
     // (distant billboards included) and the sizes it is planted in there. Kept for the whole session.
@@ -56,10 +56,62 @@ namespace SP2TerrainDiffusion.Ground
                 return;
             }
             Sizes(prefab);
+            try
+            {
+                AddSpare();
+            }
+            catch (Exception e)
+            {
+                Log.Warn("[TREES] palms, bushes and flat-topped trees: " + e.Message);
+            }
             CultureInfo inv = CultureInfo.InvariantCulture;
             Log.Info("[TREES] " + Models.Count + " tree model(s) from " + from + ": " + string.Join("; ", Models.Select(m => m.Name + " (" + m.Kind + ", " +
                      m.Height.ToString("0.#", inv) + " m, x" + m.Height0.ToString("0.0", inv) + ".." + m.Height1.ToString("0.0", inv) + ", " + m.Planted + " planted, " +
                      LodText(m.Source.prefabObject) + (m.Source.isGenerateBillboard ? ", billboard" + (m.Source.billboardAsset != null ? "" : " made in game") : "") + ")")));
+        }
+
+        // Models in the game's files that its islands don't plant with the instancer (seen working in the game with TreeShow).
+        private static void AddSpare()
+        {
+            Spare("prefabs/tree1", TreeKind.Bush, 0.6f, 1.2f);
+            Spare("prefabs/tree2", TreeKind.Bush, 0.6f, 1.2f);
+            Spare("prefabs/tree3", TreeKind.Bush, 0.6f, 1.2f);
+            Spare("prefabs/tree4", TreeKind.Bush, 0.4f, 0.8f);
+            Spare("prefabs/tree5", TreeKind.Bush, 0.4f, 0.8f);
+            Spare("prefabs/tree6", TreeKind.Umbrella, 0.55f, 1.05f);
+            Spare("palm/palm", TreeKind.Palm, 0.6f, 1.1f);
+            Spare("palm/palm (group)", TreeKind.Palm, 0.6f, 1.1f);
+        }
+
+        private static GameObject store;   // inactive: copies of models whose materials had to be changed
+
+        private static void Spare(string path, TreeKind kind, float least, float most)
+        {
+            GameObject model = Resources.Load<GameObject>("Environment/Trees/" + path);
+            if (model == null)
+            {
+                Log.Warn("[TREES] no model at " + path);
+                return;
+            }
+            if (model.GetComponentsInChildren<Renderer>(true).Any(r => r.sharedMaterials.Any(m => m != null && !TreeShow.IsUrp(m))))
+            {
+                if (store == null)
+                {
+                    store = new GameObject("SP2TD tree models");
+                    store.SetActive(false);
+                    UnityEngine.Object.DontDestroyOnLoad(store);
+                }
+                string name = model.name;
+                model = UnityEngine.Object.Instantiate(model, store.transform);
+                model.name = name;
+                foreach (Renderer r in model.GetComponentsInChildren<Renderer>(true))
+                    r.sharedMaterials = r.sharedMaterials.Select(m => m == null || TreeShow.IsUrp(m) ? m : TreeShow.Convert(m)).ToArray();
+            }
+            Models.Add(new Model
+            {
+                Name = model.name, Kind = kind, Source = new GPUIPrototype(model, null), PrefabScale = model.transform.localScale, Height = HeightOf(model),
+                Width0 = least, Height0 = least, Width1 = most, Height1 = most,
+            });
         }
 
         private static void Add(GPUIPrototype p)
