@@ -145,7 +145,19 @@ Add(rock, TreeKind.Rock, 0.5f, 2.6f, 0.25f, 700f);
         private static Material cutout;
         private static bool looked;
 
-        private static Material Leaf(Texture2D picture, string name)
+        // A converted leaf, flower or distant picture as the instancer can cut it out: the island leaves' material with its picture and colour.
+        private static Material Instanced(Material made, Material from)
+        {
+            if (from.name.IndexOf("bark", StringComparison.OrdinalIgnoreCase) >= 0) return made;
+            Texture2D picture = made.HasProperty("_BaseMap") ? made.GetTexture("_BaseMap") as Texture2D : null;
+            Color tint = made.HasProperty("_BaseColor") ? made.GetColor("_BaseColor") : Color.white;
+            tint.a = 1f;
+            return Leaf(picture, made.name, tint) ?? made;
+        }
+
+        private static Material Leaf(Texture2D picture, string name) => Leaf(picture, name, new Color(0.85f, 0.88f, 0.8f, 1f));
+
+        private static Material Leaf(Texture2D picture, string name, Color tint)
         {
             if (!looked)
             {
@@ -155,9 +167,12 @@ Add(rock, TreeKind.Rock, 0.5f, 2.6f, 0.25f, 700f);
                     if (cutout != null || model.Source == null || model.Source.prefabObject == null || !model.Name.StartsWith("AN_", StringComparison.Ordinal)) continue;
                     foreach (Renderer r in model.Source.prefabObject.GetComponentsInChildren<Renderer>(true))
                         foreach (Material m in r.sharedMaterials)
-                            if (cutout == null && m != null && m.HasProperty("_Cutoff") && m.name.IndexOf("impostor", StringComparison.OrdinalIgnoreCase) < 0 &&
-                                (m.IsKeywordEnabled("_ALPHATEST_ON") || m.name.IndexOf("leaf", StringComparison.OrdinalIgnoreCase) >= 0 || m.name.IndexOf("leaves", StringComparison.OrdinalIgnoreCase) >= 0))
-                                cutout = m;
+                        {
+                            if (m == null) continue;
+                            Log.Info("[TREES] " + model.Name + " material " + m.name + " <" + (m.shader != null ? m.shader.name : "no shader") + ">: " + string.Join(" ", m.shaderKeywords));
+                            // Cut out by alpha (a bark is not, and "Broadleaf" has "leaf" in it).
+                            if (cutout == null && m.IsKeywordEnabled("_ALPHATEST_ON") && m.name.IndexOf("impostor", StringComparison.OrdinalIgnoreCase) < 0) cutout = m;
+                        }
                 }
                 if (cutout != null)
                     Log.Info("[TREES] grass and flowers drawn with a copy of " + cutout.name + " <" + (cutout.shader != null ? cutout.shader.name : "no shader") + ">; keywords " +
@@ -172,7 +187,7 @@ Add(rock, TreeKind.Rock, 0.5f, 2.6f, 0.25f, 700f);
                 if (c.HasProperty(p)) c.SetTexture(p, null);
             c.DisableKeyword("_NORMALMAP");
             foreach (string p in new[] { "_BaseColor", "_Color" })
-                if (c.HasProperty(p)) c.SetColor(p, new Color(0.85f, 0.88f, 0.8f, 1f));
+                if (c.HasProperty(p)) c.SetColor(p, tint);
             if (c.HasProperty("_Cutoff")) c.SetFloat("_Cutoff", 0.4f);
             if (c.HasProperty("_Cull")) c.SetFloat("_Cull", 0f);
             return c;
@@ -268,7 +283,7 @@ Add(rock, TreeKind.Rock, 0.5f, 2.6f, 0.25f, 700f);
                 foreach (Renderer r in made.GetComponentsInChildren<Renderer>(true))
                 {
                     TreeCrowns.Rebuild(r);
-                    r.sharedMaterials = r.sharedMaterials.Select(m => m == null || TreeShow.IsUrp(m) ? m : TreeShow.Convert(m, model.name)).ToArray();
+                    r.sharedMaterials = r.sharedMaterials.Select(m => m == null || TreeShow.IsUrp(m) ? m : Instanced(TreeShow.Convert(m, model.name), m)).ToArray();
                 }
                 Distant(made);
             }
