@@ -284,7 +284,7 @@ namespace SP2TerrainDiffusion.Ground
                     x.m20 = -sin * sx;
                     x.m22 = cos * sz;
                     x.m03 = t.X - at.x;
-                    x.m13 = t.Y - at.y;
+                    x.m13 = t.Y - at.y - model.Sink * sy;
                     x.m23 = t.Z - at.z;
                     x.m33 = 1f;
                     r.Lists[m][r.Counts[m]++] = x;

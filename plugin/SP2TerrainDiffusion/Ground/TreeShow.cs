@@ -8,8 +8,9 @@ using UnityEngine;
 
 namespace SP2TerrainDiffusion.Ground
 {
-    // A trial, opened from the flight panel: every plant model found in the game's files stands in front of the camera with its name, in three
-    // rows: as it is, with its old materials turned into URP ones, and that one drawn by the instancer. The log says what each is made of.
+    // A trial, opened from the flight panel: every plant model found in the game's files stands in front of the camera. The nearest row shows
+    // each at its finest level of detail, the next rows one level coarser each (held there, whatever the distance), and the last row is drawn by
+    // the instancer, which picks the level itself, as in the woods. The log says what each is made of.
     internal static class TreeShow
     {
         private static readonly string[] Paths =
@@ -20,7 +21,6 @@ namespace SP2TerrainDiffusion.Ground
             "Environment/Trees/prefabs/tree3", "Environment/Trees/prefabs/tree4", "Environment/Trees/prefabs/tree5", "Environment/Trees/prefabs/tree6",
             "Environment/Trees/prefabs/foliagetestprefab",
         };
-        private static readonly string[] Wanted = { "fern", "banana", "dead tree", "gnarled bush", "desert plant", "shrub" };   // only inside loaded scenery
         private const float Ahead = 80f, RowGap = 45f;
 
         private static GameObject root;
@@ -58,13 +58,6 @@ namespace SP2TerrainDiffusion.Ground
                 if (prefab != null) models.Add(prefab);
                 else Log.Warn("[SHOW] nothing to load at " + path);
             }
-            HashSet<Mesh> seen = new HashSet<Mesh>();
-            foreach (MeshFilter f in Resources.FindObjectsOfTypeAll<MeshFilter>())
-            {
-                if (f.sharedMesh == null) continue;
-                string n = f.name + " " + f.sharedMesh.name;
-                if (Wanted.Any(w => n.IndexOf(w, StringComparison.OrdinalIgnoreCase) >= 0) && seen.Add(f.sharedMesh)) models.Add(f.gameObject);
-            }
             // Plants of other islands: what their terrains are planted with.
             foreach (string path in new[] { "Flight/Locations/Krakabloa/JundrooAfbTerrain", "Flight/Locations/Maywar/MaywarIsland" })
             {
@@ -92,41 +85,81 @@ namespace SP2TerrainDiffusion.Ground
                     Log.Warn("[SHOW] " + models[i].name + ": " + e.Message);
                 }
             }
-            Log.Info("[SHOW] " + models.Count + " model(s) in three rows: as they are, with URP materials, through the instancer");
+            Log.Info("[SHOW] " + models.Count + " model(s) in rows: one for each level of detail, the last through the instancer");
         }
 
+        // What the game's aircraft stand on (islands, buildings, our tiles with collision), else our ground or water.
         private static Vector3 OnGround(Vector3 p)
         {
-            p.y = Mathf.Max(TdFlight.Field.Height(p.x, p.z), TdFlight.WaterLevel(p.x, p.z));
+            RaycastHit hit;
+            Vector3 from = new Vector3(p.x - origin.x, Camera.main.transform.position.y + 3000f, p.z - origin.z);
+            if (Physics.Raycast(from, Vector3.down, out hit, 12000f, 9441296, QueryTriggerInteraction.Ignore)) p.y = hit.point.y + origin.y;
+            else p.y = TdFlight.Field.Height(p.x, p.z);
+            p.y = Mathf.Max(p.y, TdFlight.WaterLevel(p.x, p.z));
             return p;
         }
 
         private static void Place(GameObject prefab, Vector3 p, Vector3 forward)
         {
-            GameObject plain = Copy(prefab, OnGround(p));
-            Label(prefab.name, plain.transform.localPosition + Vector3.up * (Measure(prefab).y + 3f), forward);
-            GameObject converted = Copy(prefab, OnGround(p + forward * RowGap));
+            LODGroup levels = prefab.GetComponentInChildren<LODGroup>(true);
+            int n = levels != null ? levels.lodCount : 1;
+            GameObject first = null;
+            for (int k = 0; k < n; k++)
+            {
+                GameObject go = Copy(prefab, OnGround(p + forward * (k * RowGap)));
+                if (k == 0)
+                {
+                    first = go;
+                    Describe(prefab, Repair(go, prefab.name));
+                }
+                else Repair(go, prefab.name);
+                LODGroup g = go.GetComponentInChildren<LODGroup>(true);
+                if (g != null) g.ForceLOD(k);
+                Label(prefab.name + "\nlevel " + k + (levels != null ? ", " + Triangles(levels.GetLODs()[k]) + " tri." : ""), go.transform.localPosition + Vector3.up * (Measure(prefab).y + 3f), forward);
+            }
+            int key;
+            if (!GPUICoreAPI.RegisterRenderer(root, new GPUIPrototype(first, profile), out key)) return;
+            GPUICoreAPI.SetBufferSize(key, 1);
+            Vector3 q = OnGround(p + forward * (4f * RowGap));   // behind the most levels a model has
+            Label(prefab.name + "\nautomatic", q + Vector3.up * (Measure(prefab).y + 3f), forward);
+            drawn.Add(new KeyValuePair<int, Matrix4x4>(key, Matrix4x4.TRS(q, prefab.transform.localRotation, prefab.transform.lossyScale)));
+            Hand(drawn.Count - 1);
+        }
+
+        private static long Triangles(LOD lod)
+        {
+            long n = 0;
+            foreach (Renderer r in lod.renderers)
+            {
+                MeshFilter f = r != null ? r.GetComponent<MeshFilter>() : null;
+                if (f == null || f.sharedMesh == null) continue;
+                for (int s = 0; s < f.sharedMesh.subMeshCount; s++) n += f.sharedMesh.GetIndexCount(s) / 3;
+            }
+            return n;
+        }
+
+        // Old materials turned into URP ones; returns how many.
+        private static int Repair(GameObject go, string model)
+        {
             int old = 0;
-            foreach (Renderer r in converted.GetComponentsInChildren<Renderer>(true))
+            foreach (Renderer r in go.GetComponentsInChildren<Renderer>(true))
             {
                 Material[] m = r.sharedMaterials;
                 for (int k = 0; k < m.Length; k++)
                     if (m[k] != null && !IsUrp(m[k]))
                     {
-                        m[k] = Convert(m[k], prefab.name);
+                        Material fixedOne;
+                        string name = model + "/" + m[k].name;
+                        if (!repaired.TryGetValue(name, out fixedOne) || fixedOne == null) repaired[name] = fixedOne = Convert(m[k], model);
+                        m[k] = fixedOne;
                         old++;
                     }
                 r.sharedMaterials = m;
             }
-            Describe(prefab, old);
-            int key;
-            GPUIPrototype proto = new GPUIPrototype(converted, profile);
-            if (!GPUICoreAPI.RegisterRenderer(root, proto, out key)) return;
-            GPUICoreAPI.SetBufferSize(key, 1);
-            Vector3 q = OnGround(p + forward * (2f * RowGap));
-            drawn.Add(new KeyValuePair<int, Matrix4x4>(key, Matrix4x4.TRS(q, prefab.transform.localRotation, prefab.transform.lossyScale)));
-            Hand(drawn.Count - 1);
+            return old;
         }
+
+        private static readonly Dictionary<string, Material> repaired = new Dictionary<string, Material>();
 
         private static GameObject Copy(GameObject prefab, Vector3 p)
         {
@@ -147,10 +180,11 @@ namespace SP2TerrainDiffusion.Ground
             go.transform.SetParent(root.transform, false);
             go.transform.localPosition = p;
             go.transform.localRotation = Quaternion.LookRotation(forward);
+            go.transform.localPosition += Vector3.up * 2.5f;
             TMPro.TextMeshPro t = go.AddComponent<TMPro.TextMeshPro>();
             t.text = text;
-            t.fontSize = 24f;
-            t.alignment = TMPro.TextAlignmentOptions.Center;
+            t.fontSize = 18f;
+            t.alignment = TMPro.TextAlignmentOptions.Bottom;
             t.textWrappingMode = TMPro.TextWrappingModes.NoWrap;
         }
 

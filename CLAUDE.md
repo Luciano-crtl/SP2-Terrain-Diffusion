@@ -635,16 +635,16 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   - Teste no jogo, New World 2 (X, Z em km): floresta tropical (0, 92); savana (−15, 138); taiga (154, 15); tundra e neve (46, 15);
     semideserto (−61, 15). FPS com Trees ligado e desligado.
 - P15.1 mostruário (11/12/2026, **só compilado**): botão no painel de voo, `Ground/TreeShow`: modelos de planta de `Environment/Trees/*` (cact1-4,
-  jungle1-4, palm, tree1-6) em 3 fileiras (original, material convertido para URP, instanciador), com nomes. Log `[SHOW]`: altura, triângulos, shaders.
+  jungle1-4, palm, tree1-6) em fileiras: uma por nível de detalhe (`ForceLOD`), a última pelo instanciador, com nomes. Log `[SHOW]`: altura, triângulos, shaders.
   A textura RoofPlates (camada 10 do MicroSplat) não é usada por nós: vaga para um capim verde. Não há capim, arbusto nem acácia no jogo.
 - P15.2 espécies (11/12/2026; mostruário **visto no jogo**; o plantio novo rodou fora dele, desenho das espécies novas em massa não visto):
-  - Funcionam: Tree1–3 (arbustos baixos), Tree4–5 (arbustos grandes), Tree6 (copa larga), com impostores e até ~1400 triângulos; Palm e Palm (group)
+  - Funcionam: Tree1–4 (árvores de 6–10 m com copa larga; nas 1ªs capturas estavam enterradas e pareciam arbustos), Tree5 (cônica, 12 m, sem uso), Tree6 (20 m), com impostores e até ~1400 triângulos; Palm e Palm (group)
     com material convertido (220/660 triângulos, 1 LOD). cact1–4 e jungle1–4 perderam só as **ligações** do material (lido em
     `resources.assets`: shader e texturas nulos); as texturas estão em `Environment/Trees/textures` (cactos: br_bark_10 + br_flower_daisy; selva:
     br_bark_16 + br_leaves_oak_05, raízes de mangue) e `<modelo>/billboard`. `TreeShow.Convert` religa pelo nome do material (**não visto no jogo**).
     Cactos já plantados (`TreeKind.Cactus`); selva só no mostruário (5–24 mil triângulos). Desert Plant, Gnarled Bush e Dead Tree são completos e
     ficam nos terrenos da MaywarIsland; BananaPlant e FernMesh no JundrooAfbTerrain. O mostruário carrega os dois.
-  - `TreeModels.AddSpare`, `TreeKind.Umbrella` (savana quente), arbustos até o semideserto, mata a até ~7 m acima da água de rios e lagos.
+  - `TreeModels.AddSpare` (arbustos = copas das Tree1–3 com o tronco enterrado, `Model.Sink`), `TreeKind.Umbrella` (savana quente), arbustos até o semideserto, mata a até ~7 m acima da água de rios e lagos.
 - Árvores no jogo (log de 11/12, 10 km e 300 por hectare): até 4,5 milhões desenhadas a 45–55 FPS. Cada quadrado levava ~2 s na CPU: `IsEmpty` do
   `ConcurrentDictionary` em `FineStore.Height` pega todas as travas (o vento lia por ali também). Sem ele, 12x mais rápido fora do jogo com 2
   workers. Entregar a lista custa ~17 ms por milhão na thread principal: com muitas árvores, é entregue com menos frequência.

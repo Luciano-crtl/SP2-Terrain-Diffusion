@@ -23,6 +23,7 @@ namespace SP2TerrainDiffusion.Ground
             public Vector3 PrefabScale = Vector3.one;
             public float Height;             // m, at scale 1
             public float Width0 = 0.9f, Width1 = 1.1f, Height0 = 0.9f, Height1 = 1.1f;
+            public float Sink;               // m of it under the ground, at scale 1
             public int Planted;              // how many the island has
         }
 
@@ -73,12 +74,13 @@ namespace SP2TerrainDiffusion.Ground
         // Models in the game's files that its islands don't plant with the instancer (seen working in the game with TreeShow).
         private static void AddSpare()
         {
-            Spare("prefabs/tree1", TreeKind.Bush, 0.6f, 1.2f);
-            Spare("prefabs/tree2", TreeKind.Bush, 0.6f, 1.2f);
-            Spare("prefabs/tree3", TreeKind.Bush, 0.6f, 1.2f);
-            Spare("prefabs/tree4", TreeKind.Bush, 0.4f, 0.8f);
-            Spare("prefabs/tree5", TreeKind.Bush, 0.4f, 0.8f);
-            Spare("prefabs/tree6", TreeKind.Umbrella, 0.55f, 1.05f);
+            // Small trees with a flat crown on a thin trunk (6 to 10 m), and one of 20 m.
+            for (int k = 1; k <= 3; k++) Spare("prefabs/tree" + k, TreeKind.Umbrella, 0.7f, 1.3f);
+            Spare("prefabs/tree4", TreeKind.Umbrella, 0.6f, 1.1f);
+            Spare("prefabs/tree6", TreeKind.Umbrella, 0.4f, 0.8f);
+            // Bushes: the same crowns with the trunk in the ground.
+            for (int k = 1; k <= 3; k++) Spare("prefabs/tree" + k, TreeKind.Bush, 0.3f, 0.75f, 2.2f + 0.3f * k);
+            Spare("prefabs/foliagetestprefab", TreeKind.Bush, 0.6f, 1.3f);
             for (int k = 1; k <= 4; k++) Spare("cact" + k + "/cact" + k, TreeKind.Cactus, 0.7f, 1.6f);
             Spare("palm/palm", TreeKind.Palm, 0.6f, 1.1f);
             Spare("palm/palm (group)", TreeKind.Palm, 0.6f, 1.1f);
@@ -86,7 +88,7 @@ namespace SP2TerrainDiffusion.Ground
 
         private static GameObject store;   // inactive: copies of models whose materials had to be changed
 
-        private static void Spare(string path, TreeKind kind, float least, float most)
+        private static void Spare(string path, TreeKind kind, float least, float most, float sink = 0f)
         {
             GameObject model = Resources.Load<GameObject>("Environment/Trees/" + path);
             if (model == null)
@@ -94,7 +96,8 @@ namespace SP2TerrainDiffusion.Ground
                 Log.Warn("[TREES] no model at " + path);
                 return;
             }
-            if (model.GetComponentsInChildren<Renderer>(true).Any(r => r.sharedMaterials.Any(m => m != null && !TreeShow.IsUrp(m))))
+            // A copy too for a model used twice: the instancer knows them by the object.
+            if (sink > 0f || model.GetComponentsInChildren<Renderer>(true).Any(r => r.sharedMaterials.Any(m => m != null && !TreeShow.IsUrp(m))))
             {
                 if (store == null)
                 {
@@ -111,7 +114,7 @@ namespace SP2TerrainDiffusion.Ground
             Models.Add(new Model
             {
                 Name = model.name, Kind = kind, Source = new GPUIPrototype(model, null), PrefabScale = model.transform.localScale, Height = HeightOf(model),
-                Width0 = least, Height0 = least, Width1 = most, Height1 = most,
+                Width0 = least, Height0 = least, Width1 = most, Height1 = most, Sink = sink,
             });
         }
 
