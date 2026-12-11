@@ -142,6 +142,7 @@ namespace SP2TerrainDiffusion.Ground
             int old = 0;
             foreach (Renderer r in go.GetComponentsInChildren<Renderer>(true))
             {
+                TreeCrowns.Rebuild(r);
                 Material[] m = r.sharedMaterials;
                 for (int k = 0; k < m.Length; k++)
                     if (m[k] != null && !IsUrp(m[k]))

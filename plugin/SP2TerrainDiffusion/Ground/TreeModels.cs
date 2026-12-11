@@ -109,7 +109,10 @@ namespace SP2TerrainDiffusion.Ground
                 made = UnityEngine.Object.Instantiate(model, store.transform);
                 made.name = model.name;
                 foreach (Renderer r in made.GetComponentsInChildren<Renderer>(true))
+                {
+                    TreeCrowns.Rebuild(r);
                     r.sharedMaterials = r.sharedMaterials.Select(m => m == null || TreeShow.IsUrp(m) ? m : TreeShow.Convert(m, model.name)).ToArray();
+                }
                 Distant(made);
             }
             if (!again) prepared[model] = made;
