@@ -30,7 +30,7 @@ namespace SP2TerrainDiffusion.Ground
         private readonly GPUIProfile profile;
         private readonly int[] keys;                     // the instancer's, one a model
         private readonly int[] capacity;
-        private readonly List<int>[] byKind = new List<int>[6];   // models of each TreeKind
+        private readonly List<int>[] byKind = new List<int>[7];   // models of each TreeKind
         private readonly Dictionary<long, TreePlanter.Cell> cells = new Dictionary<long, TreePlanter.Cell>();
         private readonly Dictionary<long, Task<TreePlanter.Cell>> planting = new Dictionary<long, Task<TreePlanter.Cell>>();
         private readonly Dictionary<long, float> notBefore = new Dictionary<long, float>();
@@ -299,7 +299,7 @@ namespace SP2TerrainDiffusion.Ground
             List<int> of = byKind[t.Kind];
             if (of.Count == 0)
             {
-                if (t.Kind == (byte)TreeKind.Dead || t.Kind == (byte)TreeKind.Bush) return -1;
+                if (t.Kind == (byte)TreeKind.Dead || t.Kind == (byte)TreeKind.Bush || t.Kind == (byte)TreeKind.Cactus) return -1;
                 of = byKind[(int)TreeKind.Broadleaf];
                 if (of.Count == 0) of = byKind[(int)TreeKind.Conifer];
                 if (of.Count == 0) return -1;

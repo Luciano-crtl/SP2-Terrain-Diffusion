@@ -9,7 +9,7 @@ using UnityEngine;
 
 namespace SP2TerrainDiffusion.Ground
 {
-    internal enum TreeKind { Broadleaf, Conifer, Palm, Bush, Dead, Umbrella }
+    internal enum TreeKind { Broadleaf, Conifer, Palm, Bush, Dead, Umbrella, Cactus }
 
     // The game's own trees, from the island prefab TerrainLook also uses: each model with the settings its GPU Instancer manager draws it with
     // (distant billboards included) and the sizes it is planted in there. Kept for the whole session.
@@ -79,6 +79,7 @@ namespace SP2TerrainDiffusion.Ground
             Spare("prefabs/tree4", TreeKind.Bush, 0.4f, 0.8f);
             Spare("prefabs/tree5", TreeKind.Bush, 0.4f, 0.8f);
             Spare("prefabs/tree6", TreeKind.Umbrella, 0.55f, 1.05f);
+            for (int k = 1; k <= 4; k++) Spare("cact" + k + "/cact" + k, TreeKind.Cactus, 0.7f, 1.6f);
             Spare("palm/palm", TreeKind.Palm, 0.6f, 1.1f);
             Spare("palm/palm (group)", TreeKind.Palm, 0.6f, 1.1f);
         }
@@ -105,7 +106,7 @@ namespace SP2TerrainDiffusion.Ground
                 model = UnityEngine.Object.Instantiate(model, store.transform);
                 model.name = name;
                 foreach (Renderer r in model.GetComponentsInChildren<Renderer>(true))
-                    r.sharedMaterials = r.sharedMaterials.Select(m => m == null || TreeShow.IsUrp(m) ? m : TreeShow.Convert(m)).ToArray();
+                    r.sharedMaterials = r.sharedMaterials.Select(m => m == null || TreeShow.IsUrp(m) ? m : TreeShow.Convert(m, name)).ToArray();
             }
             Models.Add(new Model
             {

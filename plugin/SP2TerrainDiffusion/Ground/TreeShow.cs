@@ -65,6 +65,17 @@ namespace SP2TerrainDiffusion.Ground
                 string n = f.name + " " + f.sharedMesh.name;
                 if (Wanted.Any(w => n.IndexOf(w, StringComparison.OrdinalIgnoreCase) >= 0) && seen.Add(f.sharedMesh)) models.Add(f.gameObject);
             }
+            // Plants of other islands: what their terrains are planted with.
+            foreach (string path in new[] { "Flight/Locations/Krakabloa/JundrooAfbTerrain", "Flight/Locations/Maywar/MaywarIsland" })
+            {
+                GameObject island = Resources.Load<GameObject>(path);
+                if (island == null) Log.Warn("[SHOW] nothing to load at " + path);
+                else
+                    foreach (Terrain t in island.GetComponentsInChildren<Terrain>(true))
+                        if (t.terrainData != null)
+                            foreach (GameObject g in t.terrainData.treePrototypes.Select(p => p.prefab).Concat(t.terrainData.detailPrototypes.Select(p => p.prototype)))
+                                if (g != null && !models.Contains(g)) models.Add(g);
+            }
             float width = 0f;
             List<float> sizes = models.Select(m => Mathf.Clamp(Measure(m).x, 6f, 40f) + 4f).ToList();
             float total = sizes.Sum();
@@ -102,7 +113,7 @@ namespace SP2TerrainDiffusion.Ground
                 for (int k = 0; k < m.Length; k++)
                     if (m[k] != null && !IsUrp(m[k]))
                     {
-                        m[k] = Convert(m[k]);
+                        m[k] = Convert(m[k], prefab.name);
                         old++;
                     }
                 r.sharedMaterials = m;
@@ -163,7 +174,8 @@ namespace SP2TerrainDiffusion.Ground
         }
 
         // The old material's picture, colour and bumps on URP's plain shader, cut out where the picture is transparent.
-        internal static Material Convert(Material from)
+        // The cacti and jungle trees lost their shader and pictures in the game's files; the pictures are still there, beside them.
+        internal static Material Convert(Material from, string model)
         {
             Material to = new Material(Shader.Find("Universal Render Pipeline/Lit")) { name = from.name + " (URP)" };
             foreach (string t in new[] { "_BaseMap", "_MainTex" })
@@ -172,6 +184,27 @@ namespace SP2TerrainDiffusion.Ground
                     to.SetTexture("_BaseMap", from.GetTexture(t));
                     break;
                 }
+            if (to.GetTexture("_BaseMap") == null)
+            {
+                string picture = null, bumps = null;
+                switch (from.name)
+                {
+                    case "Optimized Bark Material 1": picture = "textures/br_bark_10_albedo_2K"; bumps = "textures/br_bark_10_normal_2K"; break;
+                    case "Optimized Bark Material": picture = "textures/br_bark_16_albedo_2K"; bumps = "textures/br_bark_16_normal_2K"; break;
+                    case "Optimized Sprout Material 1.0 1": picture = "textures/br_flower_daisy_001"; break;
+                    case "Optimized Sprout Material 1.0": picture = "textures/br_leaves_oak_05_albedo"; break;
+                    case "billboard_material": picture = model + "/billboard"; break;
+                }
+                Texture2D t = picture != null ? Resources.Load<Texture2D>("Environment/Trees/" + picture) : null;
+                if (t != null) to.SetTexture("_BaseMap", t);
+                else Log.Warn("[TREES] " + model + ": no picture for the material " + from.name);
+                Texture2D n = t != null && bumps != null ? Resources.Load<Texture2D>("Environment/Trees/" + bumps) : null;
+                if (n != null)
+                {
+                    to.SetTexture("_BumpMap", n);
+                    to.EnableKeyword("_NORMALMAP");
+                }
+            }
             if (from.HasProperty("_BumpMap") && from.GetTexture("_BumpMap") != null)
             {
                 to.SetTexture("_BumpMap", from.GetTexture("_BumpMap"));

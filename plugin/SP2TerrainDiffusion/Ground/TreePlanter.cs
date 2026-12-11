@@ -78,11 +78,14 @@ namespace SP2TerrainDiffusion.Ground
                 float chance = Mathf.Max(Biomes.Wooded(x, z, g.Trees) * (0.3f + 0.7f * Mathf.Min(g.Trees * 1.5f, 1f)), 0.035f * Mathf.Min(g.Trees * 4f, 1f));
                 // Bushes between the trees, down to the semi-desert.
                 bool shrub = luck >= chance;
-                if (shrub && luck >= chance + 0.07f * g.Grass * Biomes.Smooth(0.7f, 1.6f, g.Dry)) continue;
+                float bushes = chance + 0.07f * g.Grass * Biomes.Smooth(0.7f, 1.6f, g.Dry);
+                bool cactus = shrub && luck >= bushes;
+                // Cacti where it is warm and dry, hardly any in the barest deserts.
+                if (cactus && luck >= bushes + 0.05f * Biomes.Smooth(1.8f, 3.2f, g.Dry) * (1f - 0.9f * Biomes.Smooth(10f, 25f, g.Dry)) * Biomes.Smooth(11f, 17f, g.Temp)) continue;
                 float sx = (ground.Height(x + 6f, z) - ground.Height(x - 6f, z)) / 12f, sz = (ground.Height(x, z + 6f) - ground.Height(x, z - 6f)) / 12f;
                 float slope = Mathf.Sqrt(sx * sx + sz * sz);
                 if (RiverCurrent.Hash(gx, gz, 88) < Biomes.Smooth(0.6f, 1.1f, slope)) continue;
-                TreeKind kind = shrub ? TreeKind.Bush : KindAt(g, c, RiverCurrent.Hash(gx, gz, 84), h);
+                TreeKind kind = cactus ? TreeKind.Cactus : shrub ? TreeKind.Bush : KindAt(g, c, RiverCurrent.Hash(gx, gz, 84), h);
                 // Smaller towards the limits of where trees grow.
                 float size = RiverCurrent.Hash(gx, gz, 85) * (0.35f + 0.65f * Mathf.Min(g.Trees * 1.4f, 1f));
                 trees.Add(new Tree
