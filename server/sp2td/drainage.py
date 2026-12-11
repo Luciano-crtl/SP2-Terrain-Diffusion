@@ -49,7 +49,7 @@ TILES = (N // GROUND + 2) ** 2  # ground tiles a region and its borders need
 EDGE = GROUND             # how far an edge's window reaches to each side of it (and past its ends)
 Q_MIN = 0.3               # m3/s: the smallest river
 BIG = 50.0                # m3/s: rivers of the coarse map from here on leave a region where that map says
-MOST_CLIMB = 180.0        # m: ... unless a ridge higher than this is in the way (the coarse map does not see all of them)
+CLIMB, MOST_CLIMB = 12.0, 300.0  # m: ... unless a ridge higher than CLIMB sqrt(m3/s) (at most MOST_CLIMB) is in the way
 CROSS_CUT = 30.0          # m: how deep one may lie in the ground where it crosses a border the streams there do not cross
 VALLEY = 20.0             # m: it crosses no higher than this above the lowest ground of the border near it
 APART = 12                # cells: other crossings this close to one made for it go
@@ -468,7 +468,7 @@ def _open_border(Z0, sea, river):
     r, c = way // w, way % w
     side = r >= EDGE
     over = np.nonzero(side[1:] != side[:-1])[0]
-    if over.size == 0 or ground.max() - ground[0] > MOST_CLIMB:
+    if over.size == 0 or ground.max() - ground[0] > min(CLIMB * q ** 0.5, MOST_CLIMB):
         return None
     k = int(over[-1])  # it may touch the border more than once: the last time counts
     f = float(level[k])
@@ -740,7 +740,7 @@ def _lead(Z0, links, gate_at, sea, flood_):
         if way.size < 2:
             continue
         g = Z0.ravel()[way]
-        if float((g - np.minimum.accumulate(np.minimum(g, top))).max()) > MOST_CLIMB:
+        if float((g - np.minimum.accumulate(np.minimum(g, top))).max()) > min(CLIMB * q ** 0.5, MOST_CLIMB):
             missed += 1
             continue
         o = owner.ravel()

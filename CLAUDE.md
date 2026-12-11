@@ -21,6 +21,14 @@ Guia geral de mods SP2: `C:\Users\lucia\source\repos\Armor Mod\CREATE_SP2_MOD.md
 - `Game` colide com um namespace: escrever `Assets.Scripts.Game.Instance` por extenso.
 - Dizer sempre o que foi testado no jogo e o que só compila (o Claude não roda o jogo).
 
+## Tempo de comandos (orientação, não regra rígida)
+Nas sessões até 11/12/2026, cerca de metade do tempo foi gasto em comandos. Quando fizer sentido:
+- Tarefas longas (modelo, Unity, muitos blocos) em segundo plano, seguindo com outra parte; o limite de uma chamada é 10 min.
+- Durante o trabalho, só os testes ligados à mudança; todos no final.
+- Juntar as edições de C# antes de compilar.
+- Várias medições no mesmo processo Python: importar numpy e numba custa ~1 s, e carregar as redes, vários segundos.
+- Bash em vez de PowerShell (abre em ~0,1 s contra ~1 s) e comandos pequenos juntos numa chamada.
+
 ## Build
 ```
 dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
