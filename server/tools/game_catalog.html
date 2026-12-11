@@ -3,8 +3,8 @@
 <style>
 :root{--bg:#161a20;--panel:#1e242d;--card:#242c37;--line:#323c4a;--text:#dfe5ec;--dim:#93a1b3;--accent:#6cb6ff;--green:#8fd6a0}
 *{box-sizing:border-box}body{margin:0;font:14px system-ui,Segoe UI,sans-serif;background:var(--bg);color:var(--text);height:100vh;display:grid;
-grid-template-columns:290px 1fr auto;grid-template-rows:auto 1fr;overflow:hidden}
-header{grid-column:1/4;display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:9px 12px;background:var(--panel);border-bottom:1px solid var(--line)}
+grid-template-columns:var(--nav,290px) 6px 1fr 6px auto;grid-template-rows:auto 1fr;overflow:hidden}
+header{grid-column:1/6;display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:9px 12px;background:var(--panel);border-bottom:1px solid var(--line)}
 input,select,button{font:inherit;color:inherit;background:#12161c;border:1px solid var(--line);border-radius:6px;padding:6px 9px}button{cursor:pointer}
 button:hover{border-color:var(--accent)}button.on{background:#24415f;border-color:var(--accent)}#q{width:300px}.dim{color:var(--dim)}
 nav{overflow:auto;border-right:1px solid var(--line);padding:6px 0;font-size:13px}nav .row{display:flex;align-items:center;gap:4px;padding:2px 8px;cursor:pointer;white-space:nowrap}
@@ -17,7 +17,8 @@ main{overflow:auto;padding:10px}#crumb{margin:0 2px 8px;color:var(--dim)}#crumb 
 background:repeating-conic-gradient(#36404c 0 25%,#2c3540 0 50%) 0/16px 16px;overflow:hidden}.p img{max-width:150px;max-height:150px}
 .c b{display:block;margin:5px 0 1px;font-size:13px}
 aside{width:0;overflow:hidden;border-left:1px solid var(--line);background:var(--panel);display:flex;flex-direction:column;transition:width .15s}
-aside.open{width:min(46vw,760px)}#ph{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line)}#ph h2{margin:0;font-size:17px;flex:1;overflow-wrap:anywhere}
+aside.open{width:var(--side,min(46vw,760px))}aside.open.drag{transition:none}
+.split{cursor:col-resize;background:var(--line);opacity:.35}.split:hover,.split.on{background:var(--accent);opacity:.8}.split.off{pointer-events:none;opacity:0}#ph{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line)}#ph h2{margin:0;font-size:17px;flex:1;overflow-wrap:anywhere}
 #pb{overflow:auto;padding:12px;flex:1}#view{position:relative;height:min(52vh,520px);border-radius:7px;overflow:hidden;
 background:repeating-conic-gradient(#36404c 0 25%,#2c3540 0 50%) 0/20px 20px;display:flex;align-items:center;justify-content:center}
 #view img{max-width:100%;max-height:100%;image-rendering:auto}#view canvas{width:100%;height:100%;display:block;cursor:grab;background:#20262f}
@@ -31,10 +32,12 @@ h3{font-size:14px;margin:16px 0 6px}ul{margin:4px 0;padding-left:18px;font-size:
 <select id="k"><option value="">Pictures and meshes</option><option value="texture">Pictures</option><option value="mesh">Meshes</option></select>
 <select id="s"><option value="name">By name</option><option value="size">Largest first</option></select>
 <label><input type="checkbox" id="aux"> normal maps and masks</label><label><input type="checkbox" id="lo"> only Resources.Load paths</label>
+<select id="use" title="What the game's files point at. A picture or mesh no object, material or terrain points at may still be loaded by the game's code by its name or path."><option value="">Used and unused</option>
+<option value="free">Not used by any object</option><option value="freer">Not used by any object, no Resources path either</option><option value="used">Used by objects</option></select>
 <span id="count" class="dim"></span></header>
-<nav id="tree"></nav>
+<nav id="tree"></nav><div class="split" id="s1" title="Drag to resize"></div>
 <main><div id="crumb"></div><div id="grid"></div></main>
-<aside id="side"><div id="ph"><h2 id="title"></h2><button id="prev" title="Previous (←)">‹</button><button id="next" title="Next (→)">›</button>
+<div class="split off" id="s2" title="Drag to resize"></div><aside id="side"><div id="ph"><h2 id="title"></h2><button id="prev" title="Previous (←)">‹</button><button id="next" title="Next (→)">›</button>
 <button id="close" title="Close (Esc)">✕</button></div><div id="pb">
 <div id="view"></div><div id="tools"></div><div id="help"></div><table id="facts"></table><div id="relbox"></div></div></aside>
 <script>
@@ -62,16 +65,24 @@ d.append(p);const b=document.createElement('b');b.textContent=e.n;d.append(b);if
 d.onclick=()=>details(i);return d}
 function more(){const f=document.createDocumentFragment();for(const i of show.slice(shown,shown+240))f.append(card(i));$('grid').append(f);shown+=240}
 function go(){crumb();const w=$('q').value.toLowerCase().split(/\s+/).filter(Boolean),k=$('k').value;
-show=inFolder(folder).filter(i=>{const e=A[i];return(!k||e.k==k)&&($('aux').checked||e.k=='mesh'||!aux.test(e.n))&&(!$('lo').checked||e.path.length)&&
+show=inFolder(folder).filter(i=>{const e=A[i];return(!k||e.k==k)&&($('aux').checked||e.k=='mesh'||!aux.test(e.n))&&(!$('lo').checked||e.path.length)&&useOk(e)&&
 w.every(x=>(e.n+' '+e.path.join(' ')+' '+e.folder+' '+e.mats.join(' ')+' '+e.users.join(' ')).toLowerCase().includes(x))});
 show.sort($('s').value=='size'?(a,b)=>A[b].z-A[a].z:(a,b)=>A[a].n.localeCompare(A[b].n));
 $('count').textContent=`${show.length} of ${A.length}`;$('grid').textContent='';shown=0;more();document.querySelector('main').scrollTop=0}
 document.querySelector('main').addEventListener('scroll',ev=>{const m=ev.target;if(m.scrollTop+m.clientHeight>m.scrollHeight-900&&shown<show.length)more()});
-for(const i of ['q','k','s','aux','lo'])$(i).addEventListener('input',go);
+for(const i of ['q','k','s','aux','lo','use'])$(i).addEventListener('input',go);
+function useOk(e){const v=$('use').value,used=e.users.length>0||e.mats.length>0;return!v||(v=='used'?used:!used&&(v=='free'||!e.path.length))}
+// ---- resizing (widths kept for next time) ----
+const root_=document.documentElement;for(const k of ['nav','side']){const w=localStorage.getItem('catalog-'+k);if(w)root_.style.setProperty('--'+k,w)}
+function splitter(el,name,fromRight){el.addEventListener('pointerdown',ev=>{ev.preventDefault();el.setPointerCapture(ev.pointerId);el.classList.add('on');$('side').classList.add('drag');
+const move=e=>{const w=Math.max(160,Math.min(innerWidth-360,fromRight?innerWidth-e.clientX-3:e.clientX-3))+'px';root_.style.setProperty('--'+name,w);localStorage.setItem('catalog-'+name,w)};
+const up=()=>{el.classList.remove('on');$('side').classList.remove('drag');el.removeEventListener('pointermove',move);el.removeEventListener('pointerup',up)};
+el.addEventListener('pointermove',move);el.addEventListener('pointerup',up)})}
+splitter($('s1'),'nav',false);splitter($('s2'),'side',true);
 // ---- details ----
 function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
 function details(i){current=i;const e=A[i];document.querySelectorAll('.c.sel').forEach(c=>c.classList.remove('sel'));
-document.querySelectorAll(`#grid .c[data-i="${i}"]`).forEach(c=>c.classList.add('sel'));$('side').classList.add('open');$('title').textContent=e.n;
+document.querySelectorAll(`#grid .c[data-i="${i}"]`).forEach(c=>c.classList.add('sel'));$('side').classList.add('open');$('s2').classList.remove('off');$('title').textContent=e.n;
 viewer.stop();const v=$('view');v.textContent='';$('tools').textContent='';$('help').textContent='';
 if(e.k=='mesh'&&e.m3)viewer.show(e);else if(e.L||e.t){const im=new Image();im.src=e.L||e.t;v.append(im);if(e.k=='mesh')$('help').textContent='This mesh is too large for the 3D view, or its data could not be read.'}
 else v.textContent='no picture';
@@ -84,7 +95,7 @@ $('facts').innerHTML=rows.map(r=>`<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).jo
 const rb=$('relbox');rb.textContent='';if(e.users.length){rb.insertAdjacentHTML('beforeend',`<h3>Used by (${e.users.length}${e.users.length==12?'+':''})</h3><ul>${e.users.map(u=>`<li>${esc(u)}</li>`).join('')}</ul>`)}
 if(e.rel.length){rb.insertAdjacentHTML('beforeend',`<h3>${e.k=='mesh'?'Its pictures':'Meshes that show it'}</h3>`);const g=document.createElement('div');g.id='rel';e.rel.forEach(r=>g.append(card(r,true)));rb.append(g)}}
 function step(d){if(current<0)return;const k=show.indexOf(current);const n=show[(k<0?0:k+d+show.length)%show.length];if(n!==undefined)details(n)}
-$('close').onclick=()=>{viewer.stop();$('side').classList.remove('open');current=-1;document.querySelectorAll('.c.sel').forEach(c=>c.classList.remove('sel'))};
+$('close').onclick=()=>{viewer.stop();$('side').classList.remove('open');$('s2').classList.add('off');current=-1;document.querySelectorAll('.c.sel').forEach(c=>c.classList.remove('sel'))};
 $('prev').onclick=()=>step(-1);$('next').onclick=()=>step(1);
 addEventListener('keydown',ev=>{if(ev.target.tagName=='INPUT')return;if(ev.key=='Escape')$('close').onclick();if(ev.key=='ArrowRight')step(1);if(ev.key=='ArrowLeft')step(-1)});
 // ---- 3D view (WebGL, no libraries) ----
