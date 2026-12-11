@@ -1,37 +1,53 @@
-"""A page to look through every picture and mesh in the game's files (Unity 6, resources.assets), with a search box.
+"""A page to look through every picture and mesh in the game's files (Unity 6), with folders, a search box, details and a 3D view.
 
     server\\.venv\\Scripts\\python.exe -I server\\tools\\game_catalog.py --game "C:\\Geral\\SP2_ALT" --out server\\data\\catalog
 
-Open index.html in the browser. Nothing is changed in the game. The page holds pictures of the game's content: it stays on this computer
-(server/data is not in the repository).
+Open index.html in the browser (it works from the disk, without a server or the internet). Nothing is changed in the game. The page holds
+pictures and meshes of the game's content: it stays on this computer (server/data is not in the repository).
+
+Folders: an asset Resources.Load finds by itself sits in the folder of its path; the others sit where the game uses them, under the prefab (by
+its path) or the scene that holds the object, down its children (at most INNER levels deep).
 """
 from __future__ import annotations
 
 import argparse
+import base64
 import collections
-import html
 import io
 import json
 import re
+import shutil
 import struct
 import time
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
 
-KINDS = {28: "texture", 43: "mesh"}
-THUMB = 150
+THUMB = 150          # px of the pictures in the grid
+LARGE = 512          # px of the pictures in the details
+INNER = 3            # levels of a prefab's children kept as folders
+MOST_TRIANGLES = 2_000_000   # larger meshes get no 3D view
+GO, TRANSFORM, RECT, MESHFILTER, RENDERER, SKINNED, MATERIAL, TEXTURE, MESH, TERRAIN, TERRAINDATA, LAYER = (
+    1, 4, 224, 33, 23, 137, 21, 28, 43, 218, 156, 1953259897)
+FORMATS = {1: "Alpha8", 3: "RGB24", 4: "RGBA32", 5: "ARGB32", 10: "DXT1", 12: "DXT5", 24: "BC6H", 25: "BC7", 26: "BC4", 27: "BC5", 28: "DXT1 crunched",
+           29: "DXT5 crunched", 63: "R8"}
 
 
 def align(p: int) -> int:
     return (p + 3) & ~3
 
 
+def text(b: bytes, a: int = 0):
+    n, = struct.unpack_from("<i", b, a)
+    return b[a + 4:a + 4 + n].decode("utf8", "replace"), align(a + 4 + n)
+
+
 class Assets:
-    """The objects of one serialized file (version 22, no type trees, little-endian)."""
+    """The objects of one serialized file (version 22, no type trees, little-endian) and the files its references point into."""
 
     def __init__(self, data_folder: Path, name: str):
+        self.name = name
         self.folder = data_folder
         self.f = open(data_folder / name, "rb")
         head = self.f.read(48)
@@ -60,7 +76,23 @@ class Assets:
             pid, off, length, t = struct.unpack_from("<qqII", d, p)
             p += 24
             self.objects[pid] = (classes[t], off + self.start, length)
+        n, = struct.unpack_from("<i", d, p)  # script types
+        p += 4
+        for _ in range(n):
+            p = align(p + 48) - 48 + 12
+        n, = struct.unpack_from("<i", d, p)
+        p += 4
+        self.externals = []
+        for _ in range(n):
+            p = d.index(b"\0", p) + 1 + 20
+            e = d.index(b"\0", p)
+            self.externals.append(d[p:e].decode().split("/")[-1])
+            p = e + 1
         self.res = {}
+
+    def kind(self, pid: int) -> int:
+        o = self.objects.get(pid)
+        return o[0] if o else 0
 
     def read(self, pid: int) -> bytes:
         _, off, length = self.objects[pid]
@@ -81,14 +113,14 @@ class Assets:
         f.seek(off)
         return f.read(size)
 
-
-def text(b: bytes, a: int = 0):
-    n, = struct.unpack_from("<i", b, a)
-    return b[a + 4:a + 4 + n].decode("utf8", "replace"), align(a + 4 + n)
-
-
-FORMATS = {1: "Alpha8", 3: "RGB24", 4: "RGBA32", 5: "ARGB32", 10: "DXT1", 12: "DXT5", 24: "BC6H", 25: "BC7", 26: "BC4", 27: "BC5", 28: "DXT1 crunched",
-           29: "DXT5 crunched", 63: "R8"}
+    def pointers(self, b: bytes, kinds) -> list:
+        """The objects of these classes the data points at (references inside this file)."""
+        out = []
+        for q in range(0, len(b) - 11, 4):
+            f, t = struct.unpack_from("<iq", b, q)
+            if f == 0 and self.kind(t) in kinds and t not in out:
+                out.append(t)
+        return out
 
 
 def picture(a: Assets, b: bytes, p: int):
@@ -123,7 +155,7 @@ def picture(a: Assets, b: bytes, p: int):
 
 
 def geometry(a: Assets, b: bytes, p: int):
-    """(points, triangles as point indices, parts) of a Mesh whose fields start at p."""
+    """(points n x 3, triangles of each part) of a Mesh whose fields start at p; None when its data can't be read here."""
     n, = struct.unpack_from("<i", b, p)
     if not 0 < n < 500:
         return None
@@ -155,47 +187,59 @@ def geometry(a: Assets, b: bytes, p: int):
     raw = np.frombuffer(data, "u1", vc * stride).reshape(vc, stride)
     one = sizes[ch[0][2]]
     pts = np.frombuffer(raw[:, ch[0][1]:ch[0][1] + 3 * one].tobytes(), "<f4" if one == 4 else "<f2").reshape(vc, 3).astype(np.float64)
-    tri = [index[s[0] // wide:s[0] // wide + s[1]] + s[2] for s in subs if s[3] == 0]
-    if not tri:
+    parts = []
+    for s in subs:
+        if s[3] != 0:  # not triangles
+            continue
+        t = index[s[0] // wide:s[0] // wide + s[1]] + s[2]
+        parts.append(t[:len(t) // 3 * 3].reshape(-1, 3))
+    if not parts or not np.isfinite(pts).all() or max((t.max() for t in parts if len(t)), default=0) >= vc:
         return None
-    tri = np.concatenate(tri)
-    tri = tri[:len(tri) // 3 * 3].reshape(-1, 3)
-    if len(tri) == 0 or tri.max() >= vc or not np.isfinite(pts).all():
-        return None
-    return pts, tri, subs
+    return pts, parts
 
 
-def drawing(pts: np.ndarray, tri: np.ndarray, rng) -> Image.Image:
-    """The mesh seen from a corner above, lit; drawn with points spread over its triangles."""
-    t = pts[tri]
-    cross = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
-    area = np.linalg.norm(cross, axis=1)
-    if area.sum() <= 0:
-        return Image.new("RGB", (THUMB, THUMB), (200, 205, 212))
-    pick = rng.choice(len(t), 45000, p=area / area.sum())
-    r = rng.random((len(pick), 2))
-    r = np.where(r.sum(1, keepdims=True) > 1, 1 - r, r)
-    p = t[pick, 0] + (t[pick, 1] - t[pick, 0]) * r[:, :1] + (t[pick, 2] - t[pick, 0]) * r[:, 1:]
-    normal = cross[pick] / np.maximum(area[pick], 1e-12)[:, None]
+# Colours of a mesh's parts (the same in the page's 3D view).
+PART_COLOURS = np.array([(196, 176, 146), (140, 172, 120), (128, 156, 196), (200, 140, 120), (176, 150, 196), (196, 190, 120), (120, 180, 176)], float)
+
+
+def drawing(pts: np.ndarray, parts: list) -> Image.Image:
+    """The mesh seen from a corner above, lit, its triangles drawn far to near at twice the size and then made smaller."""
+    s = 2 * THUMB
     yaw, pitch = 0.65, 0.4
     cy, sy, cp, sp = np.cos(yaw), np.sin(yaw), np.cos(pitch), np.sin(pitch)
-    x = p[:, 0] * cy + p[:, 2] * sy
-    d = -p[:, 0] * sy + p[:, 2] * cy
-    y = p[:, 1] * cp - d * sp
-    d = p[:, 1] * sp + d * cp
-    span = max(np.ptp(x), np.ptp(y), 1e-6) * 1.08
-    u = ((x - (x.min() + x.max()) / 2) / span * THUMB + THUMB / 2).astype(int).clip(0, THUMB - 1)
-    v = (THUMB / 2 - (y - (y.min() + y.max()) / 2) / span * THUMB).astype(int).clip(0, THUMB - 1)
-    light = 0.35 + 0.65 * np.abs(normal @ np.array([0.45, 0.75, 0.48]))
-    img = np.full((THUMB, THUMB, 3), (226, 230, 236), np.uint8)
-    o = np.argsort(d)
-    img[v[o], u[o]] = (light[o, None] * np.array([190, 170, 140])).astype(np.uint8)
-    return Image.fromarray(img)
+    x = pts[:, 0] * cy + pts[:, 2] * sy
+    z = -pts[:, 0] * sy + pts[:, 2] * cy
+    y = pts[:, 1] * cp - z * sp
+    depth = pts[:, 1] * sp + z * cp
+    used = np.unique(np.concatenate([t.ravel() for t in parts]))
+    span = max(np.ptp(x[used]), np.ptp(y[used]), 1e-6) * 1.08
+    u = (x - (x[used].min() + x[used].max()) / 2) / span * s + s / 2
+    v = s / 2 - (y - (y[used].min() + y[used].max()) / 2) / span * s
+    tri = np.concatenate(parts)
+    colour = np.concatenate([np.repeat(PART_COLOURS[k % len(PART_COLOURS)][None], len(t), 0) for k, t in enumerate(parts)])
+    p = pts[tri]
+    normal = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
+    normal /= np.maximum(np.linalg.norm(normal, axis=1), 1e-12)[:, None]
+    light = 0.32 + 0.68 * np.abs(normal @ np.array([0.45, 0.75, 0.48]))
+    area = np.abs((u[tri[:, 1]] - u[tri[:, 0]]) * (v[tri[:, 2]] - v[tri[:, 0]]) - (u[tri[:, 2]] - u[tri[:, 0]]) * (v[tri[:, 1]] - v[tri[:, 0]]))
+    keep = np.nonzero(area > 0.02)[0]
+    keep = keep[np.argsort(depth[tri[keep]].mean(1))]
+    img = Image.new("RGB", (s, s), (226, 230, 236))
+    draw = ImageDraw.Draw(img)
+    rgb = (colour * light[:, None]).astype(int)
+    for k in keep:
+        a, b, c = tri[k]
+        draw.polygon([(u[a], v[a]), (u[b], v[b]), (u[c], v[c])], fill=tuple(rgb[k]))
+    return img.resize((THUMB, THUMB), Image.LANCZOS)
 
 
 def resource_paths(folder: Path) -> dict:
-    """Object id in resources.assets -> the path Resources.Load takes (from the resource manager in globalgamemanagers)."""
+    """(file, object id) -> the paths Resources.Load takes, from the resource manager in globalgamemanagers."""
     b = (folder / "globalgamemanagers").read_bytes()
+    try:
+        files = ["globalgamemanagers"] + Assets(folder, "globalgamemanagers").externals
+    except SystemExit:
+        files = []
     out = collections.defaultdict(list)
     for m in re.finditer(rb"[a-z0-9_\-. /()\[\]&+',#]{3,200}", b):
         a = m.start()
@@ -206,31 +250,186 @@ def resource_paths(folder: Path) -> dict:
                 q = align(a + k + n)
                 if q + 12 <= len(b):
                     f, pid = struct.unpack_from("<iq", b, q)
-                    if 0 <= f < 12 and 0 < pid < 10_000_000:
-                        out[pid].append(s.decode())
+                    if 0 <= f < len(files) and 0 < pid < 10_000_000:
+                        out[(files[f], pid)].append(s.decode())
                 break
     return out
 
 
-PAGE = """<!doctype html><meta charset=utf-8><title>SP2 assets</title><style>
-body{font:14px system-ui;margin:0;background:#171b22;color:#dde3ea}header{position:sticky;top:0;background:#202733;padding:10px 14px;display:flex;gap:12px;
-flex-wrap:wrap;align-items:center;z-index:2}input,select{font:inherit;padding:6px 9px;background:#12161d;color:inherit;border:1px solid #3b4656;border-radius:5px}
-#q{width:280px}#g{display:grid;grid-template-columns:repeat(auto-fill,minmax(166px,1fr));gap:10px;padding:12px}.c{background:#232b37;border-radius:6px;padding:7px;
-overflow-wrap:anywhere;font-size:12px}.c div.p{height:150px;display:flex;align-items:center;justify-content:center;background:repeating-conic-gradient(#39424f 0 25%,#2e3642 0 50%)
-0/16px 16px}.c img{max-width:150px;max-height:150px}.c b{display:block;margin:5px 0 2px;font-size:13px}.m{color:#9aa7b8}.r{color:#8fd6a0}</style>
-<header><input id=q placeholder="Search: name, path or object (e.g. grass rock)" autofocus><select id=k><option value="">Pictures and meshes<option value=texture>Pictures
-<option value=mesh>Meshes</select><select id=s><option value=name>By name<option value=size>Largest first</select><label><input type=checkbox id=n> normal maps and masks too</label>
-<label><input type=checkbox id=l> only what Resources.Load finds by itself</label><span id=c class=m></span></header><div id=g></div><script>
-const A=DATA;const $=i=>document.getElementById(i);let show=[],at=0;
-const aux=/(_n|_nrm|normal|normals|_ao|_mask|metallic|smoothness|specular|_occlusion|_height|_roughness|_mr|_orm|emission)$/i;
-function more(){const f=document.createDocumentFragment();for(const e of show.slice(at,at+200)){const d=document.createElement('div');d.className='c';
-const p=document.createElement('div');p.className='p';if(e.t){const i=new Image();i.loading='lazy';i.src=e.t;p.append(i)}else p.textContent='no preview';
-const b=document.createElement('b');b.textContent=e.n;const m=document.createElement('div');m.className='m';m.textContent=e.i+' · id '+e.d+(e.u?' · in: '+e.u:'');d.append(p,b,m);
-if(e.p){const r=document.createElement('div');r.className='r';r.textContent=e.p;d.append(r)}f.append(d)}$('g').append(f);at+=200}
-function go(){const w=$('q').value.toLowerCase().split(/\\s+/).filter(Boolean);show=A.filter(e=>(!$('k').value||e.k==$('k').value)&&($('n').checked||e.k=='mesh'||!aux.test(e.n))
-&&(!$('l').checked||e.p)&&w.every(x=>(e.n+' '+e.p+' '+e.u).toLowerCase().includes(x)));if($('s').value=='size')show=[...show].sort((a,b)=>b.z-a.z);
-$('c').textContent=show.length+' of '+A.length;$('g').textContent='';at=0;more();scrollTo(0,0)}
-for(const i of ['q','k','s','n','l'])$(i).addEventListener('input',go);addEventListener('scroll',()=>{if(innerHeight+scrollY>document.body.offsetHeight-900&&at<show.length)more()});go()</script>"""
+class Scene:
+    """How one file's objects hang together: names, parents, what shows what."""
+
+    def __init__(self, a: Assets, paths: dict):
+        self.a = a
+        self.paths = paths
+        self.names, self.parent, self.go_of, self.shown_by = {}, {}, {}, collections.defaultdict(list)
+        self.materials_of_go = collections.defaultdict(list)   # game object -> materials of its renderer
+        self.material_names, self.textures_of = {}, collections.defaultdict(list)   # material or layer -> textures
+        self.used_in = collections.defaultdict(list)            # texture -> materials, layers, terrain data
+        self.terrain_go = {}                                     # terrain data -> game object
+        transforms = {}
+        for pid, (c, _, _) in a.objects.items():
+            if c == GO:
+                b = a.read(pid)
+                n, = struct.unpack_from("<i", b, 0)
+                self.names[pid] = text(b, 4 + 12 * n + 4)[0]
+            elif c in (TRANSFORM, RECT):
+                b = a.read(pid)
+                go, = struct.unpack_from("<q", b, 4)
+                n, = struct.unpack_from("<i", b, 52)
+                father, = struct.unpack_from("<q", b, 56 + 12 * n + 4)
+                transforms[pid] = (go, father)
+        for t, (go, father) in transforms.items():
+            if father in transforms:
+                self.parent[go] = transforms[father][0]
+        for pid, (c, _, _) in a.objects.items():
+            if c in (MESHFILTER, RENDERER, SKINNED, TERRAIN):
+                b = a.read(pid)
+                go, = struct.unpack_from("<q", b, 4)
+                if c == MESHFILTER:
+                    mesh, = struct.unpack_from("<q", b, 16)
+                    self.shown_by[mesh].append(go)
+                elif c == TERRAIN:
+                    for d in a.pointers(b, (TERRAINDATA,)):
+                        self.terrain_go[d] = go
+                else:
+                    self.materials_of_go[go] += a.pointers(b, (MATERIAL,))
+                    if c == SKINNED:
+                        for m in a.pointers(b, (MESH,)):
+                            self.shown_by[m].append(go)
+            elif c in (MATERIAL, LAYER, TERRAINDATA):
+                b = a.read(pid)
+                self.material_names[pid] = text(b)[0]
+                for t in a.pointers(b, (TEXTURE,)):
+                    self.textures_of[pid].append(t)
+                    self.used_in[t].append(pid)
+        self.gos_of_material = collections.defaultdict(list)
+        for go, ms in self.materials_of_go.items():
+            for m in ms:
+                self.gos_of_material[m].append(go)
+
+    def chain(self, go: int) -> list:
+        out = []
+        while go in self.names and len(out) < 200:
+            out.append(go)
+            go = self.parent.get(go, 0)
+        return out[::-1]
+
+    def place(self, go: int) -> str:
+        """Folder of what this game object shows: its prefab (by path) or file, then its parents."""
+        chain = self.chain(go)
+        if not chain:
+            return f"{self.a.name} (other)"
+        root = chain[0]
+        own = self.paths.get((self.a.name, root))
+        start = own[0] if own else f"{self.a.name}/{self.names[root]}"
+        return "/".join([start] + [self.names[g] for g in chain[1:-1][:INNER]])
+
+    def where(self, go: int) -> str:
+        chain = self.chain(go)
+        own = self.paths.get((self.a.name, chain[0])) if chain else None
+        return " / ".join(([own[0]] if own else [self.a.name]) + [self.names[g] for g in chain])
+
+
+def export_mesh(out: Path, key: str, pts: np.ndarray, parts: list) -> None:
+    """The mesh for the page's 3D view: a script that hands it over as base64 (the page reads files from the disk, where fetch is refused)."""
+    used = np.unique(np.concatenate([t.ravel() for t in parts]))
+    remap = np.zeros(len(pts), np.int64)
+    remap[used] = np.arange(len(used))
+    head = np.array([len(used), len(parts)] + [len(t) * 3 for t in parts], "<u4")
+    data = head.tobytes() + pts[used].astype("<f4").tobytes() + np.concatenate([remap[t].ravel() for t in parts]).astype("<u4").tobytes()
+    (out / "m" / f"{key}.js").write_text(f'meshArrived("{key}","{base64.b64encode(data).decode()}")', encoding="ascii")
+
+
+def catalogue(a: Assets, scene: Scene, out: Path, items: list, failed: collections.Counter) -> None:
+    tag = "" if a.name == "resources.assets" else a.name.split(".")[0] + "-"
+    index = {}
+    for pid, (c, _, _) in sorted(a.objects.items()):
+        if c not in (TEXTURE, MESH):
+            continue
+        b = a.read(pid)
+        name, q = text(b)
+        key = f"{tag}{pid}"
+        e = {"k": "texture" if c == TEXTURE else "mesh", "n": name, "id": key, "file": a.name, "path": scene.paths.get((a.name, pid), [])[:3],
+             "t": "", "L": "", "m3": 0, "z": 0, "info": "", "users": [], "rel": [], "mats": []}
+        img = large = None
+        try:
+            if c == TEXTURE:
+                w, h, fmt, img = picture(a, b, q)
+                e["info"], e["z"] = f"{w} × {h} px, {fmt}", w * h
+                if img is not None:
+                    if img.getextrema()[3][0] == 255:
+                        img = img.convert("RGB")
+                    k = LARGE / max(img.size)
+                    large = img.resize((max(4, round(img.width * min(k, 4))), max(4, round(img.height * min(k, 4)))), Image.LANCZOS)
+                    k = THUMB / max(img.size)
+                    img = img.resize((max(4, round(img.width * min(k, 8))), max(4, round(img.height * min(k, 8)))), Image.LANCZOS)
+            else:
+                g = geometry(a, b, q)
+                if g is None:
+                    e["info"] = "a mesh this tool can't read (compressed)"
+                else:
+                    pts, parts = g
+                    tris = sum(len(t) for t in parts)
+                    used = np.unique(np.concatenate([t.ravel() for t in parts]))
+                    size = np.ptp(pts[used], axis=0)
+                    e["info"] = f"{tris:,} triangles, {len(used):,} points, {len(parts)} part(s); {size[0]:.1f} × {size[1]:.1f} × {size[2]:.1f} m"
+                    e["z"] = tris
+                    img = drawing(pts, parts)
+                    if 0 < tris <= MOST_TRIANGLES:
+                        export_mesh(out, key, pts, parts)
+                        e["m3"] = 1
+        except Exception as x:
+            e["info"] = e["info"] or "unreadable"
+            failed[type(x).__name__] += 1
+        for picture_, folder in ((img, "t"), (large, "L")):
+            if picture_ is None:
+                continue
+            try:
+                picture_.save(out / folder / f"{key}.webp", quality=72 if folder == "t" else 80)
+                e[folder] = f"{folder}/{key}.webp"
+            except (MemoryError, OSError, ValueError) as x:
+                failed[f"{type(x).__name__}"] += 1
+        if not e["t"]:
+            failed["no picture: " + e["k"]] += 1
+
+        # Where it sits and who uses it
+        gos, folder = [], None
+        if c == MESH:
+            gos = scene.shown_by.get(pid, [])
+            for go in gos:
+                for m in scene.materials_of_go.get(go, []):
+                    if m not in e["mats"]:
+                        e["mats"].append(m)
+        else:
+            for m in scene.used_in.get(pid, []):
+                e["mats"].append(m)
+                gos += scene.gos_of_material.get(m, [])
+                if m in scene.terrain_go:
+                    gos.append(scene.terrain_go[m])
+        if e["path"]:
+            folder = e["path"][0].rsplit("/", 1)[0] if "/" in e["path"][0] else "(top)"
+        elif gos:
+            folder = scene.place(gos[0])
+        else:
+            folder = f"{a.name} (not placed: used by code or by another file)"
+        e["folder"] = folder
+        e["users"] = [scene.where(go) for go in gos[:12]]
+        index[pid] = len(items)
+        items.append(e)
+    # Related items of this file: a mesh's pictures (through its materials), a picture's meshes.
+    meshes_of_material = collections.defaultdict(list)
+    for pid, i in index.items():
+        if items[i]["k"] == "mesh":
+            for m in items[i]["mats"]:
+                meshes_of_material[m].append(i)
+    for pid, i in index.items():
+        e = items[i]
+        rel = []
+        for m in e["mats"]:
+            rel += [index[t] for t in scene.textures_of.get(m, []) if t in index] if e["k"] == "mesh" else meshes_of_material.get(m, [])
+        e["rel"] = list(dict.fromkeys(r for r in rel if r != i))[:40]
+        e["mats"] = [scene.material_names.get(m, "?") for m in e["mats"]][:12]
 
 
 def main() -> None:
@@ -240,87 +439,27 @@ def main() -> None:
     args = p.parse_args()
     folder = next(Path(args.game).glob("*_Data"))
     out = Path(args.out)
-    (out / "t").mkdir(parents=True, exist_ok=True)
+    for sub in ("t", "L", "m"):
+        shutil.rmtree(out / sub, ignore_errors=True)
+        (out / sub).mkdir(parents=True, exist_ok=True)
     t0 = time.time()
     paths = resource_paths(folder)
     files = ["resources.assets", "globalgamemanagers.assets"] + sorted(x.name for x in folder.iterdir() if re.fullmatch(r"(level\d+|sharedassets\d+\.assets)", x.name))
-    rows, failed = [], collections.Counter()
-    rng = np.random.default_rng(1)
+    items, failed = [], collections.Counter()
     for file in files:
         try:
             a = Assets(folder, file)
         except SystemExit as x:
             print(x)
             continue
-        found = len(rows)
-        read(a, file, paths if file == "resources.assets" else {}, out, rows, failed, rng)
-        print(f"{file}: {len(rows) - found} pictures and meshes")
-    rows.sort(key=lambda e: (e["n"].lower(), str(e["d"])))
-    (out / "index.html").write_text(PAGE.replace("DATA", json.dumps(rows, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")), encoding="utf8")
-    print(f"{len(rows)} assets in {time.time() - t0:.0f} s -> {out / 'index.html'}; {sum(1 for e in rows if e['p'])} with a path of their own; {dict(failed)}")
-
-
-def read(a: Assets, file: str, paths: dict, out: Path, rows: list, failed: collections.Counter, rng) -> None:
-    """The pictures and meshes of one file into rows (their previews into out/t)."""
-    tag = "" if file == "resources.assets" else file.split(".")[0] + ":"
-    # Which game objects show each mesh, and which materials each picture is in.
-    names = {}
-    for pid, (c, _, _) in a.objects.items():
-        if c == 1:
-            b = a.read(pid)
-            n, = struct.unpack_from("<i", b, 0)
-            names[pid] = text(b, 4 + 12 * n + 4)[0]
-    users = collections.defaultdict(list)
-    ids = {pid for pid, (c, _, _) in a.objects.items() if c == 28}
-    for pid, (c, _, _) in a.objects.items():
-        if c == 33:
-            b = a.read(pid)
-            _, go, _, mesh = struct.unpack_from("<iqiq", b, 0)
-            if go in names and names[go] not in users[mesh] and len(users[mesh]) < 4:
-                users[mesh].append(names[go])
-        elif c in (21, 1953259897):
-            b = a.read(pid)
-            name = text(b)[0]
-            for q in range(0, len(b) - 12, 4):
-                f, t = struct.unpack_from("<iq", b, q)
-                if f == 0 and t in ids and name not in users[t] and len(users[t]) < 4:
-                    users[t].append(name)
-    for pid, (c, _, length) in sorted(a.objects.items()):
-        if c not in KINDS:
-            continue
-        b = a.read(pid)
-        name, q = text(b)
-        e = {"k": KINDS[c], "n": name, "d": tag + str(pid), "u": ", ".join(users.get(pid, [])), "p": "; ".join(paths.get(pid, [])[:2]), "t": "", "z": 0}
-        img = None
-        try:
-            if c == 28:
-                w, h, fmt, img = picture(a, b, q)
-                e["i"], e["z"] = f"{w}x{h} {fmt}", w * h
-                if img is not None:
-                    k = THUMB / max(img.size)
-                    img = img.resize((max(4, round(img.width * min(k, 8))), max(4, round(img.height * min(k, 8)))))
-                    if img.getextrema()[3][0] == 255:
-                        img = img.convert("RGB")
-            else:
-                g = geometry(a, b, q)
-                if g is None:
-                    e["i"] = "mesh (not readable)"
-                else:
-                    size = np.ptp(g[0][np.unique(g[1])], axis=0)
-                    e["i"], e["z"] = f"{len(g[1])} tri., {size[0]:.1f}x{size[1]:.1f}x{size[2]:.1f} m", len(g[1])
-                    img = drawing(g[0], g[1], rng)
-        except Exception as x:
-            e.setdefault("i", "unreadable")
-            failed[type(x).__name__] += 1
-        if img is not None:
-            try:
-                img.save(out / f"t/{tag.rstrip(':')}{pid}.webp", quality=70)
-                e["t"] = f"t/{tag.rstrip(':')}{pid}.webp"
-            except (MemoryError, OSError, ValueError) as x:
-                failed[f"{type(x).__name__}: {name}"] += 1
-        if not e["t"]:
-            failed["no preview: " + e["k"]] += 1
-        rows.append(e)
+        found = len(items)
+        catalogue(a, Scene(a, paths), out, items, failed)
+        print(f"{file}: {len(items) - found} pictures and meshes ({time.time() - t0:.0f} s)")
+    page = (Path(__file__).with_name("game_catalog.html").read_text(encoding="utf8")
+            .replace("/*DATA*/[]", json.dumps(items, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")))
+    (out / "index.html").write_text(page, encoding="utf8")
+    print(f"{len(items)} assets in {time.time() - t0:.0f} s -> {out / 'index.html'}; {sum(1 for e in items if e['path'])} with a path of their own, "
+          f"{sum(e['m3'] for e in items)} meshes with a 3D view; {dict(failed)}")
 
 
 if __name__ == "__main__":

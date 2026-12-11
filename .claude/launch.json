@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "asset-catalog",
+      "runtimeExecutable": "server/.venv/Scripts/python.exe",
+      "runtimeArgs": ["-I", "-m", "http.server", "47900", "--bind", "127.0.0.1", "--directory", "server/data/catalog"],
+      "port": 47900
+    }
+  ]
+}
