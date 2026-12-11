@@ -38,11 +38,11 @@ from urllib.parse import parse_qs, urlparse
 
 import numpy as np
 
-from . import autoencoder, backend_onnx, backend_torch, blocks, cpu, drainage, hydrology, maptiles, migraphx, models, profiles, terrainsr, valleys
+from . import autoencoder, backend_onnx, backend_torch, blocks, cpu, drainage, gpu, hydrology, maptiles, migraphx, models, profiles, terrainsr, valleys
 from .pipeline import Layout, make_pipeline_class
 from .settings import WorldSettings
 
-VERSION = "0.18.0"
+VERSION = "0.19.0"
 API = 11
 log = logging.getLogger("sp2td")
 
@@ -104,6 +104,7 @@ class World:
         self.pregen: dict | None = None
         self.no_land: set = set()  # blocks searched for a spawn without land
         self.spawn = self.store.spawn()
+        self.planning: tuple[int, int] | None = None  # ground tiles done, of: the river plan a block is waiting for
         self.fine_radius = 0.0  # fine units wanted this far (m) around the start point, not queued yet
         self.map = maptiles.MapState(Path(folder), self.digest)
         self.hydro = hydrology.HydroStore(Path(folder), self.digest) if settings.hydrology > 0 else None
@@ -125,6 +126,8 @@ class Server:
         self.load_seconds: float | None = None
         self.started = time.time()
         self.stats = {"generated": 0, "generateSeconds": 0.0, "servedFromDisk": 0}
+        self.gpu_memory: tuple[float, float] | None = None  # MB on the card, MB in system memory
+        self.slow_memory = False  # Windows moved the networks off the card
 
         # The CPU halves of jobs (blocks on their way to the disk, river plans), what the flight waits for first. The slots
         # bound how many wait: enough for the GPU thread to go on, few enough for a new request not to wait long.
@@ -133,6 +136,7 @@ class Server:
         self.finish_slots = threading.BoundedSemaphore(jobs + FINISH_AHEAD)
         for k in range(jobs):
             threading.Thread(target=self._finisher, daemon=True, name=f"finish{k}").start()
+        threading.Thread(target=self._watch_memory, daemon=True, name="memory").start()
         self.region_lock = threading.RLock()  # one river plan at a time
         self.done_lock = threading.RLock()  # the bookkeeping of finished jobs (pre-generation, spawn); taken before cond
         self.precision = getattr(args, "precision", "fp32")
@@ -520,9 +524,16 @@ class Server:
         self._ensure_pipeline(w)
         for a, b in w.hydro.missing(*drainage.cells_needed(u, v)):
             self._hydro_tile(w, a, b)
-        for a, b in w.plans.missing_ground(u, v):
-            self._ground_tile(w, a, b)
-        self._make_region(w, u, v)
+        missing = w.plans.missing_ground(u, v)
+        total = drainage.TILES
+        try:
+            for k, (a, b) in enumerate(missing):
+                w.planning = (total - len(missing) + k, total)
+                self._ground_tile(w, a, b)
+            w.planning = (total, total)
+            self._make_region(w, u, v)
+        finally:
+            w.planning = None
 
     def _make_region(self, w: World, u: int, v: int):
         """The river plan of a region whose ground is there (CPU only). The GPU thread waits here when a block needs a plan
@@ -951,13 +962,39 @@ class Server:
             self._try_spawn(w)
         return self.pregen_status(w)
 
+    def _watch_memory(self):
+        """Notices when the networks no longer fit on the card beside the game: Windows then keeps them in system memory and
+        everything takes 10 times longer, which looked like a hang. (Normally the system memory part is only DirectML's
+        copy of the weights, less than what the card holds.)"""
+        try:
+            memory = gpu.ProcessMemory(os.getpid())
+        except OSError:
+            return
+        while True:
+            time.sleep(5)
+            m = memory.read()
+            if m is None:
+                continue
+            self.gpu_memory = m
+            slow = m[0] + m[1] > 1000 and m[1] > m[0]
+            if slow != self.slow_memory:
+                self.slow_memory = slow
+                if slow:
+                    log.warning("[GPU] the card's memory is full: %.1f GB of the generator's memory sits in system memory (%.1f GB on "
+                                "the card), generating is about 10 times slower. Close other programs that use the GPU, then "
+                                "restart the game", m[1] / 1024, m[0] / 1024)
+                else:
+                    log.info("[GPU] the generator is back on the card (%.1f GB there, %.1f GB in system memory)", m[0] / 1024,
+                             m[1] / 1024)
+
     def pregen_status(self, w: World) -> dict:
         p = w.pregen
         if p is None:
             return {"state": "idle", "total": 0, "done": 0, "failed": 0, "spawn": w.spawn is not None}
         return {"state": p["state"], "radius": p["radius"], "total": p["total"], "done": p["done"],
                 "failed": p["failed"], "seconds": round(p["seconds"] or (time.time() - p["started"]), 1),
-                "spawn": w.spawn is not None, "worldState": w.state}
+                "spawn": w.spawn is not None, "worldState": w.state, "planning": w.planning,
+                "slowMemory": self.slow_memory}
 
     def health(self) -> dict:
         w = self.world
@@ -971,7 +1008,8 @@ class Server:
             "block": blocks.BLOCK, "spacing": self.spacing,
             "world": None if w is None else {"id": w.id, "seed": w.seed, "state": w.state, "spawn": w.spawn is not None,
                                              "spacing": w.spacing, "settings": w.digest},
-            "stats": self.stats,
+            "stats": self.stats, "slowMemory": self.slow_memory,
+            "gpuMemoryMb": None if self.gpu_memory is None else [round(x) for x in self.gpu_memory],
         }
 
 

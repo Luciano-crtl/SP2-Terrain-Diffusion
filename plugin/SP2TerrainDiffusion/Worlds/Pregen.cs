@@ -36,6 +36,8 @@ namespace SP2TerrainDiffusion.Worlds
         private static Task<ServerReply> call;
         private static float nextPoll;
         private static int done, total, failed;
+        private static int planned, toPlan;      // the river plan the first blocks wait for, in pieces of ground
+        private static bool slowMemory;          // Windows moved the generator off the graphics card
         private static bool spawnKnown, openOnServer;
         private static float startedAt;
 
@@ -74,7 +76,8 @@ namespace SP2TerrainDiffusion.Worlds
             genKey = targetKey;
             WorldId = target.Id;
             Progress = 0f;
-            done = total = failed = 0;
+            done = total = failed = planned = toPlan = 0;
+            slowMemory = false;
             spawnKnown = false;
             openOnServer = false;
             call = null;
@@ -120,7 +123,9 @@ namespace SP2TerrainDiffusion.Worlds
                 case PregenState.Starting: return Message;
                 case PregenState.Running:
                     return Bar(Progress) + " " + (Progress * 100f).ToString("0") + "% (" + done + "/" + total + " blocks" +
-                           (ServerProcess.State == ServerProcess.Phase.Loading ? ", loading the model" : "") + (spawnKnown ? ", start found" : "") + ")";
+                           (toPlan > 0 ? ", planning rivers " + planned + "/" + toPlan : "") +
+                           (ServerProcess.State == ServerProcess.Phase.Loading ? ", loading the model" : "") + (spawnKnown ? ", start found" : "") + ")" +
+                           (slowMemory ? " SLOW: graphics memory full" : "");
                 case PregenState.Done:
                     return Bar(1f) + " ready (" + total + " blocks" + (failed > 0 ? ", " + failed + " failed" : "") + ")" +
                            (spawnKnown ? "" : ", no start found");
@@ -248,6 +253,14 @@ namespace SP2TerrainDiffusion.Worlds
             total = (int)MiniJson.Num(status, "total", 0);
             done = (int)MiniJson.Num(status, "done", 0);
             failed = (int)MiniJson.Num(status, "failed", 0);
+            List<object> planning = MiniJson.Arr(status, "planning");
+            planned = planning != null && planning.Count == 2 ? System.Convert.ToInt32(planning[0]) : 0;
+            toPlan = planning != null && planning.Count == 2 ? System.Convert.ToInt32(planning[1]) : 0;
+            bool slow = MiniJson.Bool(status, "slowMemory", false);
+            if (slow && !slowMemory)
+                Log.Warn("[PREGEN] the graphics card's memory is full: Windows moved the generator to system memory and it is about 10 times " +
+                         "slower. Close other programs that use the GPU (browser, Discord...), then restart the game");
+            slowMemory = slow;
             bool spawn = MiniJson.Bool(status, "spawn", false);
             if (spawn && !spawnKnown) Log.Info("[PREGEN] '" + world.Name + "': start point found (" + done + "/" + total + " blocks done)");
             spawnKnown = spawn;

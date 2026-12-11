@@ -45,6 +45,7 @@ SIDE = 64                 # cells per block side
 REGION = 8                # blocks per region side
 N = SIDE * REGION         # cells per region side (123 km at 30 m)
 GROUND = N // 4           # cells per ground tile side
+TILES = (N // GROUND + 2) ** 2  # ground tiles a region and its borders need
 EDGE = GROUND             # how far an edge's window reaches to each side of it (and past its ends)
 Q_MIN = 0.3               # m3/s: the smallest river
 RIM = 5                   # cells: no lake this close to a region's border

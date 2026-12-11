@@ -88,6 +88,48 @@ def process_vram_mb(pid: int) -> float | None:
         return None
 
 
+class _PdhValue(ctypes.Structure):  # PDH_FMT_COUNTERVALUE
+    _fields_ = [("status", wintypes.DWORD), ("value", ctypes.c_double)]
+
+
+class _PdhItem(ctypes.Structure):  # PDH_FMT_COUNTERVALUE_ITEM_W
+    _fields_ = [("name", ctypes.c_wchar_p), ("v", _PdhValue)]
+
+
+class ProcessMemory:
+    """(card, ram): MB of GPU memory this process holds on the card and in system memory, from the same Windows counters read
+    in-process (PDH; microseconds a call). None when they cannot be read."""
+
+    def __init__(self, pid: int):
+        self.pdh = ctypes.WinDLL("pdh")
+        self.query = ctypes.c_void_p()
+        if self.pdh.PdhOpenQueryW(None, None, ctypes.byref(self.query)) != 0:
+            raise OSError("PdhOpenQuery failed")
+        self.counters = []
+        for what in ("Dedicated Usage", "Shared Usage"):
+            c = ctypes.c_void_p()
+            path = f"\\GPU Process Memory(pid_{pid}_*)\\{what}"
+            if self.pdh.PdhAddEnglishCounterW(self.query, ctypes.c_wchar_p(path), None, ctypes.byref(c)) & 0xFFFFFFFF:
+                raise OSError("no GPU memory counters")
+            self.counters.append(c)
+
+    def read(self) -> tuple[float, float] | None:
+        if self.pdh.PdhCollectQueryData(self.query) != 0:
+            return None
+        out = []
+        for c in self.counters:
+            size, n = wintypes.DWORD(0), wintypes.DWORD(0)
+            self.pdh.PdhGetFormattedCounterArrayW(c, 0x200, ctypes.byref(size), ctypes.byref(n), None)  # PDH_FMT_DOUBLE
+            if not size.value:
+                return None
+            buf = ctypes.create_string_buffer(size.value)
+            if self.pdh.PdhGetFormattedCounterArrayW(c, 0x200, ctypes.byref(size), ctypes.byref(n), buf) != 0:
+                return None
+            items = ctypes.cast(buf, ctypes.POINTER(_PdhItem))
+            out.append(sum(items[i].v.value for i in range(n.value)) / 2**20)
+        return out[0], out[1]
+
+
 class VramSampler:
     """Samples a process's dedicated VRAM once a second in a child PowerShell; .peak_mb after stop()."""
 
