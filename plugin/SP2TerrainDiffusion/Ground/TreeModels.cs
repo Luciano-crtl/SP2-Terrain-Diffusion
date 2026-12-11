@@ -111,12 +111,17 @@ namespace SP2TerrainDiffusion.Ground
             Planted(planted, "Gnarled Bush", TreeKind.Gnarled, 0.5f, 0.9f, 0f, 1200f);
             Planted(planted, "Dead Tree", TreeKind.Dead, 0.6f, 1.1f, 0f, 1500f);
             Planted(planted, "BananaPlant", TreeKind.Banana, 0.8f, 1.5f, 0f, 400f);
-            Planted(planted, "FernMesh", TreeKind.Fern, 2.2f, 3.6f, 0f, 250f);
+            Planted(planted, "FernMesh", TreeKind.Fern, 1.6f, 2.6f, 0f, 250f);
+            // The fern drawn with the island trees' leaf material too (its own comes out as whole cards).
+            if (Models.Count > 0 && Models[Models.Count - 1].Kind == TreeKind.Fern)
+                foreach (Renderer r in Models[Models.Count - 1].Source.prefabObject.GetComponentsInChildren<Renderer>(true))
+                    r.sharedMaterials = r.sharedMaterials.Select(m => Leaf(m != null ? m.mainTexture as Texture2D : null, "fern") ?? m).ToArray();
             // The small rock: only a road tool of the game points at it. Looked for once, among what is loaded.
             // The road tool's list of roadside objects (in Resources) points at it: loading the list brings it in.
             Resources.Load("ERSideObjectsLog");
             GameObject rock = Resources.FindObjectsOfTypeAll<GameObject>().FirstOrDefault(x => x.name == "rocks_prefab");
-            if (rock != null) Add(rock, TreeKind.Rock, 0.5f, 2.6f, 0.25f, 700f);
+            if (rock != null)
+Add(rock, TreeKind.Rock, 0.5f, 2.6f, 0.25f, 700f);
             else Log.Info("[TREES] the small rock (rocks_prefab) is not loaded: no rocks");
             // Grass, reeds and flowers near the ground: crossed cards with the pictures of the game's terrain grass.
             float grass = TdConfig.CoverKm.Value * 1000f;
@@ -133,6 +138,44 @@ namespace SP2TerrainDiffusion.Ground
             Cards(small, "daisy", TreeKind.Flower, 0.45f, grass);
             // The other islands' terrains and pictures we did not keep.
             Resources.UnloadUnusedAssets();
+        }
+
+        // The instancer only has the shader variants the game's own instanced trees use, and URP's plain shader cut out by alpha is not one of
+        // them: a material made here draws whole cards. So grass, flowers and the fern copy the leaf material of the island's trees.
+        private static Material cutout;
+        private static bool looked;
+
+        private static Material Leaf(Texture2D picture, string name)
+        {
+            if (!looked)
+            {
+                looked = true;
+                foreach (Model model in Models)
+                {
+                    if (cutout != null || model.Source == null || model.Source.prefabObject == null || !model.Name.StartsWith("AN_", StringComparison.Ordinal)) continue;
+                    foreach (Renderer r in model.Source.prefabObject.GetComponentsInChildren<Renderer>(true))
+                        foreach (Material m in r.sharedMaterials)
+                            if (cutout == null && m != null && m.HasProperty("_Cutoff") && m.name.IndexOf("impostor", StringComparison.OrdinalIgnoreCase) < 0 &&
+                                (m.IsKeywordEnabled("_ALPHATEST_ON") || m.name.IndexOf("leaf", StringComparison.OrdinalIgnoreCase) >= 0 || m.name.IndexOf("leaves", StringComparison.OrdinalIgnoreCase) >= 0))
+                                cutout = m;
+                }
+                if (cutout != null)
+                    Log.Info("[TREES] grass and flowers drawn with a copy of " + cutout.name + " <" + (cutout.shader != null ? cutout.shader.name : "no shader") + ">; keywords " +
+                             string.Join(" ", cutout.shaderKeywords) + "; textures " + string.Join(" ", cutout.GetTexturePropertyNames()));
+            }
+            if (cutout == null || picture == null) return null;
+            Material c = new Material(cutout) { name = "SP2TD " + name };
+            c.mainTexture = picture;
+            foreach (string p in new[] { "_BaseMap", "_MainTex" })
+                if (c.HasProperty(p)) c.SetTexture(p, picture);
+            foreach (string p in new[] { "_BumpMap", "_NormalMap" })
+                if (c.HasProperty(p)) c.SetTexture(p, null);
+            c.DisableKeyword("_NORMALMAP");
+            foreach (string p in new[] { "_BaseColor", "_Color" })
+                if (c.HasProperty(p)) c.SetColor(p, new Color(0.85f, 0.88f, 0.8f, 1f));
+            if (c.HasProperty("_Cutoff")) c.SetFloat("_Cutoff", 0.4f);
+            if (c.HasProperty("_Cull")) c.SetFloat("_Cull", 0f);
+            return c;
         }
 
         private static void Planted(Dictionary<string, GameObject> planted, string name, TreeKind kind, float least, float most, float sink, float distance)
@@ -180,15 +223,12 @@ namespace SP2TerrainDiffusion.Ground
             mesh.SetUVs(0, uv);
             mesh.SetTriangles(tri, 0);
             mesh.RecalculateBounds();
-            Material m = new Material(Shader.Find("Universal Render Pipeline/Lit")) { name = "SP2TD " + name };
-            m.SetTexture("_BaseMap", picture);
-            m.SetColor("_BaseColor", new Color(0.82f, 0.86f, 0.78f));
-            m.SetFloat("_Smoothness", -0.04f);
-            m.SetFloat("_AlphaClip", 1f);
-            m.SetFloat("_Cutoff", 0.4f);
-            m.EnableKeyword("_ALPHATEST_ON");
-            m.SetFloat("_Cull", 0f);
-            m.renderQueue = 2450;
+            Material m = Leaf(picture, name);
+            if (m == null)
+            {
+                Log.Warn("[TREES] no cut-out material to draw " + name + " with");
+                return;
+            }
             if (store == null)
             {
                 store = new GameObject("SP2TD tree models");
