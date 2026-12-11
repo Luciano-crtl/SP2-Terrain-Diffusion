@@ -50,6 +50,8 @@ namespace SP2TerrainDiffusion.Water
             public float Min, Max;
             public Texture2D Texture;
             public LevelLodInput Input;
+            public Texture2D Foam;        // of the falls in the finest tiles
+            public FoamLodInput FoamInput;
         }
 
         // The water of a fine unit.
@@ -77,6 +79,9 @@ namespace SP2TerrainDiffusion.Water
         private readonly List<long> drop = new List<long>();
         private readonly Dictionary<long, Unit> units = new Dictionary<long, Unit>();
         private readonly HashSet<long> unitsWanted = new HashSet<long>();
+        private readonly Dictionary<RiverDetail.Result, Quad> details = new Dictionary<RiverDetail.Result, Quad>();
+        private readonly List<Streamer.DetailTile> detailTiles = new List<Streamer.DetailTile>();
+        private readonly List<RiverDetail.Result> detailDrop = new List<RiverDetail.Result>();
         private readonly string folder;
         private readonly Streamer ground;
         private readonly BlockTerrain full;
@@ -86,7 +91,7 @@ namespace SP2TerrainDiffusion.Water
         private float nextSelect, nextLog;
         private bool loggedCrest;
         private int levelsState = -1;   // -1 unknown, 0 off, 1 on
-        private int made, freed, nones, failed, quadsMade, quadsOn, unitsMade, unitsOn;
+        private int made, freed, nones, failed, quadsMade, quadsOn, unitsMade, unitsOn, detailsMade;
         private double uploadMs, uploadMax;
         private float lastSea = float.NaN;
 
@@ -186,6 +191,7 @@ namespace SP2TerrainDiffusion.Water
             }
             ShowRivers();
             ShowUnits(now);
+            ShowDetails();
         }
 
         // ---- which blocks -------------------------------------------------------------------------------------------------------------
@@ -487,6 +493,68 @@ namespace SP2TerrainDiffusion.Water
             }
         }
 
+        // The finest ground around rivers (RiverDetail) brings its own levels, over all others: streams of their real width, with falls.
+        private void ShowDetails()
+        {
+            detailTiles.Clear();
+            if (TdConfig.RiversEnabled.Value) ground.DetailTiles(detailTiles);
+            if (details.Count > 0)
+            {
+                detailDrop.Clear();
+                foreach (RiverDetail.Result d in details.Keys)
+                {
+                    bool there = false;
+                    foreach (Streamer.DetailTile t in detailTiles)
+                        if (ReferenceEquals(t.Data, d))
+                        {
+                            there = true;
+                            break;
+                        }
+                    if (!there) detailDrop.Add(d);
+                }
+                foreach (RiverDetail.Result d in detailDrop)
+                {
+                    FreeQuad(details[d]);
+                    details.Remove(d);
+                }
+            }
+            int budget = 2;   // a frame
+            foreach (Streamer.DetailTile t in detailTiles)
+            {
+                if (budget == 0) break;
+                if (details.ContainsKey(t.Data)) continue;
+                int bi, bj;
+                BlockTerrain.BlockOf(t.X, t.Z, out bi, out bj);
+                Quad q = new Quad { Min = t.Data.MinLevel, Max = t.Data.MaxLevel };
+                details[t.Data] = q;
+                if (NearVanilla(mask, bi, bj)) continue;
+                budget--;
+                int n = RiverDetail.N;
+                q.Rows = new byte[n * n * 4];
+                for (int r = 0; r < n; r++) Buffer.BlockCopy(t.Data.Levels, (n - 1 - r) * n * 4, q.Rows, r * n * 4, n * 4);
+                float s = BlockTerrain.Spacing;
+                string name = "SP2TD near river " + t.X.ToString("0", CultureInfo.InvariantCulture) + "," + t.Z.ToString("0", CultureInfo.InvariantCulture);
+                if (!MakeInput(q, name, t.X / s, -t.Z / s, n, t.Step, TdConfig.WaterQueue.Value + 3)) continue;
+                if (++detailsMade == 1)
+                    Log.Info("[RIVERS] first water of the rivers' own ground: " + t.Step.ToString("0.0", CultureInfo.InvariantCulture) + " m samples, levels " +
+                             q.Min.ToString("0", CultureInfo.InvariantCulture) + ".." + q.Max.ToString("0.#", CultureInfo.InvariantCulture) + " m");
+                float strength = TdConfig.FlowEnabled.Value ? TdConfig.FoamStrength.Value * 2f : 0f;
+                if (t.Data.Foam == null || strength <= 0f) continue;
+                try
+                {
+                    ushort[] white = new ushort[n * n];
+                    for (int r = 0; r < n; r++)
+                        for (int c = 0; c < n; c++) white[r * n + c] = RiverCurrent.Half(t.Data.Foam[(n - 1 - r) * n + c]);
+                    q.Foam = CrestWater.DataTexture(n, white, TextureFormat.RHalf, name + " foam");
+                    q.FoamInput = CrestWater.CreateFoam(parent, name + " foam", q.Foam, t.X, t.Z, n * t.Step, TdConfig.WaterQueue.Value + 3, strength);
+                }
+                catch (Exception e)
+                {
+                    Log.Warn("[RIVERS] " + name + ": no foam: " + e.Message);
+                }
+            }
+        }
+
         // The narrow rivers: each quadrant's input is made the first time its 30 m tile is shown (one a frame) and then switched with it.
         private void ShowRivers()
         {
@@ -548,8 +616,12 @@ namespace SP2TerrainDiffusion.Water
             if (q == null) return;
             if (q.Input != null) UnityEngine.Object.Destroy(q.Input.gameObject);
             if (q.Texture != null) UnityEngine.Object.Destroy(q.Texture);
+            if (q.FoamInput != null) UnityEngine.Object.Destroy(q.FoamInput.gameObject);
+            if (q.Foam != null) UnityEngine.Object.Destroy(q.Foam);
             q.Input = null;
             q.Texture = null;
+            q.FoamInput = null;
+            q.Foam = null;
         }
 
         // The culling range of each input follows the sea's height in Unity coordinates (the floating origin can move it).
@@ -567,6 +639,8 @@ namespace SP2TerrainDiffusion.Water
             }
             foreach (Unit e in units.Values)
                 if (e.Water != null && e.Water.Input != null) CrestWater.UpdateHeights(e.Water.Input, e.Water.Min, e.Water.Max);
+            foreach (Quad q in details.Values)
+                if (q.Input != null) CrestWater.UpdateHeights(q.Input, q.Min, q.Max);
         }
 
         private void Free(Entry e)
@@ -623,7 +697,7 @@ namespace SP2TerrainDiffusion.Water
                 Log.Info("[WATER] inputs " + Inputs + " (" + entries.Count + " blocks near, " + nones + " without raised water), made " + made + ", freed " +
                          freed + (failed > 0 ? ", failed " + failed : "") + (made > 0 ? ", " + (uploadMs / made).ToString("0.0", CultureInfo.InvariantCulture) +
                          " ms each (max " + uploadMax.ToString("0.0", CultureInfo.InvariantCulture) + ")" : "") + "; narrow rivers in " + quadsOn + " tile(s), fine ones in " +
-                         unitsOn + " unit(s); levels " + (state == 1 ? "on" : "OFF"));
+                         unitsOn + " unit(s), the finest in " + details.Count + " tile(s); levels " + (state == 1 ? "on" : "OFF"));
             nextLog = now + every;
         }
 
@@ -640,6 +714,8 @@ namespace SP2TerrainDiffusion.Water
             uploads.Clear();
             foreach (Unit e in units.Values) FreeQuad(e.Water);
             units.Clear();
+            foreach (Quad q in details.Values) FreeQuad(q);
+            details.Clear();
             CrestWater.RestorePrecision();
             return n;
         }

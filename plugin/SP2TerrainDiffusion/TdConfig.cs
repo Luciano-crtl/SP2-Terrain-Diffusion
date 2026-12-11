@@ -90,6 +90,18 @@ namespace SP2TerrainDiffusion
         public static ConfigEntry<string> SplitDistancesKm;
         public static ConfigEntry<string> FineDistancesKm;
         public static ConfigEntry<float> FineHoldHeight;
+        public static ConfigEntry<bool> RiverGround;
+        public static ConfigEntry<string> RiverDistancesKm;
+
+        // Distance (km) under which 7.5 m tiles with a river become 3.8 m ones (0) and those 1.9 m ones (1).
+        public static float RiverKm(int step)
+        {
+            string[] parts = (RiverDistancesKm.Value ?? "").Split(',');
+            float km;
+            if (step >= parts.Length || !float.TryParse(parts[step].Trim(), System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out km) || float.IsNaN(km)) km = step == 0 ? 0.9f : 0.45f;
+            return UnityEngine.Mathf.Clamp(km, 0f, 5f);
+        }
 
         // Distance (km) under which 30 m tiles become 15 m ones (0) and those 7.5 m ones (1), in worlds with TerrainSR.
         public static float FineKm(int step)
@@ -302,6 +314,12 @@ namespace SP2TerrainDiffusion
             FineHoldHeight = config.Bind("Streaming", "FineHoldHeight", 60f,
                 "Worlds with TerrainSR: while the aircraft is lower than this (m) over a 30 m tile, that tile is not replaced by finer ones, whose " +
                 "ground can be a few metres higher or lower.");
+            RiverGround = config.Bind("Streaming", "RiverGround", true,
+                "Worlds with TerrainSR: ground of 3.8 m and 1.9 m around the rivers closest to the camera: streams of their real width, falls and " +
+                "pools where they are steep, smoother shores. Made by the plugin itself, nothing is generated again.");
+            RiverDistancesKm = config.Bind("Streaming", "RiverDistancesKm", "0.9,0.45",
+                "Distances (km, the height above the ground counts too) under which a 1.9 km tile with a river (7.5 m) is replaced by 1 km ones " +
+                "(3.8 m), and those by 0.5 km ones (1.9 m).");
             MainThreadBudgetMs = config.Bind("Streaming", "MainThreadBudgetMs", 4f,
                 "Main-thread time a frame may spend putting tiles in place. One tile always fits; more only while under the budget.");
             PoolPerLevel = config.Bind("Streaming", "PoolPerLevel", 6,

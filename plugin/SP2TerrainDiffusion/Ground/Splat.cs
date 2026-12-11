@@ -53,7 +53,8 @@ namespace SP2TerrainDiffusion.Ground
         }
 
         // heights: absolute metres [z, x], res² samples spanning size metres. Returns [res a, res a, layers].
-        public float[,,] Paint(float[,] heights, float size, int alphaRes)
+        // bed: how much of each sample is a stream's gravel (north row first), or null.
+        public float[,,] Paint(float[,] heights, float size, int alphaRes, float[] bed = null)
         {
             int res = heights.GetLength(0);
             float spacing = size / (res - 1);
@@ -75,6 +76,13 @@ namespace SP2TerrainDiffusion.Ground
 
                 Array.Clear(w, 0, w.Length);
                 Weights(h, slope, w);
+                float gravel = bed != null ? bed[(res - 1 - y) * res + x] : 0f;
+                if (gravel > 0f)
+                {
+                    for (int l = 0; l < Layers; l++) w[l] *= 1f - gravel;
+                    w[dirt] += gravel * 0.6f;
+                    w[rock] += gravel * 0.4f;
+                }
                 float sum = 0f;
                 for (int l = 0; l < Layers; l++) sum += w[l];
                 if (sum <= 0f)

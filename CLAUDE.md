@@ -579,7 +579,19 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   - Logs: `[CURRENT] current x1, foam x1.5; Crest's flow on (...)`, `[CURRENT] first river current: ...`, `[CURRENT] current in n square(s) ...`.
   - Teste no jogo: voar baixo num rio: as ondulações descem? há espuma nos trechos íngremes? demais ou de menos (`[Current] Foam`)? FPS com
     `[Current] Enabled` ligado/desligado; com TerrainSR, ilhas e cor do fundo num rio de 100 m ou mais.
-  - Ideia em aberto: chão de ~1,9 m só em volta dos rios e perto do avião (cascatas e riachos na largura real).
+- P13 chão de 1,9 m em volta dos rios (11/12/2026): **só plugin, só compilado**; o `Streamer` real (seleção por rio, alturas, costuras) rodou fora do
+  jogo com arquivos reais. Só em mundos com TerrainSR; nada é gerado de novo (precisa dos `c_`, então `FINE_VERSION` 5).
+  - `Streamer`: níveis −3 (0,96 km, 3,75 m) e −4 (0,48 km, 1,9 m), com colisão, só em pedaços com rio ao lado e a menos de `[Streaming]
+    RiverDistancesKm` "0.9,0.45" (a altura conta). `Q` = 16 (bordas dos nós em 1/16 de px nativo). `[Streaming] RiverGround` liga e desliga. Um tile de
+    7,5 m não troca sob uma aeronave a menos de `FineHoldHeight` do chão (150 m em volta).
+  - `Ground/RiverDetail.cs` (só números): superfície Catmull-Rom pelas amostras de 7,5 m, rugosidade, riachos de até ~15 m na largura real (o leito de
+    11 m é aterrado), quedas de 1,2 m onde a água cai mais de 2–5 %: os degraus ficam em cotas fixas (`Stepped`), não ao longo do rio, então
+    unidades e afluentes batem. Poço abaixo da queda, pedras no leito, cascalho na textura (`Splat.Paint` com `bed`), espuma nas quedas.
+  - `FineStore.LoadRivers` lê `c_` e `g_` uma vez por unidade. `WaterStreamer.ShowDetails`: um input de nível por tile (queue + 3) e um de espuma.
+  - Medido fora do jogo: costura com nível mais grosso <= 0,1 mm, entre vizinhos <= 6 mm; ~10 ms por tile em worker no .NET 8 (no Mono deve ser mais).
+  - Logs: `around rivers 3.8 m within ...`, `tiles 1.9 m n / 3.8 m n / ...`, `[RIVERS] first water of the rivers' own ground ...`, `the finest in n tile(s)`.
+  - Teste no jogo: TerrainSR ligado, voar abaixo de ~300 m sobre um riacho de serra: as quedas aparecem? a água treme ou falha nos degraus? o chão pula ao
+    trocar? FPS e `hitches>16ms` com `RiverGround` ligado/desligado; pousar ao lado de um riacho.
 - Desligamentos do PC: cortes de energia (Kernel-Power 41, BugcheckCode 0) com o modelo na GPU, um deles com o jogo fechado.
   Mais um em 10/12 11:51, com o fp8 emulado na GPU (picos de 387 W).
   Outro em 10/12 18:14: treino curto na GPU (média 97 W, pico 242 W) com a CPU ocupada pela compilação do MIGraphX.

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -22,15 +23,18 @@ namespace SP2TerrainDiffusion.Ground
     // Worlds with TerrainSR have two more levels near the camera, with collision, from the 7.5 m units of FineStore (/fine):
     //   L-1  3.84 km  257² (15 m) = one unit, every 2nd sample;  L-2  1.92 km  257² (7.5 m) = a quarter of a unit
     // A 30 m tile only splits into them once its four units are in memory, and not while the aircraft is low over it.
+    // Around rivers right at the camera there are two levels more, made here from the L-2 ground and the rivers' curves (RiverDetail):
+    //   L-3  0.96 km  257² (3.75 m);  L-4  0.48 km  257² (1.9 m). Only tiles with a river in or beside them split that far.
     // Seams: a tile next to a coarser one takes, along that side, the coarser tile's own edge (its vertices linearly interpolated, as
     // the coarser tile draws it), so the two meet without T-junction cracks. When the neighbour changes the tile is redrawn; when only
     // its sides change, only its four edge lines are written (no splat, same vertical range).
     internal sealed class Streamer
     {
         public const int MaxLevel = 3;
-        private const int FinestLevel = -2;
-        private const int Q = 4;          // node edges are counted in quarters of a native px (the 7.5 m samples)
-        private const int HalfQ = BlockTerrain.Block / 2 * Q;   // 1024: the grid of nodes starts this far before native px 0
+        private const int FinestLevel = -4;
+        private const int Q = 16;         // node edges are counted in 16ths of a native px (the 1.9 m samples)
+        private const int FineQ = Q / FineStore.Sub;            // 4: of them between two of a fine unit's 7.5 m samples
+        private const int HalfQ = BlockTerrain.Block / 2 * Q;   // 4096: the grid of nodes starts this far before native px 0
         private const int NoStitch = -99;
         private const int Native = BlockTerrain.Block;   // 512
 
@@ -45,7 +49,7 @@ namespace SP2TerrainDiffusion.Ground
                 J = j;
             }
 
-            public int NQ => 256 << (L + 2);        // quarter px per edge
+            public int NQ => 256 << (L + 4);        // 16ths of a px per edge
             public int Row0Q => I * NQ - HalfQ;     // north edge
             public int Col0Q => J * NQ - HalfQ;     // west edge
             public int N => NQ / Q;                 // native px per edge
@@ -90,6 +94,7 @@ namespace SP2TerrainDiffusion.Ground
             public double Ms;
             public int[] Stitch;     // per side (N, S, W, E): the coarser level stitched to, or NoStitch
             public bool SeamOnly;   // redrawn only because a side changed
+            public RiverDetail.Result Detail;   // L-3 and L-4
         }
 
         private sealed class Tile
@@ -103,6 +108,14 @@ namespace SP2TerrainDiffusion.Ground
             public int[] Stitch;
             public float BaseY, SizeY;
             public Mesh Skirt;
+            public RiverDetail.Result Detail;
+        }
+
+        // The water of a tile finer than 7.5 m, for WaterStreamer.
+        internal struct DetailTile
+        {
+            public RiverDetail.Result Data;
+            public float X, Z, Step;     // its centre, the distance between its samples (m)
         }
 
         private sealed class Request
@@ -120,7 +133,10 @@ namespace SP2TerrainDiffusion.Ground
         private readonly GameObject root;
         private readonly Splat splat;
         private readonly float[] split = new float[MaxLevel + 1];
-        private readonly float[] fineSplit = new float[2];   // L0 -> L-1, L-1 -> L-2
+        private readonly float[] fineSplit = new float[4];   // L0 -> L-1, L-1 -> L-2, L-2 -> L-3, L-3 -> L-4
+        private readonly int finest;       // the finest level this world uses: -4, or -2 without the rivers' own ground
+        private readonly ConcurrentDictionary<Node, RiverDetail.Result> details = new ConcurrentDictionary<Node, RiverDetail.Result>();
+        private readonly Dictionary<long, Task> riverReads = new Dictionary<long, Task>();
         private readonly FineStore fine;   // null without TerrainSR
         private const float FineMargin = 1500f;   // units are asked for this much before they are needed (m)
         private readonly Dictionary<long, Task<bool>> fineReads = new Dictionary<long, Task<bool>>();   // looks on the disk
@@ -162,8 +178,13 @@ namespace SP2TerrainDiffusion.Ground
             string folder = WorldStore.FolderOf(world.Id);
             full = new BlockTerrain(folder, world.Seed, Addons.ReservedZones.GenerationKey(world));
             lows = new LowGridStore(folder);
-            fine = world.FineGround ? new FineStore(folder, full) : null;
-            for (int k = 0; k < 2; k++) fineSplit[k] = TdConfig.FineKm(k) * 1000f;
+            fine = world.FineGround ? new FineStore(folder, full, world.RiverSize, world.VerticalExaggeration) : null;
+            for (int k = 0; k < 2; k++)
+            {
+                fineSplit[k] = TdConfig.FineKm(k) * 1000f;
+                fineSplit[k + 2] = TdConfig.RiverKm(k) * 1000f;
+            }
+            finest = fine != null && world.Hydrology && TdConfig.RiverGround.Value ? FinestLevel : -2;
             Field = new StreamField(full, lows, mask, fine);
             splat = Splat.Create();
             for (int l = 0; l < pool.Length; l++) pool[l] = new Stack<Tile>();
@@ -178,7 +199,9 @@ namespace SP2TerrainDiffusion.Ground
             if (splat != null) Log.Info("[STREAM] splat layers: " + splat.Describe());
             if (fine != null)
                 Log.Info("[STREAM] TerrainSR: 15 m ground within " + (fineSplit[0] / 1000f).ToString("0.#", CultureInfo.InvariantCulture) + " km, 7.5 m within " +
-                         (fineSplit[1] / 1000f).ToString("0.#", CultureInfo.InvariantCulture) + " km");
+                         (fineSplit[1] / 1000f).ToString("0.#", CultureInfo.InvariantCulture) + " km" + (finest < -2
+                             ? "; around rivers 3.8 m within " + (fineSplit[2] / 1000f).ToString("0.##", CultureInfo.InvariantCulture) + " km, 1.9 m within " +
+                               (fineSplit[3] / 1000f).ToString("0.##", CultureInfo.InvariantCulture) + " km" : ""));
         }
 
         public BlockTerrain Full => full;
@@ -191,7 +214,7 @@ namespace SP2TerrainDiffusion.Ground
         private bool Covered(Node n)
         {
             if (shown.ContainsKey(n)) return true;
-            if (fine == null || n.L <= FinestLevel) return false;
+            if (fine == null || n.L <= finest) return false;
             return Covered(new Node(n.L - 1, n.I * 2, n.J * 2)) && Covered(new Node(n.L - 1, n.I * 2, n.J * 2 + 1)) &&
                    Covered(new Node(n.L - 1, n.I * 2 + 1, n.J * 2)) && Covered(new Node(n.L - 1, n.I * 2 + 1, n.J * 2 + 1));
         }
@@ -203,6 +226,18 @@ namespace SP2TerrainDiffusion.Ground
         public void FineUnits(HashSet<long> into)
         {
             if (fine != null) fine.Keys(into);
+        }
+
+        // The tiles finer than 7.5 m on screen, with their water.
+        public void DetailTiles(List<DetailTile> into)
+        {
+            foreach (KeyValuePair<Node, Tile> kv in shown)
+            {
+                RiverDetail.Result d = kv.Value.Detail;
+                if (kv.Key.L >= -2 || d == null || d.Levels == null) continue;
+                Node n = kv.Key;
+                into.Add(new DetailTile { Data = d, X = n.XMin + n.Size / 2f, Z = n.ZMin + n.Size / 2f, Step = n.Size / (n.Res - 1) });
+            }
         }
 
         public bool HasFineUnit(int u, int v) => fine != null && fine.Has(u, v);
@@ -247,7 +282,12 @@ namespace SP2TerrainDiffusion.Ground
                 for (int k = 0; k < 4; k++)
                 {
                     int u = n.I * 2 + k / 2, v = n.J * 2 + k % 2;
-                    if (!fine.Has(u, v)) jobs.Add(Task.Run(() => fine.Load(u, v)));
+                    bool rivers = finest < -2 && new Node(-1, u, v).Distance(p) < fineSplit[2];
+                    if (!fine.Has(u, v) || rivers)
+                        jobs.Add(Task.Run(() =>
+                        {
+                            if (fine.Load(u, v) && rivers) fine.LoadRivers(u, v);
+                        }));
                 }
             Task.WaitAll(jobs.ToArray());
         }
@@ -412,14 +452,64 @@ namespace SP2TerrainDiffusion.Ground
         // A 30 m or 15 m tile closer than its distance (a little farther once it is split, so it doesn't go back and forth).
         private bool SplitsFine(Node n, float d)
         {
-            if (fine == null || n.L <= FinestLevel) return false;
+            if (fine == null || n.L <= finest) return false;
             bool whole = shown.ContainsKey(n);
             float limit = fineSplit[-n.L] * (whole ? 1f : 1.15f);
             if (d * d + above * above >= limit * limit) return false;
+            if (n.L <= -2)
+            {
+                if (!HasRiver(n)) return false;
+                return !(whole && lowAircraft.HasValue && n.Distance(lowAircraft.Value) < 150f);   // as below
+            }
             if (n.L < 0) return true;   // the same unit as its parent's
             if (!HasFine(n)) return false;
             // Not under an aircraft on or near the ground: the new surface may be metres higher.
             return !(whole && lowAircraft.HasValue && n.Distance(lowAircraft.Value) < 200f);
+        }
+
+        // The fine unit a tile of L-1 or finer lies in.
+        private static void UnitOf(Node n, out int u, out int v)
+        {
+            int per = 1 << (-1 - n.L);
+            u = LowGridStore.FloorDiv(n.I, per);
+            v = LowGridStore.FloorDiv(n.J, per);
+        }
+
+        // A river in or right beside the tile. Its unit's rivers are read the first time one asks (until then: no).
+        private bool HasRiver(Node n)
+        {
+            int u, v;
+            UnitOf(n, out u, out v);
+            RiverDetail.Rivers r = fine.PeekRivers(u, v);
+            if (r == null)
+            {
+                long key = FineStore.Key(u, v);
+                Task reading;
+                if (!riverReads.TryGetValue(key, out reading) || reading.IsCompleted)
+                    riverReads[key] = Task.Run(() => fine.LoadRivers(u, v));
+                return false;
+            }
+            if (r.Lines.Count == 0 || fine.Peek(u, v) == null) return false;
+            float m = BlockTerrain.Spacing / Q;
+            return r.Touches((n.Col0Q - (v * FineStore.Unit * Q - HalfQ)) * m, (n.Row0Q - (u * FineStore.Unit * Q - HalfQ)) * m, n.Size, 25f);
+        }
+
+        // The ground of an L-3 or L-4 tile (any thread; kept while it is in use). Null when its unit is no longer in memory.
+        private RiverDetail.Result DetailOf(Node n)
+        {
+            RiverDetail.Result r;
+            if (details.TryGetValue(n, out r)) return r;
+            int u, v;
+            UnitOf(n, out u, out v);
+            float[] unit = fine.Peek(u, v);
+            RiverDetail.Rivers rivers = fine.PeekRivers(u, v);
+            if (unit == null || rivers == null) return null;
+            int row0 = u * FineStore.Unit * Q - HalfQ, col0 = v * FineStore.Unit * Q - HalfQ;
+            double m = BlockTerrain.Spacing / (double)Q;
+            r = RiverDetail.Make(unit, FineStore.Samples, rivers, (n.Row0Q - row0) / FineQ, (n.Col0Q - col0) / FineQ, FineQ / n.StepQ,
+                                 BlockTerrain.Spacing / FineStore.Sub, col0 * m, -row0 * m);
+            details[n] = r;
+            return r;
         }
 
         // Tiles no longer wanted go once what covers their ground is in place.
@@ -547,17 +637,32 @@ namespace SP2TerrainDiffusion.Ground
             float[,] h = new float[res, res];
             float floor = TdConfig.SeaFloorClamp.Value;
 
-            if (n.L < 0)
+            if (n.L < -2)
+            {
+                r.Detail = fine == null ? null : DetailOf(n);
+                if (r.Detail == null)   // dropped meanwhile: the next selection goes without it
+                {
+                    r.Ms = clock.Elapsed.TotalMilliseconds;
+                    return r;
+                }
+                for (int zr = 0; zr < res; zr++)
+                {
+                    int row = (res - 1 - zr) * RiverDetail.N;
+                    for (int xc = 0; xc < res; xc++) h[zr, xc] = r.Detail.Heights[row + xc];
+                }
+            }
+            else if (n.L < 0)
             {
                 int stride = n.L == -1 ? 2 : 1, samples = n.L == -1 ? FineStore.Half : FineStore.Samples;
-                int u = n.L == -1 ? n.I : LowGridStore.FloorDiv(n.I, 2), v = n.L == -1 ? n.J : LowGridStore.FloorDiv(n.J, 2);
+                int u, v;
+                UnitOf(n, out u, out v);
                 float[] unit = fine == null ? null : n.L == -1 ? fine.PeekHalf(u, v) : fine.Peek(u, v);
                 if (unit == null)   // dropped meanwhile: the next selection goes without it
                 {
                     r.Ms = clock.Elapsed.TotalMilliseconds;
                     return r;
                 }
-                int oi = n.Row0Q - (u * FineStore.Unit * Q - HalfQ), oj = n.Col0Q - (v * FineStore.Unit * Q - HalfQ);
+                int oi = (n.Row0Q - (u * FineStore.Unit * Q - HalfQ)) / FineQ, oj = (n.Col0Q - (v * FineStore.Unit * Q - HalfQ)) / FineQ;
                 for (int zr = 0; zr < res; zr++)
                 {
                     int row = (oi / stride + res - 1 - zr) * samples + oj / stride;
@@ -643,7 +748,8 @@ namespace SP2TerrainDiffusion.Ground
                 Widen(r, h[xc, zr]);
             }
             if (splat != null && !seamOnly)
-                r.Alpha = splat.Paint(h, n.Size, n.L <= 0 ? Mathf.Clamp(TdConfig.AlphamapNear.Value, 16, 512) : Mathf.Clamp(TdConfig.AlphamapFar.Value, 16, 256));
+                r.Alpha = splat.Paint(h, n.Size, n.L <= 0 ? Mathf.Clamp(TdConfig.AlphamapNear.Value, 16, 512) : Mathf.Clamp(TdConfig.AlphamapFar.Value, 16, 256),
+                                      r.Detail != null ? r.Detail.Bed : null);
             r.Min = min;
             r.Max = max;
             for (int zr = 0; zr < res; zr++)
@@ -696,6 +802,7 @@ namespace SP2TerrainDiffusion.Ground
             t.Go.transform.localPosition = new Vector3(n.XMin, r.BaseY, n.ZMin);
             UpdateSkirt(t, n, r.Normalized, r.SizeY);
             t.UsedLatent = r.UsedLatent;
+            t.Detail = r.Detail;
             t.Stitch = r.Stitch;
             t.BaseY = r.BaseY;
             t.SizeY = r.SizeY;
@@ -860,10 +967,10 @@ namespace SP2TerrainDiffusion.Ground
 
         private const int North = 0, South = 1, West = 2, East = 3;
 
-        // Points here are in quarters of a native px. The level-l node holding point (row, col).
+        // Points here are in 16ths of a native px. The level-l node holding point (row, col).
         private static Node NodeAt(int level, int row, int col)
         {
-            int size = 256 << (level + 2);
+            int size = 256 << (level + 4);
             return new Node(level, LowGridStore.FloorDiv(row + HalfQ, size), LowGridStore.FloorDiv(col + HalfQ, size));
         }
 
@@ -930,7 +1037,7 @@ namespace SP2TerrainDiffusion.Ground
             }
         }
 
-        // Side s of n (heights h, row 0 = south) set to the level-`level` tile's edge: its vertices every StepQ quarter px,
+        // Side s of n (heights h, row 0 = south) set to the level-`level` tile's edge: its vertices every StepQ 16ths of a px,
         // computed as that tile computes them (its sample, sea floor clamp, hybrid mask), linearly interpolated. False when
         // data it needs is not loaded (the side stays as it is).
         private bool StitchSide(Node n, float[,] h, int s, int level, float floor)
@@ -972,17 +1079,27 @@ namespace SP2TerrainDiffusion.Ground
             return true;
         }
 
-        // The height of tile c at its vertex on (row, col), in quarter px, exactly as Prepare makes it.
+        // The height of tile c at its vertex on (row, col), in 16ths of a px, exactly as Prepare makes it.
         private bool CoarseVertex(Node c, int row, int col, float floor, out float v)
         {
             v = 0f;
             int rr = row - c.Row0Q, cc = col - c.Col0Q;
             if (rr < 0 || cc < 0 || rr > c.NQ || cc > c.NQ) return false;
-            if (c.L < 0)   // L-1: its unit
+            if (c.L < -2)
             {
-                float[] unit = c.L == -1 && fine != null ? fine.PeekHalf(c.I, c.J) : null;
+                RiverDetail.Result d = fine == null ? null : DetailOf(c);
+                if (d == null) return false;
+                v = d.Heights[rr / c.StepQ * RiverDetail.N + cc / c.StepQ];
+            }
+            else if (c.L < 0)   // its unit
+            {
+                int u, w;
+                UnitOf(c, out u, out w);
+                float[] unit = fine == null ? null : c.L == -1 ? fine.PeekHalf(u, w) : fine.Peek(u, w);
                 if (unit == null) return false;
-                v = unit[rr / 2 * FineStore.Half + cc / 2];
+                int samples = c.L == -1 ? FineStore.Half : FineStore.Samples;
+                int oi = (c.Row0Q - (u * FineStore.Unit * Q - HalfQ)) / c.StepQ, oj = (c.Col0Q - (w * FineStore.Unit * Q - HalfQ)) / c.StepQ;
+                v = unit[(oi + rr / c.StepQ) * samples + oj + cc / c.StepQ];
             }
             else if (c.L == 0)
             {
@@ -1278,6 +1395,13 @@ namespace SP2TerrainDiffusion.Ground
                     return n.Distance(pos) < keep || n.Distance(ahead) < keep || (FineFocus.HasValue && n.Distance(FineFocus.Value) < keep);
                 });
             }
+            foreach (Node n in details.Keys)
+                if (!desired.Contains(n) && !shown.ContainsKey(n))
+                {
+                    RiverDetail.Result gone;
+                    details.TryRemove(n, out gone);
+                }
+            foreach (long key in riverReads.Where(x => x.Value.IsCompleted).Select(x => x.Key).ToList()) riverReads.Remove(key);
             full.TrimFar(bi, bj, Mathf.Max(1, TdConfig.KeepBlocksRadius.Value));
             lows.TrimFar(bi, bj, Mathf.CeilToInt(TdConfig.ViewDistanceKm.Value * 1000f / new Node(1, 0, 0).Size) + 4);
         }
@@ -1293,8 +1417,9 @@ namespace SP2TerrainDiffusion.Ground
         {
             int[] count = new int[MaxLevel - FinestLevel + 1];
             foreach (Node n in shown.Keys) count[n.L - FinestLevel]++;
-            return "tiles " + (fine != null ? "7.5 m " + count[0] + " / 15 m " + count[1] + " / " : "") + "L0 " + count[2] + " / L1 " + count[3] + " / L2 " +
-                   count[4] + " / L3 " + count[5];
+            return "tiles " + (finest < -2 ? "1.9 m " + count[0] + " / 3.8 m " + count[1] + " / " : "") +
+                   (fine != null ? "7.5 m " + count[2] + " / 15 m " + count[3] + " / " : "") + "L0 " + count[4] + " / L1 " + count[5] + " / L2 " +
+                   count[6] + " / L3 " + count[7];
         }
 
         private void Stats(float now)
@@ -1340,6 +1465,8 @@ namespace SP2TerrainDiffusion.Ground
             fineRequests.Clear();
             fineReads.Clear();
             fineToMake.Clear();
+            riverReads.Clear();
+            details.Clear();
             return n;
         }
     }

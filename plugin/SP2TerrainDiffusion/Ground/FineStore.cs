@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
+using SP2TerrainDiffusion.Water;
 
 namespace SP2TerrainDiffusion.Ground
 {
@@ -21,8 +22,13 @@ namespace SP2TerrainDiffusion.Ground
         private readonly ConcurrentDictionary<long, float[]> units = new ConcurrentDictionary<long, float[]>();
         private readonly ConcurrentDictionary<long, float[]> halves = new ConcurrentDictionary<long, float[]>();
 
-        public FineStore(string worldFolder, BlockTerrain full)
+        private readonly ConcurrentDictionary<long, RiverDetail.Rivers> rivers = new ConcurrentDictionary<long, RiverDetail.Rivers>();
+        private readonly float riverSize, vertical;
+
+        public FineStore(string worldFolder, BlockTerrain full, float riverSize, float vertical)
         {
+            this.riverSize = riverSize;
+            this.vertical = vertical;
             folder = Path.Combine(worldFolder, "blocks");
             this.full = full;
         }
@@ -51,6 +57,43 @@ namespace SP2TerrainDiffusion.Ground
         {
             float[] h;
             return halves.TryGetValue(Key(u, v), out h) ? h : null;
+        }
+
+        // The unit's rivers, for the ground finer than this (RiverDetail); null until LoadRivers.
+        public RiverDetail.Rivers PeekRivers(int u, int v)
+        {
+            RiverDetail.Rivers r;
+            return rivers.TryGetValue(Key(u, v), out r) ? r : null;
+        }
+
+        // Worker threads: from the files the server wrote before the unit's ground. A damaged or missing file counts as no river.
+        public void LoadRivers(int u, int v)
+        {
+            long key = Key(u, v);
+            if (rivers.ContainsKey(key)) return;
+            RiverDetail.Rivers r = new RiverDetail.Rivers();
+            try
+            {
+                string name = u + "_" + v, curves = Path.Combine(folder, "c_" + name + ".bin"), water = Path.Combine(folder, "g_" + name + ".f32");
+                if (File.Exists(curves))
+                {
+                    string error;
+                    List<float[]> lines = RiverCurrent.Parse(File.ReadAllBytes(curves), out error);
+                    float[] levels = null;
+                    byte[] data = File.Exists(water) ? File.ReadAllBytes(water) : null;
+                    if (data != null && data.Length == Half * Half * 4)
+                    {
+                        levels = new float[Half * Half];
+                        Buffer.BlockCopy(data, 0, levels, 0, data.Length);
+                    }
+                    if (error == null && levels != null) r = RiverDetail.Read(lines, levels, BlockTerrain.Spacing, riverSize, vertical);
+                }
+            }
+            catch (Exception e)
+            {
+                Log.Warn("[STREAM] reading the rivers of fine unit (" + u + "," + v + "): " + e.Message);
+            }
+            rivers[key] = r;
         }
 
         // Worker threads: from memory or the disk; false when it has to be made first.
@@ -87,6 +130,8 @@ namespace SP2TerrainDiffusion.Ground
             {
                 float[] dropped;
                 if (keep((int)(key >> 32), (int)(uint)key)) continue;
+                RiverDetail.Rivers gone;
+                rivers.TryRemove(key, out gone);
                 units.TryRemove(key, out dropped);
                 halves.TryRemove(key, out dropped);
             }

@@ -168,7 +168,7 @@ namespace SP2TerrainDiffusion.Water
             return a + (b - a) * u + (c - a + (a - b - c + d) * u) * v;
         }
 
-        private static float Hash(long i, long j, int salt)
+        internal static float Hash(long i, long j, int salt)
         {
             unchecked
             {
