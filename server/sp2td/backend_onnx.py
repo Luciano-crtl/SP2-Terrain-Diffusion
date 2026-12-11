@@ -32,6 +32,69 @@ GPU_SLEEP = 0.85  # part of a GPU call's expected time spent asleep (OrtNet._wai
 FP16_BLOCK = ["ReduceL2", "ReduceSum", "ReduceMean", "Pow", "Sqrt"]
 
 
+def plain_sums(model) -> int:
+    """Rewrites Unsqueeze(a), Unsqueeze(b) -> Concat -> [Cast fp32] -> ReduceSum -> [Cast fp16] as Add(a, b), in place;
+    returns how many. The export writes every sum of two images that way, and each one held both images twice more, once
+    in fp32. Same numbers (the fp32 sum rounded to fp16 is the fp16 sum), less memory."""
+    from onnx import helper, numpy_helper
+
+    g = model.graph
+    made = {o: n for n in g.node for o in n.output}
+    uses = {}
+    for n in g.node:
+        for i in n.input:
+            uses.setdefault(i, []).append(n)
+    values = {t.name: t for t in g.initializer}
+    out_names = {o.name for o in g.output}
+
+    def attr(n, key, default=None):
+        return next((helper.get_attribute_value(a) for a in n.attribute if a.name == key), default)
+
+    def axis0(n):  # the axes of an Unsqueeze or a ReduceSum are just [0]
+        axes = attr(n, "axes")
+        if axes is None and len(n.input) > 1 and n.input[1] in values:
+            axes = numpy_helper.to_array(values[n.input[1]]).ravel().tolist()
+        return axes is not None and list(axes) == [0]
+
+    def only_user(name):
+        return len(uses.get(name, ())) == 1 and name not in out_names
+
+    done = 0
+    gone = set()
+    for k, total in enumerate(list(g.node)):
+        if total.op_type != "ReduceSum" or attr(total, "keepdims", 1) != 0 or not axis0(total):
+            continue
+        chain, up = [total], made.get(total.input[0])
+        if up is not None and up.op_type == "Cast" and only_user(up.output[0]):
+            chain.append(up)
+            up = made.get(up.input[0])
+        if up is None or up.op_type != "Concat" or attr(up, "axis") != 0 or len(up.input) != 2 or not only_user(up.output[0]):
+            continue
+        parts = [made.get(i) for i in up.input]
+        if any(q is None or q.op_type != "Unsqueeze" or not axis0(q) for q in parts):
+            continue
+        chain.append(up)
+        out = total.output[0]
+        if len(chain) == 3:  # summed in fp32: the result goes straight back
+            back = uses.get(out, [])
+            if len(back) != 1 or back[0].op_type != "Cast" or out in out_names:
+                continue
+            chain.append(back[0])
+            out = back[0].output[0]
+        add = helper.make_node("Add", [q.input[0] for q in parts], [out], name=f"plain_sum_{k}")
+        at = next(j for j, n in enumerate(g.node) if n is total)
+        g.node.insert(at, add)
+        gone.update(id(n) for n in chain)
+        gone.update(id(q) for q in parts if only_user(q.output[0]))
+        done += 1
+    if done:
+        keep = [n for n in g.node if id(n) not in gone]
+        kept = [type(n).FromString(n.SerializeToString()) for n in keep]
+        del g.node[:]
+        g.node.extend(kept)
+    return done
+
+
 def prepared_model(name: str, variant: str = "folded") -> Path:
     """Path of a network in one of these variants (built once, cached in server/.cache/onnx):
 
@@ -39,7 +102,10 @@ def prepared_model(name: str, variant: str = "folded") -> Path:
               Div) and normalises the weights again on every call.
     folded    constant-folded once by ONNX Runtime (basic, provider-independent optimisations): each weight is
               stored once, already normalised. Same maths, half the file.
-    fp16      folded, converted to fp16 (inputs/outputs stay fp32; the norm ops in FP16_BLOCK stay fp32).
+    fp16      folded, converted to fp16 (inputs/outputs stay fp32; the norm ops in FP16_BLOCK stay fp32), its sums
+              written plainly (plain_sums): the 512 px decoder then holds 1 GB of VRAM instead of 2 (DirectML rounds its
+              one buffer up to a power of two). Output closer to fp32 than fp16-export's.
+    fp16-export  the same before plain_sums: what MIGraphX's compiled network was made from.
     """
     src = models.onnx_model_dir()
     if src is None:
@@ -60,8 +126,8 @@ def prepared_model(name: str, variant: str = "folded") -> Path:
         print(f"[sp2td] folded {name}: {folded.stat().st_size / 1e6:.0f} MB in {time.perf_counter() - t:.1f}s")
     if variant == "folded":
         return folded
-    if variant != "fp16":
-        raise ValueError(f"variant must be official, folded or fp16, not {variant!r}")
+    if variant not in ("fp16", "fp16-export"):
+        raise ValueError(f"variant must be official, folded, fp16 or fp16-export, not {variant!r}")
     half = CACHE / f"{name}.fp16.onnx"
     if not half.exists():
         import onnx
@@ -72,7 +138,18 @@ def prepared_model(name: str, variant: str = "folded") -> Path:
         onnx.save(m, str(half.with_suffix(".tmp")))
         half.with_suffix(".tmp").replace(half)
         print(f"[sp2td] fp16 {name}: {half.stat().st_size / 1e6:.0f} MB in {time.perf_counter() - t:.1f}s")
-    return half
+    if variant == "fp16-export":
+        return half
+    lean = CACHE / f"{name}.fp16-sums.onnx"
+    if not lean.exists():
+        import onnx
+
+        m = onnx.load(str(half))
+        n = plain_sums(m)
+        onnx.save(m, str(lean.with_suffix(".tmp")))
+        lean.with_suffix(".tmp").replace(lean)
+        print(f"[sp2td] {name}: {n} sums written plainly")
+    return lean
 
 
 def make_session(path, provider: str = "dml", fixed_dims: dict | None = None, threads: int | None = None):

@@ -102,7 +102,7 @@ def prepare() -> None:
 
     from . import backend_onnx
 
-    model = backend_onnx.prepared_model("decoder_model", "fp16")
+    model = backend_onnx.prepared_model("decoder_model", "fp16-export")
     library = _register(True)
     stamp = _stamp(model, library)
     CACHE.mkdir(parents=True, exist_ok=True)

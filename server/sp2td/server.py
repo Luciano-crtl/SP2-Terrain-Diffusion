@@ -273,7 +273,7 @@ class Server:
             dims = fixed[name] if s.get("fixed_shapes") else None
             if name == "decoder_model" and self.migraphx and variant == "fp16" and dims == migraphx.DIMS:
                 try:
-                    nets[name] = OrtNet(name, migraphx.session(path), 1)
+                    nets[name] = OrtNet(name, migraphx.session(backend_onnx.prepared_model(name, "fp16-export")), 1)
                     on = "MIGraphX"
                     continue
                 except Exception as e:
