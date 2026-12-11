@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SP2TerrainDiffusion.Ground;
 
 namespace SP2TerrainDiffusion.Water
 {
@@ -24,6 +25,14 @@ namespace SP2TerrainDiffusion.Water
             public ushort[] Flow;      // N x N x (east, north) m/s as half floats, rows south to north
             public ushort[] Foam;      // N x N, 0..1; null: none
             public float Fastest;
+
+            // Once its textures are made.
+            public void Recycle()
+            {
+                Buffers.Return(Flow);
+                Buffers.Return(Foam);
+                Flow = Foam = null;
+            }
         }
 
         private const float Roughness = 7.474f;    // 0.035^-0.6
@@ -60,7 +69,8 @@ namespace SP2TerrainDiffusion.Water
         // that sample is in the world (m), so that the foam's patches go on in the next square. Null without a river in reach.
         public static Result Make(List<float[]> lines, double row0, double col0, int n, float step, float px, double east0, double north0, Options o)
         {
-            float[] vx = new float[n * n], vy = new float[n * n], foam = new float[n * n], best = new float[n * n];
+            float[] vx = Buffers.Rent<float>(n * n, true), vy = Buffers.Rent<float>(n * n, true), foam = Buffers.Rent<float>(n * n, true),
+                    best = Buffers.Rent<float>(n * n);
             for (int k = 0; k < best.Length; k++) best[k] = float.MaxValue;
             bool any = false, foams = false;
             float fastest = 0f;
@@ -137,8 +147,12 @@ namespace SP2TerrainDiffusion.Water
                     }
                 }
             }
-            if (!any) return null;
-            Result result = new Result { N = n, Flow = new ushort[n * n * 2], Foam = foams ? new ushort[n * n] : null, Fastest = fastest };
+            Buffers.Return(best);
+            Result result = !any ? null : new Result
+            {
+                N = n, Flow = Buffers.Rent<ushort>(n * n * 2), Foam = foams ? Buffers.Rent<ushort>(n * n) : null, Fastest = fastest,
+            };
+            if (any)
             for (int row = 0; row < n; row++)
             for (int col = 0; col < n; col++)
             {
@@ -147,6 +161,9 @@ namespace SP2TerrainDiffusion.Water
                 result.Flow[to * 2 + 1] = Half(vy[from]);
                 if (foams) result.Foam[to] = Half(foam[from]);
             }
+            Buffers.Return(vx);
+            Buffers.Return(vy);
+            Buffers.Return(foam);
             return result;
         }
 
@@ -186,7 +203,7 @@ namespace SP2TerrainDiffusion.Water
             int sign = v < 0f ? 0x8000 : 0;
             float a = Math.Abs(v);
             if (!(a >= 6.104e-5f)) return (ushort)sign;
-            int bits = BitConverter.ToInt32(BitConverter.GetBytes(Math.Min(a, 65000f)), 0) + 0x1000;   // rounds
+            int bits = BitConverter.SingleToInt32Bits(Math.Min(a, 65000f)) + 0x1000;   // rounds
             return (ushort)(sign | ((bits >> 13) - (112 << 10)));
         }
     }

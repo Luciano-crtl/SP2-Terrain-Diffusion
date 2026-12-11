@@ -44,7 +44,7 @@ namespace SP2TerrainDiffusion.Ground
         // width x height pixels, row 0 = south; metres: how wide the picture is. forward: where the aircraft points (x, z).
         public static Color32[] Paint(List<TileInfo> tiles, List<PieceInfo> asked, Vector2 centre, Vector2 forward, float metres, int width, int height)
         {
-            Canvas c = new Canvas { P = new Color32[width * height], W = width, H = height };
+            Canvas c = new Canvas { P = Buffers.Rent<Color32>(width * height), W = width, H = height };
             for (int k = 0; k < c.P.Length; k++) c.P[k] = Nothing;
             float px = metres / width;
             float x0 = centre.x - metres / 2f, z0 = centre.y - height * px / 2f;

@@ -142,25 +142,23 @@ namespace SP2TerrainDiffusion.Wind
             Stopwatch clock = Stopwatch.StartNew();
             float span = (res - 1) * spacing;
             Vector2 origin = c - new Vector2(span, span) * 0.5f;
-            float[] level = new float[res * res];
+            List<MipLevelInfo> mips = new List<MipLevelInfo>();
+            int total = 0;
+            for (int mw = res, mh = res; ; mw = Mathf.Max(1, mw / 2), mh = Mathf.Max(1, mh / 2))
+            {
+                mips.Add(new MipLevelInfo { Offset = total, Width = mw, Height = mh });
+                total += mw * mh;
+                if (mips.Count >= maxMips || (mw <= 1 && mh <= 1)) break;
+            }
+            float[] all = Ground.Buffers.Rent<float>(total);   // every level, one after the other; given back by Install
             for (int r = 0; r < res; r++)
             {
                 float z = origin.y + span * (1f - r / (float)(res - 1));
                 for (int col = 0; col < res; col++)
-                    level[r * res + col] = Mathf.Max(shape.Height(origin.x + col * spacing, z), sea);
+                    all[r * res + col] = Mathf.Max(shape.Height(origin.x + col * spacing, z), sea);
             }
 
-            List<MipLevelInfo> mips = new List<MipLevelInfo>();
-            List<float> all = new List<float>(level.Length * 4 / 3 + 4);
-            int w = res, h = res;
-            float[] current = level;
-            while (true)
-            {
-                mips.Add(new MipLevelInfo { Offset = all.Count, Width = w, Height = h });
-                all.AddRange(current);
-                if (mips.Count >= maxMips || (w <= 1 && h <= 1)) break;
-                current = Downsample(current, w, h, out w, out h);
-            }
+            for (int k = 1; k < mips.Count; k++) Downsample(all, mips[k - 1], mips[k]);
 
             return new Window
             {
@@ -169,28 +167,24 @@ namespace SP2TerrainDiffusion.Wind
                 Size = new Vector2(span, span),
                 Resolution = res,
                 Spacing = spacing,
-                Data = all.ToArray(),
+                Data = all,
                 Mips = mips.ToArray(),
                 BuildMs = clock.Elapsed.TotalMilliseconds,
             };
         }
 
         // Same 2x2 average as the game's own pyramid.
-        private static float[] Downsample(float[] source, int width, int height, out int newWidth, out int newHeight)
+        private static void Downsample(float[] all, MipLevelInfo from, MipLevelInfo to)
         {
-            newWidth = Mathf.Max(1, width / 2);
-            newHeight = Mathf.Max(1, height / 2);
-            float[] result = new float[newWidth * newHeight];
-            for (int y = 0; y < newHeight; y++)
-            for (int x = 0; x < newWidth; x++)
+            for (int y = 0; y < to.Height; y++)
+            for (int x = 0; x < to.Width; x++)
             {
                 float sum = 0f;
                 for (int dy = 0; dy < 2; dy++)
                 for (int dx = 0; dx < 2; dx++)
-                    sum += source[Mathf.Min(y * 2 + dy, height - 1) * width + Mathf.Min(x * 2 + dx, width - 1)];
-                result[y * newWidth + x] = sum / 4f;
+                    sum += all[from.Offset + Mathf.Min(y * 2 + dy, from.Height - 1) * from.Width + Mathf.Min(x * 2 + dx, from.Width - 1)];
+                all[to.Offset + y * to.Width + x] = sum / 4f;
             }
-            return result;
         }
 
         private static void Install(Window window)
@@ -227,6 +221,8 @@ namespace SP2TerrainDiffusion.Wind
 
             CalculatedField.SetValue(source, true);
             DataField.SetValue(source, new NativeArray<float>(window.Data, Allocator.Persistent));
+            Ground.Buffers.Return(window.Data);
+            window.Data = null;
             MipsField.SetValue(source, new NativeArray<MipLevelInfo>(window.Mips, Allocator.Persistent));
             OriginField.SetValue(source, window.Origin);
             SizeField.SetValue(source, window.Size);

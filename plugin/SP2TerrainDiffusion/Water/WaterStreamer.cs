@@ -277,14 +277,15 @@ namespace SP2TerrainDiffusion.Water
                 {
                     string path = Path.Combine(dir, "v_" + name + ".f32");
                     if (!File.Exists(path)) return new Loaded { Missing = true };
-                    byte[] data = File.ReadAllBytes(path);
+                    byte[] data = Buffers.ReadFile(path);
                     if (data.Length != Samples * Samples * 4) return new Loaded { Error = "has " + data.Length + " bytes (being written?)" };
                     r.Rows = Cut(data, Samples, 0, 0, Samples, out r.Min, out r.Max, out error);
+                    Buffers.ReturnBytes(data);
                     if (error != null) return new Loaded { Error = error };
                 }
                 string all = Path.Combine(dir, "w_" + name + ".f32");
                 if (!narrow || !File.Exists(all)) return r;
-                byte[] levels = File.ReadAllBytes(all);
+                byte[] levels = Buffers.ReadFile(all);
                 if (levels.Length != Samples * Samples * 4) return new Loaded { Error = "(rivers) has " + levels.Length + " bytes (being written?)" };
                 r.Quads = new Quad[4];
                 for (int k = 0; k < 4; k++)
@@ -293,6 +294,7 @@ namespace SP2TerrainDiffusion.Water
                     q.Rows = Cut(levels, Samples, k / 2 * Half, k % 2 * Half, Half + 1, out q.Min, out q.Max, out error);
                     if (error != null) return new Loaded { Error = "(rivers) " + error };
                 }
+                Buffers.ReturnBytes(levels);
                 return r;
             }
             catch (Exception e)
@@ -304,7 +306,7 @@ namespace SP2TerrainDiffusion.Water
         // n x n samples from (row, col) of levels in rows of `width`, turned south to north as the texture wants them.
         private static byte[] Cut(byte[] data, int width, int row, int col, int n, out float min, out float max, out string error)
         {
-            byte[] rows = new byte[n * n * 4];
+            byte[] rows = Buffers.RentBytes(n * n * 4);
             for (int r = 0; r < n; r++)
                 Buffer.BlockCopy(data, ((row + n - 1 - r) * width + col) * 4, rows, r * n * 4, n * 4);
             min = float.MaxValue;
@@ -375,6 +377,8 @@ namespace SP2TerrainDiffusion.Water
                 {
                     string name = e.Bi + "," + e.Bj;
                     e.Texture = CrestWater.LevelTexture(Samples, r.Rows, "SP2TD water " + name);
+                    Buffers.ReturnBytes(r.Rows);
+                    r.Rows = null;
                     e.Min = r.Min;
                     e.Max = r.Max;
                     e.Input = CrestWater.Create(parent, "SP2TD Water " + name, e.Texture, e.Bj * BlockTerrain.Block * s, -e.Bi * BlockTerrain.Block * s,
@@ -436,10 +440,11 @@ namespace SP2TerrainDiffusion.Water
             {
                 if (!File.Exists(path)) return new Loaded { None = true };
                 int n = FineStore.Half;
-                byte[] data = File.ReadAllBytes(path);
+                byte[] data = Buffers.ReadFile(path);
                 if (data.Length != n * n * 4) return new Loaded { Error = "has " + data.Length + " bytes (being written?)" };
                 Loaded r = new Loaded();
                 r.Rows = Cut(data, n, 0, 0, n, out r.Min, out r.Max, out r.Error);
+                Buffers.ReturnBytes(data);
                 return r;
             }
             catch (Exception e)
@@ -530,7 +535,7 @@ namespace SP2TerrainDiffusion.Water
                 if (NearVanilla(mask, bi, bj)) continue;
                 budget--;
                 int n = RiverDetail.N;
-                q.Rows = new byte[n * n * 4];
+                q.Rows = Buffers.RentBytes(n * n * 4);
                 for (int r = 0; r < n; r++) Buffer.BlockCopy(t.Data.Levels, (n - 1 - r) * n * 4, q.Rows, r * n * 4, n * 4);
                 float s = BlockTerrain.Spacing;
                 string name = "SP2TD near river " + t.X.ToString("0", CultureInfo.InvariantCulture) + "," + t.Z.ToString("0", CultureInfo.InvariantCulture);
@@ -542,10 +547,11 @@ namespace SP2TerrainDiffusion.Water
                 if (t.Data.Foam == null || strength <= 0f) continue;
                 try
                 {
-                    ushort[] white = new ushort[n * n];
+                    ushort[] white = Buffers.Rent<ushort>(n * n);
                     for (int r = 0; r < n; r++)
                         for (int c = 0; c < n; c++) white[r * n + c] = RiverCurrent.Half(t.Data.Foam[(n - 1 - r) * n + c]);
                     q.Foam = CrestWater.DataTexture(n, white, TextureFormat.RHalf, name + " foam");
+                    Buffers.Return(white);
                     q.FoamInput = CrestWater.CreateFoam(parent, name + " foam", q.Foam, t.X, t.Z, n * t.Step, TdConfig.WaterQueue.Value + 3, strength);
                 }
                 catch (Exception e)
@@ -597,9 +603,10 @@ namespace SP2TerrainDiffusion.Water
             try
             {
                 q.Texture = CrestWater.LevelTexture(n, q.Rows, name);
+                Buffers.ReturnBytes(q.Rows);
+                q.Rows = null;
                 q.Input = CrestWater.Create(parent, name, q.Texture, col * s, -row * s, n * step, n * step, q.Min, q.Max, LodInputBlend.Off, queue);
                 if (q.Input == null) throw new InvalidOperationException("Crest's level input can't be set up");
-                q.Rows = null;
                 return true;
             }
             catch (Exception ex)

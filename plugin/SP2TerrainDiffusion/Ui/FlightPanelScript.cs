@@ -151,6 +151,7 @@ namespace SP2TerrainDiffusion.Ui
                     }
                     texture.SetPixels32(done.Result);
                     texture.Apply(false);
+                    Buffers.Return(done.Result);
                     picture.texture = texture;
                     picture.color = Color.white;
                 }

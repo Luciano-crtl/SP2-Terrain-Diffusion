@@ -232,6 +232,7 @@ namespace SP2TerrainDiffusion.Water
                 if (failed++ < 3) Log.Warn("[CURRENT] " + Name(s) + ": " + e.Message);
                 Free(s);
             }
+            r.Recycle();
         }
 
         private void Report(float now)

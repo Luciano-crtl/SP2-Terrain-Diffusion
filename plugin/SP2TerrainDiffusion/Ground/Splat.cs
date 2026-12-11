@@ -58,7 +58,7 @@ namespace SP2TerrainDiffusion.Ground
         {
             int res = heights.GetLength(0);
             float spacing = size / (res - 1);
-            float[,,] a = new float[alphaRes, alphaRes, Layers];
+            float[,,] a = Buffers.RentLayers(alphaRes, Layers);
             float[] w = new float[Layers];
             for (int ay = 0; ay < alphaRes; ay++)
             for (int ax = 0; ax < alphaRes; ax++)
@@ -87,7 +87,7 @@ namespace SP2TerrainDiffusion.Ground
                 for (int l = 0; l < Layers; l++) sum += w[l];
                 if (sum <= 0f)
                 {
-                    a[ay, ax, grass] = 1f;
+                    for (int l = 0; l < Layers; l++) a[ay, ax, l] = l == grass ? 1f : 0f;
                     continue;
                 }
                 for (int l = 0; l < Layers; l++) a[ay, ax, l] = w[l] / sum;

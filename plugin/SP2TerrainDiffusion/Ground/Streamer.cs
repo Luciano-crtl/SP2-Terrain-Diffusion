@@ -167,7 +167,7 @@ namespace SP2TerrainDiffusion.Ground
         // ---- stats ----
         private int built, rebuilt, removed, created, fullGen, fullDisk, lowGen, lowFromFull, lowLatent, failedRequests, seamRedraws, fineMade, fineDisk;
         private double applyMs, applyMax, tickMax, prepMs;
-        private int applyCount, prepCount, hitches;
+        private int applyCount, prepCount, hitches, hitchesCollecting, collectionsSeen = -1;
 
         public IHeightField Field { get; }
 
@@ -380,6 +380,7 @@ namespace SP2TerrainDiffusion.Ground
                     continue;
                 }
                 Apply(r);
+                Recycle(r);
                 done++;
             }
             Terrain.SetConnectivityDirty();
@@ -417,6 +418,7 @@ namespace SP2TerrainDiffusion.Ground
                 }
                 waiting.Remove(job.Result.Key);
                 Apply(job.Result);
+                Recycle(job.Result);
             }
             Terrain.SetConnectivityDirty();
             Physics.SyncTransforms();
@@ -431,6 +433,8 @@ namespace SP2TerrainDiffusion.Ground
         public void Tick(Vector2 camera, float cameraY, Vector3? aircraft)
         {
             Stopwatch clock = Stopwatch.StartNew();
+            int collections = GC.CollectionCount(0);
+            if (collectionsSeen < 0) collectionsSeen = collections;
             float now = Time.unscaledTime;
             if (lastPosTime > 0f && now > lastPosTime)
             {
@@ -472,7 +476,11 @@ namespace SP2TerrainDiffusion.Ground
             if (ms > costWorst) costWorst = ms;
             costMs += ms;
             costFrames++;
-            if (ms > 16.0) hitches++;
+            if (ms > 16.0)
+            {
+                hitches++;
+                if (GC.CollectionCount(0) != collections) hitchesCollecting++;
+            }
             Stats(now);
         }
 
@@ -657,6 +665,15 @@ namespace SP2TerrainDiffusion.Ground
             }
         }
 
+        // The heights and texture of a tile that was put in place (or is not needed any more) serve the next one.
+        private static void Recycle(Prepared r)
+        {
+            Buffers.Return(r.Normalized);
+            Buffers.Return(r.Alpha);
+            r.Normalized = null;
+            r.Alpha = null;
+        }
+
         // Puts finished tiles in place: at least one a frame, more while under the budget.
         private void ApplyReady(Stopwatch tick)
         {
@@ -668,9 +685,14 @@ namespace SP2TerrainDiffusion.Ground
             {
                 Prepared r = ready[0];
                 ready.RemoveAt(0);
-                if (!desired.Contains(r.Key) && !shown.ContainsKey(r.Key)) continue;   // flew past it
+                if (!desired.Contains(r.Key) && !shown.ContainsKey(r.Key))   // flew past it
+                {
+                    Recycle(r);
+                    continue;
+                }
                 Stopwatch clock = Stopwatch.StartNew();
                 Apply(r);
+                Recycle(r);
                 double ms = clock.Elapsed.TotalMilliseconds;
                 applyMs += ms;
                 applyCount++;
@@ -695,7 +717,7 @@ namespace SP2TerrainDiffusion.Ground
             Stopwatch clock = Stopwatch.StartNew();
             Prepared r = new Prepared { Key = n, SeamOnly = seamOnly };
             int res = n.Res;
-            float[,] h = new float[res, res];
+            float[,] h = Buffers.RentGrid(res);   // every sample is written below
             float floor = TdConfig.SeaFloorClamp.Value;
 
             if (n.L < -2)
@@ -703,6 +725,7 @@ namespace SP2TerrainDiffusion.Ground
                 r.Detail = fine == null ? null : DetailOf(n);
                 if (r.Detail == null)   // dropped meanwhile: the next selection goes without it
                 {
+                    Buffers.Return(h);
                     r.Ms = clock.Elapsed.TotalMilliseconds;
                     return r;
                 }
@@ -720,6 +743,7 @@ namespace SP2TerrainDiffusion.Ground
                 float[] unit = fine == null ? null : n.L == -1 ? fine.PeekHalf(u, v) : fine.Peek(u, v);
                 if (unit == null)   // dropped meanwhile: the next selection goes without it
                 {
+                    Buffers.Return(h);
                     r.Ms = clock.Elapsed.TotalMilliseconds;
                     return r;
                 }
@@ -737,6 +761,7 @@ namespace SP2TerrainDiffusion.Ground
                 if (block == null)
                 {
                     r.MissingFull = new List<long> { BlockKey(bi, bj) };
+                    Buffers.Return(h);
                     r.Ms = clock.Elapsed.TotalMilliseconds;
                     return r;
                 }
@@ -763,6 +788,7 @@ namespace SP2TerrainDiffusion.Ground
                 }
                 if (r.MissingLow != null)
                 {
+                    Buffers.Return(h);
                     r.Ms = clock.Elapsed.TotalMilliseconds;
                     return r;
                 }
@@ -937,6 +963,36 @@ namespace SP2TerrainDiffusion.Ground
         // holes open along the seam even though the heightmaps match. A vertical strip hanging from each edge (no collider) hides them.
 
         private static Material skirtMaterial;
+        private static readonly Dictionary<int, SkirtArrays> skirtArrays = new Dictionary<int, SkirtArrays>();   // by the tile's samples a side
+
+        // Filled again for every strip; the triangles and normals never change.
+        private sealed class SkirtArrays
+        {
+            public readonly Vector3[] Vertices, Normals;
+            public readonly Color[] Colors;
+            public readonly int[] Triangles;
+
+            public SkirtArrays(int perSide)
+            {
+                Vertices = new Vector3[4 * perSide * 2];
+                Colors = new Color[Vertices.Length];
+                // Normals up: lit like the ground around it (the two faces' own normals would cancel out to black).
+                Normals = new Vector3[Vertices.Length];
+                for (int i = 0; i < Normals.Length; i++) Normals[i] = Vector3.up;
+                Triangles = new int[4 * (perSide - 1) * 12];
+                int ti = 0;
+                for (int s = 0; s < 4; s++)
+                    for (int k = 0; k < perSide - 1; k++)
+                    {
+                        int a = s * perSide * 2 + 2 * k, b = a + 1, c = a + 2, d = a + 3;
+                        // both faces: the strip is seen from either side
+                        Triangles[ti++] = a; Triangles[ti++] = c; Triangles[ti++] = b;
+                        Triangles[ti++] = b; Triangles[ti++] = c; Triangles[ti++] = d;
+                        Triangles[ti++] = a; Triangles[ti++] = b; Triangles[ti++] = c;
+                        Triangles[ti++] = b; Triangles[ti++] = d; Triangles[ti++] = c;
+                    }
+            }
+        }
 
         private void UpdateSkirt(Tile t, Node n, float[,] hn, float sizeY)
         {
@@ -981,15 +1037,15 @@ namespace SP2TerrainDiffusion.Ground
             int res = hn.GetLength(0);
             float sp = n.Size / (res - 1);
             int perSide = res;
-            Vector3[] v = new Vector3[4 * perSide * 2];
-            Color[] col = new Color[v.Length];
+            SkirtArrays arrays;
+            if (!skirtArrays.TryGetValue(res, out arrays)) skirtArrays[res] = arrays = new SkirtArrays(res);
+            Vector3[] v = arrays.Vertices;
+            Color[] col = arrays.Colors;
             Color ground = TdConfig.SkirtColor.Value, snowColour = new Color(0.9f, 0.92f, 0.95f, 1f);
             float baseY = t.Go.transform.localPosition.y, snowLine = TdConfig.SnowLine.Value;
-            int[] tri = new int[4 * (perSide - 1) * 12];
-            int vi = 0, ti = 0;
+            int vi = 0;
             for (int s = 0; s < 4; s++)
             {
-                int start = vi;
                 for (int k = 0; k < perSide; k++)
                 {
                     int zr = s == 0 ? res - 1 : s == 1 ? 0 : k;
@@ -1002,25 +1058,17 @@ namespace SP2TerrainDiffusion.Ground
                     col[vi] = c;
                     v[vi++] = new Vector3(top.x, y - depth, top.z);
                 }
-                for (int k = 0; k < perSide - 1; k++)
-                {
-                    int a = start + 2 * k, b = a + 1, c = a + 2, d = a + 3;
-                    // both faces: the strip is seen from either side
-                    tri[ti++] = a; tri[ti++] = c; tri[ti++] = b;
-                    tri[ti++] = b; tri[ti++] = c; tri[ti++] = d;
-                    tri[ti++] = a; tri[ti++] = b; tri[ti++] = c;
-                    tri[ti++] = b; tri[ti++] = d; tri[ti++] = c;
-                }
             }
             Mesh m = t.Skirt;
-            m.Clear();
-            m.vertices = v;
-            m.triangles = tri;
+            if (m.vertexCount != v.Length)
+            {
+                m.Clear();
+                m.vertices = v;
+                m.triangles = arrays.Triangles;
+                m.normals = arrays.Normals;
+            }
+            else m.vertices = v;
             m.colors = col;
-            // Normals up: lit like the ground around it (the two faces' own normals would cancel out to black).
-            Vector3[] up = new Vector3[v.Length];
-            for (int i = 0; i < up.Length; i++) up[i] = Vector3.up;
-            m.normals = up;
             m.RecalculateBounds();
         }
 
@@ -1361,6 +1409,7 @@ namespace SP2TerrainDiffusion.Ground
                 req.Task = null;
                 int bi, bj;
                 BlockOfKey(kv.Key, out bi, out bj);
+                int bytes = reply.Body.Length;
                 bool ok = false;
                 if (reply.Ok)
                 {
@@ -1401,6 +1450,8 @@ namespace SP2TerrainDiffusion.Ground
                         }
                     }
                 }
+                string problem = ok ? null : reply.Ok ? "wrong size (" + bytes + " bytes)" : reply.Describe();
+                reply.Release();   // the stores above copied it
                 if (ok)
                 {
                     (done ?? (done = new List<long>())).Add(kv.Key);
@@ -1411,7 +1462,7 @@ namespace SP2TerrainDiffusion.Ground
                     failedRequests++;
                     req.RetryAt = now + 10f;
                     Log.Warn("[NET] " + (kind == Data.Fine ? "fine ground" : isFull ? "block" : "low grid") + " (" + bi + "," + bj + ") failed after " + Seconds(reply.Ms) + ": " +
-                             (reply.Ok ? "wrong size (" + reply.Body.Length + " bytes)" : reply.Describe()) + "; retrying in 10 s");
+                             problem + "; retrying in 10 s");
                 }
             }
             if (done != null) foreach (long k in done) table.Remove(k);
@@ -1459,11 +1510,12 @@ namespace SP2TerrainDiffusion.Ground
                     return n.Distance(pos) < keep || n.Distance(ahead) < keep || (FineFocus.HasValue && n.Distance(FineFocus.Value) < keep);
                 });
             }
+            bool idle = preparing.Count == 0 && ready.Count == 0;   // no worker or finished tile can still hold one
             foreach (Node n in details.Keys)
                 if (!desired.Contains(n) && !shown.ContainsKey(n))
                 {
                     RiverDetail.Result gone;
-                    details.TryRemove(n, out gone);
+                    if (details.TryRemove(n, out gone) && idle) gone.Recycle();
                 }
             foreach (long key in riverReads.Where(x => x.Value.IsCompleted).Select(x => x.Key).ToList()) riverReads.Remove(key);
             full.TrimFar(bi, bj, Mathf.Max(1, TdConfig.KeepBlocksRadius.Value));
@@ -1497,7 +1549,8 @@ namespace SP2TerrainDiffusion.Ground
             Log.Info("[STREAM] " + LevelText() + " (wanted " + desired.Count + ", preparing " + preparing.Count + ", waiting for data " + waiting.Count +
                      ", ready " + ready.Count + "); built " + built + ", redrawn " + rebuilt + ", seams redrawn " + seamRedraws + ", removed " + removed + ", new objects " + created +
                      ", pooled " + pooled + "; main-thread apply avg " + (applyCount > 0 ? applyMs / applyCount : 0).ToString("0.0") + " ms, max " +
-                     applyMax.ToString("0.0") + " ms; tick max " + tickMax.ToString("0.0") + " ms, hitches>16ms " + hitches + "; prepare avg " +
+                     applyMax.ToString("0.0") + " ms; tick max " + tickMax.ToString("0.0") + " ms, hitches>16ms " + hitches + " (" + hitchesCollecting +
+                     " in a garbage collection; " + (GC.CollectionCount(0) - collectionsSeen) + " collection(s) in all); prepare avg " +
                      (prepCount > 0 ? prepMs / prepCount : 0).ToString("0") + " ms off-thread; data: blocks " + fullGen + " generated / " + fullDisk +
                      " disk, low grids " + lowGen + " generated / " + lowLatent + " cached / " + lowFromFull + " from blocks" +
                      (fine != null ? ", fine units " + fineMade + " from the server / " + fineDisk + " disk" : "") +
@@ -1506,7 +1559,8 @@ namespace SP2TerrainDiffusion.Ground
                      velocity.magnitude.ToString("0") + " m/s");
             built = rebuilt = removed = created = fullGen = fullDisk = lowGen = lowFromFull = lowLatent = failedRequests = seamRedraws = fineMade = fineDisk = 0;
             applyMs = applyMax = tickMax = prepMs = 0;
-            applyCount = prepCount = hitches = 0;
+            applyCount = prepCount = hitches = hitchesCollecting = 0;
+            collectionsSeen = GC.CollectionCount(0);
         }
 
         public int Dispose()

@@ -163,7 +163,12 @@ namespace SP2TerrainDiffusion.Ground
                 try
                 {
                     string path = PathOf(bi, bj);
-                    if (File.Exists(path)) values = Decode(File.ReadAllBytes(path)) ?? Absent;
+                    if (File.Exists(path))
+                    {
+                        byte[] data = Buffers.ReadFile(path);
+                        values = Decode(data) ?? Absent;
+                        Buffers.ReturnBytes(data);
+                    }
                 }
                 catch (Exception e)
                 {

@@ -15,6 +15,14 @@ namespace SP2TerrainDiffusion.Backend
     {
         public int Status;
         public byte[] Body = new byte[0];
+
+        // When the body was read and nobody keeps it: its array serves another answer. Optional.
+        public void Release()
+        {
+            byte[] body = Body;
+            Body = new byte[0];
+            Ground.Buffers.ReturnBytes(body);
+        }
         public string Source = "";   // X-Source of /block: disk or generated
         public readonly Dictionary<string, string> Headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         public string Error = "";
@@ -94,11 +102,7 @@ namespace SP2TerrainDiffusion.Backend
                         if (payload.Length > 0) stream.Write(payload, 0, payload.Length);
                         stream.Flush();
 
-                        using (MemoryStream all = new MemoryStream())
-                        {
-                            stream.CopyTo(all);   // until the server closes the connection
-                            Parse(all.ToArray(), reply);
-                        }
+                        Receive(stream, reply);
                     }
                 }
             }
@@ -111,16 +115,29 @@ namespace SP2TerrainDiffusion.Backend
             return reply;
         }
 
-        private static void Parse(byte[] data, ServerReply reply)
+        // The head, then the body straight into its own array (a big one is rented: ServerReply.Release).
+        private static void Receive(Stream stream, ServerReply reply)
         {
-            int end = -1;
-            for (int i = 0; i + 3 < data.Length; i++)
-                if (data[i] == '\r' && data[i + 1] == '\n' && data[i + 2] == '\r' && data[i + 3] == '\n')
+            byte[] data = new byte[4096];
+            int have = 0, end = -1;
+            while (end < 0)
+            {
+                if (have == data.Length)
                 {
-                    end = i;
-                    break;
+                    if (have >= 65536) throw new IOException("the answer's head is too long");
+                    Array.Resize(ref data, have * 2);
                 }
-            if (end < 0) throw new IOException("incomplete answer (" + data.Length + " bytes)");
+                int n = stream.Read(data, have, data.Length - have);
+                if (n <= 0) throw new IOException("incomplete answer (" + have + " bytes)");
+                int from = Math.Max(0, have - 3);
+                have += n;
+                for (int i = from; i + 3 < have; i++)
+                    if (data[i] == '\r' && data[i + 1] == '\n' && data[i + 2] == '\r' && data[i + 3] == '\n')
+                    {
+                        end = i;
+                        break;
+                    }
+            }
             string[] lines = Encoding.ASCII.GetString(data, 0, end).Split(new[] { "\r\n" }, StringSplitOptions.None);
             string[] status = lines[0].Split(' ');
             if (status.Length < 2 || !int.TryParse(status[1], out reply.Status)) throw new IOException("bad status line '" + lines[0] + "'");
@@ -135,11 +152,27 @@ namespace SP2TerrainDiffusion.Backend
                 if (name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase)) int.TryParse(value, out length);
                 else if (name.Equals("X-Source", StringComparison.OrdinalIgnoreCase)) reply.Source = value;
             }
-            int start = end + 4;
-            int available = data.Length - start;
-            if (length >= 0 && available < length) throw new IOException("answer cut short (" + available + " of " + length + " bytes)");
-            reply.Body = new byte[length >= 0 ? length : available];
-            Buffer.BlockCopy(data, start, reply.Body, 0, reply.Body.Length);
+            int start = end + 4, available = have - start;
+            if (length < 0)
+            {
+                using (MemoryStream all = new MemoryStream())
+                {
+                    all.Write(data, start, available);
+                    stream.CopyTo(all);   // until the server closes the connection
+                    reply.Body = all.ToArray();
+                }
+                return;
+            }
+            byte[] body = Ground.Buffers.RentBytes(length);
+            int at = Math.Min(available, length);
+            Buffer.BlockCopy(data, start, body, 0, at);
+            while (at < length)
+            {
+                int n = stream.Read(body, at, length - at);
+                if (n <= 0) throw new IOException("answer cut short (" + at + " of " + length + " bytes)");
+                at += n;
+            }
+            reply.Body = body;
         }
 
         public static string Query(params object[] pairs)

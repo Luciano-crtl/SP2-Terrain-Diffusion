@@ -80,12 +80,13 @@ namespace SP2TerrainDiffusion.Ground
                     string error;
                     List<float[]> lines = RiverCurrent.Parse(File.ReadAllBytes(curves), out error);
                     float[] levels = null;
-                    byte[] data = File.Exists(water) ? File.ReadAllBytes(water) : null;
+                    byte[] data = File.Exists(water) ? Buffers.ReadFile(water) : null;
                     if (data != null && data.Length == Half * Half * 4)
                     {
                         levels = new float[Half * Half];
                         Buffer.BlockCopy(data, 0, levels, 0, data.Length);
                     }
+                    Buffers.ReturnBytes(data);
                     if (error == null && levels != null) r = RiverDetail.Read(lines, levels, BlockTerrain.Spacing, riverSize, vertical);
                 }
             }
@@ -104,7 +105,11 @@ namespace SP2TerrainDiffusion.Ground
             try
             {
                 string path = Path.Combine(folder, "f_" + u + "_" + v + ".f32");
-                return File.Exists(path) && Put(u, v, File.ReadAllBytes(path));
+                if (!File.Exists(path)) return false;
+                byte[] data = Buffers.ReadFile(path);
+                bool ok = Put(u, v, data);
+                Buffers.ReturnBytes(data);
+                return ok;
             }
             catch (Exception e)
             {

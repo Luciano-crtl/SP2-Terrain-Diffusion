@@ -56,6 +56,16 @@ namespace SP2TerrainDiffusion.Ground
             public float MinLevel, MaxLevel;
             public float[] Bed;        // 0..1: gravel instead of grass, in streams and right beside them; null: none
             public float[] Foam;       // 0..1: white water, at the falls; null: none
+
+            // Only when nobody reads it any more.
+            public void Recycle()
+            {
+                Buffers.Return(Heights);
+                Buffers.Return(Levels);
+                Buffers.Return(Bed);
+                Buffers.Return(Foam);
+                Heights = Levels = Bed = Foam = null;
+            }
         }
 
         // lines: RiverCurrent.Parse of the unit's c_ file (native px from its first sample). px: metres per native px.
@@ -115,13 +125,14 @@ namespace SP2TerrainDiffusion.Ground
         public static Result Make(float[] unit, int samples, Rivers rivers, int oi, int oj, int sub, float spacing, double east0, double north0)
         {
             float step = spacing / sub;                // m between samples; spacing: the unit's
-            Result r = new Result { Heights = new float[N * N] };
+            Result r = new Result { Heights = Buffers.Rent<float>(N * N) };
             float[] h = r.Heights;
             Smooth(unit, samples, oi, oj, sub, h);
             float x0 = oj * spacing, y0 = oi * spacing, size = (N - 1) * step;
 
             // What each sample knows of the nearest stream.
-            float[] edge = new float[N * N], level = new float[N * N], half = new float[N * N], depth = new float[N * N], slope = new float[N * N];
+            float[] edge = Buffers.Rent<float>(N * N), level = Buffers.Rent<float>(N * N), half = Buffers.Rent<float>(N * N),
+                    depth = Buffers.Rent<float>(N * N), slope = Buffers.Rent<float>(N * N);   // all but edge: only where a stream wrote them
             for (int k = 0; k < edge.Length; k++) edge[k] = float.MaxValue;
             float least = 0.75f * step;
             if (rivers != null)
@@ -134,8 +145,8 @@ namespace SP2TerrainDiffusion.Ground
                 }
 
             bool water = false, gravel = false, white = false;
-            float[] bed = new float[N * N], foam = new float[N * N];
-            float[] levels = new float[N * N];
+            float[] bed = Buffers.Rent<float>(N * N, true), foam = Buffers.Rent<float>(N * N, true);
+            float[] levels = Buffers.Rent<float>(N * N);
             float min = float.MaxValue, max = float.MinValue;
             for (int row = 0; row < N; row++)
             for (int col = 0; col < N; col++)
@@ -203,14 +214,22 @@ namespace SP2TerrainDiffusion.Ground
                 if (w < min) min = w;
                 if (w > max) max = w;
             }
+            Buffers.Return(edge);
+            Buffers.Return(level);
+            Buffers.Return(half);
+            Buffers.Return(depth);
+            Buffers.Return(slope);
             if (gravel) r.Bed = bed;
+            else Buffers.Return(bed);
             if (white) r.Foam = foam;
+            else Buffers.Return(foam);
             if (water || (rivers != null && rivers.Levels != null))
             {
                 r.Levels = levels;
                 r.MinLevel = min;
                 r.MaxLevel = max;
             }
+            else Buffers.Return(levels);
             return r;
         }
 
@@ -265,7 +284,7 @@ namespace SP2TerrainDiffusion.Ground
                 w[s] = new[] { 0.5f * (-t3 + 2f * t2 - t), 0.5f * (3f * t3 - 5f * t2 + 2f), 0.5f * (-3f * t3 + 4f * t2 + t), 0.5f * (t3 - t2) };
             }
             int rows = (N - 1) / sub + 4;
-            float[] across = new float[rows * N];      // each of the rows needed, at the tile's columns
+            float[] across = Buffers.Rent<float>(rows * N);      // each of the rows needed, at the tile's columns
             for (int a = 0; a < rows; a++)
             {
                 int row = Math.Min(Math.Max(oi + a - 1, 0), last) * samples;
@@ -284,6 +303,7 @@ namespace SP2TerrainDiffusion.Ground
                 for (int col = 0; col < N; col++)
                     to[row * N + col] = q[0] * across[a + col] + q[1] * across[a + N + col] + q[2] * across[a + 2 * N + col] + (q[3] == 0f ? 0f : q[3] * across[a + 3 * N + col]);
             }
+            Buffers.Return(across);
         }
 
         private static float Bilinear(float[] v, float row, float col, out float range)

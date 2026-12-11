@@ -605,6 +605,15 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   - Visto no log do voo de 11/12 (P13 em uso, tiles de 1,9 m no ar): uma pausa de 120–160 ms em ~30 % dos períodos de 15 s, às vezes dentro do
     `Apply`, às vezes fora. Suspeita, não provada: coleta de lixo do Mono, alimentada pelos vetores de cada tile (`float[257,257]` e
     `float[128,128,camadas]`), que não são reaproveitados.
+- P14.1 memória reaproveitada (11/12/2026): **medido no Mono do jogo fora dele (mono-2.0-bdwgc.dll por ctypes); no jogo ainda não visto**
+  (DLL no SP2_ALT). O jogo não tem coleta incremental: cada coleta para tudo (~90 ms com 100 MB de objetos no heap, ~230 ms com 200 MB).
+  - `Ground/Buffers`: estoque de vetores grandes por tamanho (`Rent`/`Return`, `ReadFile`). O vetor vem sujo: escrever tudo ou pedir `cleared`;
+    devolver uma vez, quando ninguém mais lê. `Streamer.Recycle`, `RiverDetail.Result.Recycle` (só com `preparing` e `ready` vazios),
+    `RiverCurrent.Result.Recycle`, `ServerReply.Release`.
+  - Lixo por trabalho, antes -> agora (MB): tile de 30 ou 7,5 m 1,0 -> 0; 1,9 m com rio 3,4 -> 0,26; chão fino vindo do servidor 7,7 -> 1,3 (os
+    vetores guardados); correnteza 2,4 -> 0,17; água de um bloco 4 -> 0; janela do vento 4 -> 0. Saídas idênticas, também com 4 threads.
+  - Saias: triângulos e normais feitos uma vez por resolução. Essa parte e os envios à Unity só compilam (não rodam fora do jogo).
+  - Log: `hitches>16ms n (m in a garbage collection; k collection(s) in all)` na linha `[STREAM] tiles`: confirma a causa no jogo.
 - Desligamentos do PC: cortes de energia (Kernel-Power 41, BugcheckCode 0) com o modelo na GPU, um deles com o jogo fechado.
   Mais um em 10/12 11:51, com o fp8 emulado na GPU (picos de 387 W).
   Outro em 10/12 18:14: treino curto na GPU (média 97 W, pico 242 W) com a CPU ocupada pela compilação do MIGraphX.
