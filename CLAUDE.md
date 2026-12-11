@@ -539,6 +539,26 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   - O plano dos rios ainda exige 36 pedaços (184 km) antes do 1º bloco: ~60 s. Não dá para adiar a borda sem perder a emenda entre regiões.
   - `gpu.ProcessMemory` (PDH) a cada 5 s: RAM > placa = `slowMemory` em `/pregen` e `/health` e aviso `[GPU] the card's memory is full`. O menu
     mostra `planning rivers n/36` e `SLOW: graphics memory full`.
+- P11 rios grandes inteiros, River size, camada Basins (11/12/2026): **servidor testado com o modelo em 2 mundos, sem o jogo; plugin só
+  compilado** (DLL no SP2_ALT). Servidor 0.20.0, API 12, `GENERATOR` "p11.0" (todos os mundos são gerados de novo).
+  - Defeito: nos limites entre regiões um rio de 1.403 m³/s virava 1, porque cada região achava a sua própria saída. 5 de 7 rios com mais de
+    50 m³/s perdiam mais da metade da água.
+  - Mapa grosso: as rotas usam a elevação **média** (antes p5, que atravessa serras estreitas). Contra a drenagem do chão de 240 m em 430×307 km:
+    rios > 200 m³/s achados 42 -> 78 %, errados 33 -> 0 %. `MARGIN` = 2 tiles (bacias até ~740 km). Saída das depressões cortada por
+    `CUT` (área de lago 19 -> 5,5 % da terra). Pedaço abaixo do mar na borda da janela só é mar a partir de `SEA_EDGE_KM2`.
+  - `drainage.py`: `_coarse_steps` (passo diagonal no canto de 4 regiões = 2 travessias), `_open_border` (rio >= `BIG` 50 m³/s cruza o limite pelo
+    vale mais baixo perto, mesmo contra a água local), `coarse_links` + `_lead` (da entrada até a saída certa, pelos vales: `_way`, Dijkstra
+    com `UPHILL`; soleira cortada até `CLIMB`·√Q, máx. 300 m), `_agree` (a vazão na saída é a que a região vizinha recebeu; a diferença se espalha
+    rio acima). `[REGION]` info: `strays` = rios que não foram, `unmatched`.
+  - Sobra: onde o mapa grosso e o chão discordam (1 rio por região, em média), o rio cresce ou encolhe ao longo do curso. Trincheiras de
+    até ~240 m por dezenas de km onde um vale baixo só sai cortando uma planície mais alta.
+  - "River size" (`riverSize` 0,5–3, padrão 1, na chave): largura × tamanho; `block_plan` multiplica a vazão por tamanho², então leito, margens e
+    meandros seguem. Portões ficam longe dos cantos conforme a largura.
+  - Camada "Basins" (`maptiles.basins_image`): `basin`/`basinKm2` nos tiles `h_`; até o nível 3 pelos planos (`_plan_ends` segue pelas regiões
+    vizinhas), até o 7 pelos tiles de hidrologia; `basin_end` segue de tile em tile; bacias pequenas em bege; `/map/probe` dá `basin`.
+    Bacias maiores que a janela podem ter uma divisa reta falsa.
+  - Medido: 1º bloco de um mundo novo 93 s (antes ~70 s); mapa grosso do 1º tile 11 s. Emendas: alturas <= 0,2 mm, água 1 amostra de 15 mil.
+  - Teste no jogo: tecla M, Basins e Water; teleportar a um rio de mais de 500 m³/s; o rio segue inteiro? a trincheira incomoda? River size 2.
 - Desligamentos do PC: cortes de energia (Kernel-Power 41, BugcheckCode 0) com o modelo na GPU, um deles com o jogo fechado.
   Mais um em 10/12 11:51, com o fp8 emulado na GPU (picos de 387 W).
   Outro em 10/12 18:14: treino curto na GPU (média 97 W, pico 242 W) com a CPU ocupada pela compilação do MIGraphX.
