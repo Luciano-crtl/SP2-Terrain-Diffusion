@@ -55,8 +55,10 @@ namespace SP2TerrainDiffusion.Ground
                 float x = (a * CellSize) + (i + 0.1f + 0.8f * RiverCurrent.Hash(gx, gz, 82)) * step, z = (b * CellSize) + (j + 0.1f + 0.8f * RiverCurrent.Hash(gx, gz, 83)) * step;
                 float h = ground.Height(x, z);
                 if (!(h > 1.5f)) continue;
+                float sx = (ground.Height(x + 6f, z) - ground.Height(x - 6f, z)) / 12f, sz = (ground.Height(x, z + 6f) - ground.Height(x, z - 6f)) / 12f;
+                float slope = Mathf.Sqrt(sx * sx + sz * sz);
                 Biomes.Climate c;
-                if (!climate.At(x, z, out c))
+                if (!climate.At(x, z, sx, sz, out c))
                 {
                     cell.Climate = false;
                     cell.Trees = new Tree[0];
@@ -76,8 +78,6 @@ namespace SP2TerrainDiffusion.Ground
                         g.Dry = Mathf.Min(g.Dry, 0.9f);
                     }
                 }
-                float sx = (ground.Height(x + 6f, z) - ground.Height(x - 6f, z)) / 12f, sz = (ground.Height(x, z + 6f) - ground.Height(x, z - 6f)) / 12f;
-                float slope = Mathf.Sqrt(sx * sx + sz * sz);
                 // Rocks on steep and bare ground, a few anywhere.
                 if (RiverCurrent.Hash(gx, gz, 89) < (0.004f + 0.05f * Biomes.Smooth(0.3f, 0.9f, slope) + 0.02f * (1f - g.Grass)) * Mathf.Clamp(perHectare / 40f, 0.25f, 2f))
                 {
@@ -134,8 +134,9 @@ namespace SP2TerrainDiffusion.Ground
                 float x = a * CoverSize + (i + RiverCurrent.Hash(gx, gz, 93)) * step, z = b * CoverSize + (j + RiverCurrent.Hash(gx, gz, 94)) * step;
                 float h = ground.Height(x, z);
                 if (!(h > 0.6f)) continue;
+                float sx = (ground.Height(x + 3f, z) - ground.Height(x - 3f, z)) / 6f, sz = (ground.Height(x, z + 3f) - ground.Height(x, z - 3f)) / 6f;
                 Biomes.Climate c;
-                if (!climate.At(x, z, out c))
+                if (!climate.At(x, z, sx, sz, out c))
                 {
                     cell.Climate = false;
                     cell.Trees = new Tree[0];

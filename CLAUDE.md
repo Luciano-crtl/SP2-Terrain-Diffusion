@@ -664,6 +664,19 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
     40 mil árvores; savana: Gnarled 570, Desert Plant 540; tundra a 2,8 km: só pedras.
   - Teste no jogo: o log `[TREES] n tree model(s)` lista os novos? (`no model ...`/`no picture ...` = faltou algo); capim e flores perto do chão, juncos
     nas margens, samambaias e bananeiras na mata (0, 92 km), pedras em serra; FPS com `GroundCover` ligado e desligado.
+- P15.7 folhas, brilho do chão e sol nas encostas (13/12/2026): **só compilado; a regra das encostas rodou no Mono do jogo fora dele**.
+  - Folhas e capim pelo instanciador: ele só tem as variantes de shader que o jogo usa; URP Lit com `_ALPHATEST_ON` criado por nós desenha a placa
+    inteira. As folhas das AN usam `LitLeafShader` (recorta sempre, sem palavra-chave): `TreeModels.Leaf` copia `AN_Broadleaf_Leaves_1` e troca a
+    imagem; `Instanced` faz o mesmo para toda folha/flor/impostor convertido (menos casca). Log `[TREES] grass and flowers drawn with a copy of ...`.
+  - Chão: o MicroSplat da ilha (`MicroSplatKeywords` 159129: sem `_PERTEXSMOOTHSTR`, sem umidade) tira a lisura só do array `_NormalSAO`
+    (DXT5 2048² × 12; R = lisura, B = AO, GA = normal). Lisura média por camada 0,07 (Dirt_2) .. 0,32 (neve); Mossy_Dirt_6 (chão de mata) 0,19.
+    O brilho é o Fresnel do URP (reflexo do céu ≈ lisura + 0,04 em ângulo raso) sem oclusão na sombra. `GroundSheen`: cópia do array só nos
+    nossos tiles (`ConvertTexture` -> `AsyncGPUReadback` -> worker -> `Compress` -> `CopyTexture`, uma camada por quadro), lisura × `[Look]
+    GroundSheen` 0,5, chão de mata × `ForestFloorSheen` 0 e AO × `ForestFloorShade` 0,7, neve igual. Log `[LOOK] ground shine: ...`.
+  - `Biomes.OnSlope`: a temperatura de cada ponto muda pela face da encosta (latitude efetiva = latitude − inclinação × face para o equador
+    girada 22,5° a oeste; dT = 4 × (razão de sol − 1), −3..+2 °C), com a latitude do mundo (zonas ou `StartLatitudeDeg`). Encosta de 30° a 40°:
+    sul +1,1, norte −2,0, oeste +0,6, leste −0,75 °C. Aridez, neve e linha das árvores seguem pelo `Grow`. Vale no plantio, no capim e na textura;
+    o mapa não muda. `[Splat] SlopeSun` (0–2, 1).
 - Material do jogo ainda sem uso (lido em `resources.assets` por um leitor próprio, 11/12/2026): texturas de capim `grass1`–`grass8` (tufos verdes,
   taboa/junco, flores, arbusto; 128–256 px, nos detailPrototypes dos terrenos Breadcrumb_Grassy1/2 e Maywar), `Ferns`, bananeira; solos `Grass`,
   `GrassHill`, `Moss0002`, areias `SoilBeach0074/0088`, terra vermelha `Gravel0160_1_S`, rocha árida `RocksArid0032`/`Cliffs0258`, `black_rock`, `Ice2`;

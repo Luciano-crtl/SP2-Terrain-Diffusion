@@ -126,6 +126,7 @@ namespace SP2TerrainDiffusion.Ground
             if (!built && FloatingOriginScript.Instance != null && ProximityLoader.Instance != null && GameWorld.Instance != null) Build();
             if (!built) return;
             GameTerrainRegistry.Tick();
+            GroundSheen.Tick();
 
             Vector2 camera;
             bool haveCamera = CameraPosition(out camera);

@@ -55,6 +55,8 @@ namespace SP2TerrainDiffusion
         // ---- Look ----
         public static ConfigEntry<string> PaintLayerKeyword;
         public static ConfigEntry<bool> CopyTerrainSpecificMaps;
+        public static ConfigEntry<float> SlopeSun, GroundSheen, ForestFloorSheen, ForestFloorShade;
+        public static ConfigEntry<int> SheenTextureSize;
 
         // ---- Wind ----
         public static ConfigEntry<bool> FeedWindHeightmap;
@@ -362,6 +364,18 @@ namespace SP2TerrainDiffusion
 
             Ground.DetailDistances.Bind();
 
+            SlopeSun = config.Bind("Splat", "SlopeSun", 1f,
+                "How much a slope's facing changes its climate: slopes facing the sun are warmer and drier (higher tree line, drier grass), the others colder " +
+                "(snow stays, more conifers). 0 = off, 1 = about -3..+2 C on steep slopes. 0..2.");
+            GroundSheen = config.Bind("Look", "GroundSheen", 0.5f,
+                "Our ground's smoothness against the game's (1). Lower takes away the shine of the sky on the ground seen at a low angle, " +
+                "which stays even in the shade. Snow keeps its own. Read at the start of a flight. 0..1.");
+            ForestFloorSheen = config.Bind("Look", "ForestFloorSheen", 0f,
+                "The same for the forest floor texture, which is painted where trees stand. 0..1.");
+            ForestFloorShade = config.Bind("Look", "ForestFloorShade", 0.7f,
+                "Light from the sky on the forest floor texture (its ambient occlusion), against the game's (1): under the trees the sky is mostly hidden. 0.2..1.");
+            SheenTextureSize = config.Bind("Look", "SheenTextureSize", 2048,
+                "Size of our copy of the ground's smoothness pictures (made once a session at the start of a flight). 512, 1024 or 2048.");
             Biomes = config.Bind("Splat", "Biomes", true,
                 "The ground's textures follow the world's climate (forest floor, green or dry grass, desert, tundra, permanent snow). Off = only height " +
                 "and slope. Takes effect on ground drawn from then on.");

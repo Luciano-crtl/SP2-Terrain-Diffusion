@@ -32,6 +32,30 @@ namespace SP2TerrainDiffusion.Ground
 
         public static TerrainLayer[] Layers => IsValid ? layers : null;
 
+        // The island's MicroSplat material (shared with the islands: read only).
+        public static Material Template
+        {
+            get
+            {
+                if (!IsValid) return null;
+                foreach (KeyValuePair<FieldInfo, object> pair in fields)
+                    if (pair.Key.Name == "templateMaterial") return pair.Value as Material;
+                return null;
+            }
+        }
+
+        // Layers by name, as Splat paints them; -1: none.
+        public static int ForestFloorLayer => LayerNamed("Mossy_Dirt_6");
+        public static int SnowLayer => LayerNamed("snow");
+
+        private static int LayerNamed(string part)
+        {
+            if (!IsValid) return -1;
+            for (int i = 0; i < layers.Length; i++)
+                if (layers[i].name.IndexOf(part, StringComparison.OrdinalIgnoreCase) >= 0) return i;
+            return -1;
+        }
+
         private static bool IsValid => fields != null && layers != null && layers.Length > 0 && layers.All(l => l != null);
 
         // Starts loading the island prefab in the background (no hitch). Get() finishes it if it is still loading.
@@ -161,6 +185,7 @@ namespace SP2TerrainDiffusion.Ground
                 microSplat.terrain = terrain;
             }
             microSplat.Sync();
+            GroundSheen.OnApplied(microSplat);
         }
     }
 }

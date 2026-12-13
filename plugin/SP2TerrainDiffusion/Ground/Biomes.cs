@@ -43,6 +43,8 @@ namespace SP2TerrainDiffusion.Ground
 
         public Biomes(WorldDefinition world, BlockTerrain full)
         {
+            zonesKm = world.ClimateZonesKm;
+            startLatitude = world.StartLatitudeDeg;
             worldId = world.Id;
             folder = Path.Combine(WorldStore.FolderOf(world.Id), "map");
             this.full = full;
@@ -55,6 +57,37 @@ namespace SP2TerrainDiffusion.Ground
         }
 
         private static long Key(int u, int v) => ((long)u << 32) ^ (uint)v;
+
+        // ---- the sun on a slope ----
+
+        private readonly float zonesKm;                 // 0: no latitude zones
+        private readonly float startLatitude = 40f;     // degrees at Z = 0 (the server's climate.latitude)
+
+        // The climate of a slope (dh/dx, dh/dz) at (x, z): slopes facing the sun (towards the equator, a little to the west where the
+        // afternoon is warm) get more of it over the year and are warmer, the others colder. The yearly sun on a slope is about that of flat
+        // ground at a latitude lower by the slope's tilt towards the equator; the temperature moves by 4 C a 100 % change of it (at most
+        // -3..+2 C). Dryness, snow and the tree line follow the temperature in Grow. strength: [Splat] SlopeSun.
+        public Climate OnSlope(Climate c, float x, float z, float gx, float gz, float strength)
+        {
+            float g2 = gx * gx + gz * gz;
+            if (strength <= 0f || g2 < 1e-4f) return c;
+            float lat = startLatitude, south = 1f;   // the equator lies to the south (-Z)
+            if (zonesKm > 0f)
+            {
+                double p = (z / 1000.0 / zonesKm + startLatitude / 60.0) % 2.0;
+                if (p < 0) p += 2.0;
+                lat = (float)(60.0 * (1.0 - Math.Abs(p - 1.0)));
+                if (p >= 1.0) south = -1f;   // latitude falls northward: the equator is to the north
+            }
+            float g = (float)Math.Sqrt(g2), tilt = (float)(Math.Atan(g) * 180.0 / Math.PI);
+            // The slope faces downhill (-gradient). Towards the equator, turned 22.5 degrees west.
+            float ex = -0.38268343f, ez = -0.92387953f * south;
+            float facing = (-gx * ex - gz * ez) / g;
+            float eff = Clamp(lat - tilt * facing, -80f, 89f);
+            float r = (float)(Math.Cos(eff * Math.PI / 180.0) / Math.Cos(Math.Min(lat, 89f) * Math.PI / 180.0));
+            c.Sea += strength * Clamp(4f * (r - 1f), -3f, 2f);
+            return c;
+        }
 
         // ---- units ----
 
@@ -189,6 +222,14 @@ namespace SP2TerrainDiffusion.Ground
             public Reader(Biomes biomes)
             {
                 this.biomes = biomes;
+            }
+
+            // At() and the slope's sun (Biomes.OnSlope) with the setting [Splat] SlopeSun.
+            public bool At(float x, float z, float gx, float gz, out Climate climate)
+            {
+                if (!At(x, z, out climate)) return false;
+                climate = biomes.OnSlope(climate, x, z, gx, gz, TdConfig.SlopeSun != null ? TdConfig.SlopeSun.Value : 1f);
+                return true;
             }
 
             // False where the climate is not there (yet). natural: with the small irregularities that keep the limits of the biomes from

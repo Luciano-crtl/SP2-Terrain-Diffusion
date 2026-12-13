@@ -81,7 +81,7 @@ namespace SP2TerrainDiffusion.Ground
                 Array.Clear(w, 0, w.Length);
                 Biomes.Climate c;
                 float px = x0 + fx * spacing, pz = z0 + fy * spacing;
-                if (climate != null && climate.At(px, pz, out c)) Weights(h, slope, Biomes.Grow(c, h), px, pz, w);
+                if (climate != null && climate.At(px, pz, gx, gz, out c)) Weights(h, slope, Biomes.Grow(c, h), px, pz, w);
                 else
                 {
                     complete = climate == null;
