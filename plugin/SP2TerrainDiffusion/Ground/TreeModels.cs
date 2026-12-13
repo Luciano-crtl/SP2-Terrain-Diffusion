@@ -170,8 +170,8 @@ Add(rock, TreeKind.Rock, 0.5f, 2.6f, 0.25f, 700f);
                         {
                             if (m == null) continue;
                             Log.Info("[TREES] " + model.Name + " material " + m.name + " <" + (m.shader != null ? m.shader.name : "no shader") + ">: " + string.Join(" ", m.shaderKeywords));
-                            // Cut out by alpha (a bark is not, and "Broadleaf" has "leaf" in it).
-                            if (cutout == null && m.IsKeywordEnabled("_ALPHATEST_ON") && m.name.IndexOf("impostor", StringComparison.OrdinalIgnoreCase) < 0) cutout = m;
+                            // The leaves (LitLeafShader, always cut out; no _ALPHATEST_ON keyword), broadleaf first.
+                            if (cutout == null && m.shader != null && m.shader.name == "LitLeafShader") cutout = m;
                         }
                 }
                 if (cutout != null)
@@ -181,10 +181,12 @@ Add(rock, TreeKind.Rock, 0.5f, 2.6f, 0.25f, 700f);
             if (cutout == null || picture == null) return null;
             Material c = new Material(cutout) { name = "SP2TD " + name };
             c.mainTexture = picture;
-            foreach (string p in new[] { "_BaseMap", "_MainTex" })
-                if (c.HasProperty(p)) c.SetTexture(p, picture);
-            foreach (string p in new[] { "_BumpMap", "_NormalMap" })
-                if (c.HasProperty(p)) c.SetTexture(p, null);
+            foreach (string p in c.GetTexturePropertyNames())
+            {
+                string low = p.ToLowerInvariant();
+                if (low.Contains("bump") || low.Contains("normal") || low.Contains("mask") || low.Contains("translucen") || low.Contains("subsurface")) c.SetTexture(p, null);
+                else if (low.Contains("main") || low.Contains("base") || low.Contains("albedo") || low.Contains("diffuse") || low.Contains("color")) c.SetTexture(p, picture);
+            }
             c.DisableKeyword("_NORMALMAP");
             foreach (string p in new[] { "_BaseColor", "_Color" })
                 if (c.HasProperty(p)) c.SetColor(p, tint);
