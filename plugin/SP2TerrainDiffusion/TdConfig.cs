@@ -56,6 +56,10 @@ namespace SP2TerrainDiffusion
         public static ConfigEntry<string> PaintLayerKeyword;
         public static ConfigEntry<bool> CopyTerrainSpecificMaps;
         public static ConfigEntry<float> SlopeSun, GroundSheen, ForestFloorSheen, ForestFloorShade;
+        public static ConfigEntry<bool> OwnTrees, OwnShadows;
+        public static ConfigEntry<string> OwnSpecies;
+        public static ConfigEntry<float> OwnShare, OwnNearMetres, OwnMiddleMetres, OwnFadeBand, OwnShadowMargin, OwnWind, OwnWindFrom, OwnSkyLight, OwnTranslucency;
+        public static ConfigEntry<int> ImpostorFrames, ImpostorPixels;
         public static ConfigEntry<int> SheenTextureSize;
 
         // ---- Wind ----
@@ -364,6 +368,22 @@ namespace SP2TerrainDiffusion
 
             Ground.DetailDistances.Bind();
 
+            OwnTrees = config.Bind("Vegetation", "OwnTrees", true,
+                "Test of our own trees (model, pictures and shaders made by the mod, drawn by the mod): some of the broadleaf trees are ours. " +
+                "Needs BepInEx/TerrainDiffusion/tdvegetation (built by unity/TdVegetation). Read at the start of a flight.");
+            OwnSpecies = config.Bind("Vegetation", "Species", "oak", "Our species (only 'oak' for now).");
+            OwnShare = config.Bind("Vegetation", "Share", 0.5f, "Share of the broadleaf trees that are ours (the rest stay the game's, to compare). 0..1.");
+            OwnNearMetres = config.Bind("Vegetation", "NearMetres", 60f, "Full model up to this distance (m, for an 18 m tree; bigger trees keep it farther).");
+            OwnMiddleMetres = config.Bind("Vegetation", "MiddleMetres", 220f, "Simpler model up to this distance; beyond it, a picture.");
+            OwnFadeBand = config.Bind("Vegetation", "FadeBand", 0.15f, "Width of the crossfade between two levels, as a share of the distance. 0.02..0.5.");
+            OwnShadowMargin = config.Bind("Vegetation", "ShadowMargin", 40f, "Trees this far (m) outside the view are still drawn, so their shadows reach into it.");
+            OwnShadows = config.Bind("Vegetation", "Shadows", true, "Our trees cast shadows.");
+            OwnWind = config.Bind("Vegetation", "Wind", 0.3f, "How hard the wind moves our trees. 0..1.");
+            OwnWindFrom = config.Bind("Vegetation", "WindFrom", 250f, "Where the wind comes from, degrees from north.");
+            OwnSkyLight = config.Bind("Vegetation", "SkyLight", 1f, "Light from the sky on our trees, times the scene's ambient light.");
+            OwnTranslucency = config.Bind("Vegetation", "Translucency", 1f, "Sunlight through the leaves.");
+            ImpostorFrames = config.Bind("Vegetation", "ImpostorFrames", 8, "Directions along a side of the far picture (8 = 64 directions). 4..16.");
+            ImpostorPixels = config.Bind("Vegetation", "ImpostorPixels", 128, "Pixels of each direction of the far picture. 64..512.");
             SlopeSun = config.Bind("Splat", "SlopeSun", 1f,
                 "How much a slope's facing changes its climate: slopes facing the sun are warmer and drier (higher tree line, drier grass), the others colder " +
                 "(snow stays, more conifers). 0 = off, 1 = about -3..+2 C on steep slopes. 0..2.");

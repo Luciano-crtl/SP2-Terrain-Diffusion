@@ -22,6 +22,8 @@ namespace SP2TerrainDiffusion.Ground
             public int[] Counts;
             public Vector3 Origin;      // the floating origin they were made for
             public double Ms;
+            public float[] Own;         // our own trees (Vegetation.OwnTrees), 8 floats each, from Origin
+            public int OwnCount;
         }
 
         // Trees in squares of 480 m, or grass and flowers in squares of 96 m near the camera: each with its own squares and its own models.
@@ -52,6 +54,7 @@ namespace SP2TerrainDiffusion.Ground
         private readonly UnityEngine.Object owner;
         private readonly GPUIProfile profile;
         private readonly List<GPUIProfile> nearProfiles = new List<GPUIProfile>();
+        private readonly Vegetation.OwnTrees own;    // null: all trees are the game's
         private readonly int[] keys;                     // the instancer's, one a model
         private readonly int[] capacity;
         private readonly List<int>[] byKind = new List<int>[Enum.GetValues(typeof(TreeKind)).Length];   // models of each TreeKind
@@ -115,6 +118,7 @@ namespace SP2TerrainDiffusion.Ground
                 };
                 if (!GPUICoreAPI.RegisterRenderer(owner, p, out keys[m])) Log.Warn("[TREES] the instancer refused the model " + models[m].Name);
             }
+            if (TdConfig.OwnTrees.Value) own = Vegetation.OwnTrees.Create();
             origin = GameWorld.Instance.FloatingOriginOffset;
             GameWorld.Instance.FloatingOriginChanged += OnOriginChanged;
             CultureInfo inv = CultureInfo.InvariantCulture;
@@ -166,6 +170,7 @@ namespace SP2TerrainDiffusion.Ground
             }
             Hand(trees, now);
             if (cover != null) Hand(cover, now);
+            if (own != null) own.Tick(distance);
             Report(now);
         }
 
@@ -303,26 +308,59 @@ namespace SP2TerrainDiffusion.Ground
             TreePlanter.Cell[] all = l.Cells.Values.ToArray();
             Vector3 at = GameWorld.Instance.FloatingOriginOffset;
             bool grass = l.Cover;
-            l.Gathering = Task.Run(() => Gather(all, at, grass));
+            float share = own != null && !grass ? Mathf.Clamp01(TdConfig.OwnShare.Value) : 0f;
+            l.Gathering = Task.Run(() => Gather(all, at, grass, share));
         }
 
-        private Batch Gather(TreePlanter.Cell[] all, Vector3 at, bool grass)
+        // One of our own trees instead of the game's: a share of the broadleaf ones, by place.
+        private static bool Ours(TreePlanter.Tree t, float share)
+        {
+            return share > 0f && t.Kind == (byte)TreeKind.Broadleaf && Water.RiverCurrent.Hash((int)(t.X * 4f), (int)(t.Z * 4f), 131) < share;
+        }
+
+        private Batch Gather(TreePlanter.Cell[] all, Vector3 at, bool grass, float share)
         {
             Stopwatch clock = Stopwatch.StartNew();
             List<TreeModels.Model> models = TreeModels.Models;
             Batch r = new Batch { Lists = new Matrix4x4[models.Count][], Counts = new int[models.Count], Origin = at };
             int[] need = new int[models.Count];
+            int ours = 0;
             foreach (TreePlanter.Cell c in all)
                 foreach (TreePlanter.Tree t in c.Trees)
                 {
+                    if (Ours(t, share))
+                    {
+                        ours++;
+                        continue;
+                    }
                     int m = ModelOf(t);
                     if (m >= 0) need[m]++;
                 }
+            if (share > 0f)
+            {
+                r.Own = Buffers.Rent<float>(Mathf.NextPowerOfTwo(Mathf.Max(ours, 1024)) * 8);
+                foreach (TreePlanter.Cell c in all)
+                    foreach (TreePlanter.Tree t in c.Trees)
+                    {
+                        if (!Ours(t, share)) continue;
+                        float scale = 0.62f + 0.48f * t.Size;
+                        int o = r.OwnCount++ * 8;
+                        r.Own[o] = t.X - at.x;
+                        r.Own[o + 1] = t.Y - at.y - 0.15f * scale;
+                        r.Own[o + 2] = t.Z - at.z;
+                        r.Own[o + 3] = scale;
+                        r.Own[o + 4] = Mathf.Cos(t.Turn);
+                        r.Own[o + 5] = Mathf.Sin(t.Turn);
+                        r.Own[o + 6] = Water.RiverCurrent.Hash((int)(t.X * 4f), (int)(t.Z * 4f), 132);
+                        r.Own[o + 7] = Water.RiverCurrent.Hash((int)(t.X * 4f), (int)(t.Z * 4f), 133);
+                    }
+            }
             for (int m = 0; m < models.Count; m++)
                 if (models[m].Cover == grass) r.Lists[m] = Buffers.Rent<Matrix4x4>(Mathf.NextPowerOfTwo(Mathf.Max(need[m], 1024)));
             foreach (TreePlanter.Cell c in all)
                 foreach (TreePlanter.Tree t in c.Trees)
                 {
+                    if (Ours(t, share)) continue;
                     int m = ModelOf(t);
                     if (m < 0 || r.Lists[m] == null) continue;
                     TreeModels.Model model = models[m];
@@ -383,6 +421,12 @@ namespace SP2TerrainDiffusion.Ground
                 }
                 Buffers.Return(r.Lists[m]);
             }
+            if (r.Own != null)
+            {
+                if (own != null) own.Set(r.Own, r.OwnCount, r.Origin);
+                total += r.OwnCount;
+                Buffers.Return(r.Own);
+            }
             origin = GameWorld.Instance.FloatingOriginOffset;
             if (origin != r.Origin) Shift(r.Origin - origin, l.Cover);   // it moved while a worker made the lists
             l.Count = total;
@@ -392,7 +436,8 @@ namespace SP2TerrainDiffusion.Ground
             {
                 told = true;
                 Log.Info("[TREES] first " + total + " trees handed to the instancer in " + ms.ToString("0.0", CultureInfo.InvariantCulture) + " ms: " +
-                         string.Join(", ", TreeModels.Models.Select((m, i) => m.Name + " " + r.Counts[i]).Where((s, i) => r.Counts[i] > 0)));
+                         string.Join(", ", TreeModels.Models.Select((m, i) => m.Name + " " + r.Counts[i]).Where((s, i) => r.Counts[i] > 0)) +
+                         (r.Own != null ? "; ours (" + (own != null ? own.Name : "?") + ") " + r.OwnCount : ""));
             }
             uploadMs += ms;
             l.LastUploadMs = (float)ms;
@@ -453,6 +498,7 @@ namespace SP2TerrainDiffusion.Ground
         public void Dispose()
         {
             if (GameWorld.Instance != null) GameWorld.Instance.FloatingOriginChanged -= OnOriginChanged;
+            if (own != null) own.Dispose();
             foreach (int key in keys)
                 if (key != 0) GPUICoreAPI.DisposeRenderer(key);
             if (profile != null) UnityEngine.Object.Destroy(profile);

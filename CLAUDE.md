@@ -677,6 +677,27 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
     girada 22,5° a oeste; dT = 4 × (razão de sol − 1), −3..+2 °C), com a latitude do mundo (zonas ou `StartLatitudeDeg`). Encosta de 30° a 40°:
     sul +1,1, norte −2,0, oeste +0,6, leste −0,75 °C. Aridez, neve e linha das árvores seguem pelo `Grow`. Vale no plantio, no capim e na textura;
     o mapa não muda. `[Splat] SlopeSun` (0–2, 1).
+- P16 árvores próprias, etapa 1 (13/12/2026): **plugin só compilado; shaders conferidos só pelo compilador HLSL do Windows (bundle não feito); o
+  gerador da árvore e as texturas rodaram no Mono do jogo fora dele**. Ideia: trocar aos poucos os assets do jogo por espécies nossas (sem licença
+  de terceiros), desenhadas por nós, sem o GPU Instancer.
+  - `unity/TdVegetation` (Unity 6000.3.20f1, URP 17.3, ajustes copiados do ArmorModVFX, `m_StripUnusedVariants` 0): `Assets/Vegetation/TdTree.hlsl`
+    (instância em `_TdTrees`, lista visível `_TdVisible`, vento, luz própria: sol do URP com sombras, céu por `_TdSH` = `RenderSettings.ambientProbe`,
+    névoa; sem luzes extras), `TdTree.shader` (casca e folhas `_TD_LEAVES`; passes Forward, ShadowCaster, DepthOnly, DepthNormals, TdBake),
+    `TdImpostor.shader` (8×8 direções hemi-octaédricas, 4 misturadas), `TdCull.compute` (esfera contra os planos com margem para sombras, 3 níveis,
+    faixa de transição por dither). `Assets/Editor/BuildVegetationBundle.cs`: `Unity.exe -batchmode -nographics -quit -projectPath unity/TdVegetation
+    -executeMethod BuildVegetationBundle.Build -deployTo C:\Geral\SP2_ALT\BepInEx\TerrainDiffusion`.
+  - **Licença da Unity**: em 13/12 o modo sem janela falhou com "Legacy MachineBinding validation failed" (licença de 24/11 não vale mais neste PC);
+    precisa abrir a Unity Hub logado para renovar.
+  - Verificador de HLSL fora da Unity (scratchpad `hlsl/check.py`, `d3dcompiler_47` com os includes do URP do ArmorModVFX): todos os passes e
+    variantes compilam.
+  - Plugin `Vegetation/`: `Species` (números; só `oak`), `TreeGrower` (tronco com base alargada, galhos até um elipsoide de copa, ramos, placas de
+    folhas com normais da copa e oclusão; LOD0 ~12 mil triângulos/1200 placas, LOD1 ~2 mil), `TreeTextures` (casca e galhos com folhas lobadas
+    desenhados por código, mips que mantêm a cobertura), `VegetationBundle` (`BepInEx\TerrainDiffusion\tdvegetation`), `OwnTrees` (worker faz
+    malha e texturas, ~3 s no Mono; thread principal cria os objetos e o impostor; culling em `beginContextRendering`; `RenderMeshIndirect`).
+    `TreeStreamer`: `[Vegetation] Share` (0,5) das folhosas vira nossa, pelo lugar. Config `[Vegetation]`. Sem o bundle: aviso e tudo como antes.
+  - Logs: `[VEG] shaders loaded ...`, `[VEG] our oak: model n triangles ...`, `[VEG] impostor picture: ... upright/flipped`, `[VEG] first n of our trees drawn`.
+  - Teste no jogo (depois do bundle): floresta temperada; nossos carvalhos ao lado das árvores AN? luz, sombra, vento, troca de nível, impostor de cima
+    e de lado, FPS com `OwnTrees` ligado/desligado.
 - Material do jogo ainda sem uso (lido em `resources.assets` por um leitor próprio, 11/12/2026): texturas de capim `grass1`–`grass8` (tufos verdes,
   taboa/junco, flores, arbusto; 128–256 px, nos detailPrototypes dos terrenos Breadcrumb_Grassy1/2 e Maywar), `Ferns`, bananeira; solos `Grass`,
   `GrassHill`, `Moss0002`, areias `SoilBeach0074/0088`, terra vermelha `Gravel0160_1_S`, rocha árida `RocksArid0032`/`Cliffs0258`, `black_rock`, `Ice2`;

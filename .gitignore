@@ -18,3 +18,14 @@ server/bench/*.log
 
 # Earth datasets for the tectonics calibration (downloaded, large)
 server/data/
+
+# Unity project of the vegetation bundle: only Assets, Packages and ProjectSettings are kept
+unity/TdVegetation/[Ll]ibrary/
+unity/TdVegetation/[Tt]emp/
+unity/TdVegetation/[Ll]ogs/
+unity/TdVegetation/[Uu]ser[Ss]ettings/
+unity/TdVegetation/[Oo]bj/
+unity/TdVegetation/AssetBundles/
+unity/TdVegetation/*.csproj
+unity/TdVegetation/*.sln*
+unity/TdVegetation/import.log
