@@ -696,6 +696,7 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
     malha e texturas, ~3 s no Mono; thread principal cria os objetos e o impostor; culling em `beginContextRendering`; `RenderMeshIndirect`).
     `TreeStreamer`: `[Vegetation] Share` (0,5) das folhosas vira nossa, pelo lugar. Config `[Vegetation]`. Sem o bundle: aviso e tudo como antes.
   - Logs: `[VEG] shaders loaded ...`, `[VEG] our oak: model n triangles ...`, `[VEG] impostor picture: ... upright/flipped`, `[VEG] first n of our trees drawn`.
+  - Desligado por padrão desde 14/12 (`[Vegetation] OwnTrees` false): a comunidade votou pelo visual do jogo; volta depois como opção do mundo.
   - Teste no jogo (depois do bundle): floresta temperada; nossos carvalhos ao lado das árvores AN? luz, sombra, vento, troca de nível, impostor de cima
     e de lado, FPS com `OwnTrees` ligado/desligado.
 - Material do jogo ainda sem uso (lido em `resources.assets` por um leitor próprio, 11/12/2026): texturas de capim `grass1`–`grass8` (tufos verdes,

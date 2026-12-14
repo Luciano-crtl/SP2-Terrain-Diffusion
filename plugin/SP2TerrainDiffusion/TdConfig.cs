@@ -368,7 +368,7 @@ namespace SP2TerrainDiffusion
 
             Ground.DetailDistances.Bind();
 
-            OwnTrees = config.Bind("Vegetation", "OwnTrees", true,
+            OwnTrees = config.Bind("Vegetation", "OwnTrees", false,
                 "Test of our own trees (model, pictures and shaders made by the mod, drawn by the mod): some of the broadleaf trees are ours. " +
                 "Needs BepInEx/TerrainDiffusion/tdvegetation (built by unity/TdVegetation). Read at the start of a flight.");
             OwnSpecies = config.Bind("Vegetation", "Species", "oak", "Our species (only 'oak' for now).");
