@@ -88,6 +88,9 @@ namespace SP2TerrainDiffusion.Worlds
         public bool Autoencoder;
         // 7.5 m ground near the aircraft (TerrainSR on the server). Not part of the generation key: the blocks stay the same.
         public bool FineGround;
+
+        // The option above, when the network that makes it is installed (it is an add-on). Without it the world has its 30 m ground.
+        public bool UsesFineGround => FineGround && Backend.ServerProcess.HasTerrainSr;
         // Gullies down the smooth valley sides of the 7.5 m ground. Not part of the generation key either: only that ground is made again.
         public bool Gullies = true;
 

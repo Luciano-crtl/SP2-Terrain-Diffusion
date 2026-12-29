@@ -5,6 +5,7 @@ using System.Linq;
 using Assets.Scripts.UI;
 using Jundroo.Juicy.Widgets;
 using SP2TerrainDiffusion.Addons;
+using SP2TerrainDiffusion.Backend;
 using SP2TerrainDiffusion.Worlds;
 using UnityEngine;
 
@@ -162,25 +163,31 @@ namespace SP2TerrainDiffusion.Ui
         private void BuildDetail()
         {
             builder.Header("Ground detail");
+            const string missing = "not installed (add-on of the mod's installer)";
+            bool network = ServerProcess.HasAutoencoder || draft.Autoencoder;
             builder.Text("Detail network", draft.Autoencoder ? "Autoencoder" : "Diffusion decoder");
-            builder.Buttons(new List<KeyValuePair<string, Action>>
+            if (!ServerProcess.HasAutoencoder) builder.Text("Autoencoder", missing);
+            if (network) builder.Buttons(new List<KeyValuePair<string, Action>>
             {
                 new KeyValuePair<string, Action>("Diffusion decoder", () => SetAutoencoder(false)),
                 new KeyValuePair<string, Action>("Autoencoder", () => SetAutoencoder(true)),
             }, draft.Autoencoder ? 1 : 0);
-            builder.Note("", draft.Autoencoder
+            builder.Note("", draft.Autoencoder && !ServerProcess.HasAutoencoder
+                ? "This world cannot make new ground without the autoencoder: install it, or pick the diffusion decoder."
+                : draft.Autoencoder
                 ? "Faster to generate. The same mountains and valleys, but smoother up close, most of all on plains."
                 : "The model's own network: the sharpest 30 m ground, slower to generate.");
-            builder.Toggle("TerrainSR (7.5 m ground)", "Finer ground near the aircraft: a second network (TerrainSR) turns the 30 m ground into 7.5 m, with gullies, ledges and rough slopes, also for collisions. Shores and river beds stay as they are. Costs extra GPU time in flight and more terrain to draw. Can be switched at any time: the world is not generated again.",
+            if (!ServerProcess.HasTerrainSr) builder.Text("TerrainSR (7.5 m ground)", missing);
+            else builder.Toggle("TerrainSR (7.5 m ground)", "Finer ground near the aircraft: a second network (TerrainSR) turns the 30 m ground into 7.5 m, with gullies, ledges and rough slopes, also for collisions. Shores and river beds stay as they are. Costs extra GPU time in flight and more terrain to draw. Can be switched at any time: the world is not generated again.",
                 draft.FineGround, on =>
                 {
                     draft.FineGround = on;
                     rebuildRequested = true;
                 });
-            if (draft.FineGround)
+            if (draft.UsesFineGround)
                 builder.Toggle("Valley gullies", "Gullies running down the smooth sides of river valleys, where TerrainSR adds little of its own. Can be switched at any time: only the 7.5 m ground is made again.",
                     draft.Gullies, on => draft.Gullies = on);
-            if (draft.Autoencoder && draft.FineGround)
+            if (draft.Autoencoder && draft.UsesFineGround)
                 builder.Note("", "Together they can show faint straight lines on flat ground. TerrainSR looks best with the diffusion decoder.");
         }
 

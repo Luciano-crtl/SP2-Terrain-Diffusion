@@ -183,7 +183,7 @@ namespace SP2TerrainDiffusion.Ground
             string folder = WorldStore.FolderOf(world.Id);
             full = new BlockTerrain(folder, world.Seed, Addons.ReservedZones.GenerationKey(world));
             lows = new LowGridStore(folder);
-            fine = world.FineGround ? new FineStore(folder, full, world.RiverSize, world.VerticalExaggeration) : null;
+            fine = world.UsesFineGround ? new FineStore(folder, full, world.RiverSize, world.VerticalExaggeration) : null;
             ReadDistances();
             Field = new StreamField(full, lows, mask, fine);
             splat = Splat.Create();
@@ -219,7 +219,7 @@ namespace SP2TerrainDiffusion.Ground
         // The finest level a world uses with the settings of now.
         public static int FinestOf(WorldDefinition world)
         {
-            return !world.FineGround ? 0 : world.Hydrology && TdConfig.RiverGround.Value ? FinestLevel : -2;
+            return !world.UsesFineGround ? 0 : world.Hydrology && TdConfig.RiverGround.Value ? FinestLevel : -2;
         }
 
         // ---- for the flight panel ----

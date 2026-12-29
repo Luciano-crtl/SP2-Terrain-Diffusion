@@ -3,6 +3,7 @@ CREDITS AND LICENCES
 This is an unofficial mod. SimplePlanes 2 belongs to Jundroo, LLC. No file of the game is in this package.
 
 IN THIS PACKAGE
+- .NET 10 runtime with Windows Forms, inside the installer. (c) .NET Foundation and Contributors. MIT. https://github.com/dotnet
 - Terrain Diffusion, inference code. (c) 2025 Alexander Goslin. MIT.
   https://github.com/xandergos/terrain-diffusion   Licence: server\third_party\terrain-diffusion\LICENSE
 

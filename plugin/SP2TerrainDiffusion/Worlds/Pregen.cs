@@ -232,7 +232,7 @@ namespace SP2TerrainDiffusion.Worlds
                     call = ServerApi.Post("/pregen", new Dictionary<string, object>
                     {
                         { "world", world.Id }, { "radius", Mathf.Clamp(TdConfig.PregenRadius.Value, 0, 16) },
-                        { "fineKm", world.FineGround ? TdConfig.FineKm(0) : 0f },
+                        { "fineKm", world.UsesFineGround ? TdConfig.FineKm(0) : 0f },
                     }, 10f);
                     return;
                 case Step.Starting:

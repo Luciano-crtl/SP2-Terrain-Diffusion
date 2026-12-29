@@ -114,7 +114,7 @@ def prepared_model(name: str, variant: str = "folded") -> Path:
     src = models.onnx_model_dir()
     if src is None:
         raise RuntimeError(f"the {variant} version of {name} is not here and neither is the model it is made from; run the installer again "
-                           "(-Fp32 for [Server] Precision = fp32), or server/setup.ps1 -Onnx download")
+                           "(it keeps fp32 networks when [Server] Precision is fp32), or server/setup.ps1 -Onnx download")
     if variant == "official":
         return src / f"{name}.onnx"
     CACHE.mkdir(parents=True, exist_ok=True)

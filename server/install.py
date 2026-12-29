@@ -1,13 +1,15 @@
-"""The last part of the installation, run by Install.ps1 with the generator's own Python:
+"""The last part of the installation, run by the installer (installer/app) with the generator's own Python:
 
     python -I install.py            downloads the model (2.4 GB), makes the versions the generator runs, tries them, deletes the rest
     python -I install.py --check    only tries what is there
 
+--without terrainsr,autoencoder   leaves these add-ons out, and removes them if they are there
 --fp32 also keeps the fp32 networks ([Server] Precision = fp32 in the mod's settings), 1.1 GB more.
 Nothing is written outside this folder. Running it again only does what is missing.
 """
 import argparse
 import os
+import shutil
 import sys
 import time
 import warnings
@@ -27,7 +29,9 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--fp32", action="store_true")
+    ap.add_argument("--without", default="")
     args = ap.parse_args()
+    addons = [a for a in ("autoencoder", "terrainsr") if a not in args.without.split(",")]
 
     from sp2td import backend_onnx, gpu, models, profiles
 
@@ -52,8 +56,15 @@ def main() -> int:
             if models.onnx_model_dir() is None:
                 say("Downloading the terrain model (Terrain Diffusion 30 m, 2.28 GB) from huggingface.co ...")
                 models.fetch_export(say)
-        for name in ("autoencoder", "terrainsr"):
-            models.extra_dir(name, download=True)
+        for name in models.EXTRAS:
+            if name in addons:
+                say(f"Add-on {name} ...")
+                models.extra_dir(name, download=True)
+                continue
+            for p in [HERE / ".cache" / "models" / name, *(HERE / ".cache" / "onnx").glob(name + "-*")]:
+                if p.is_dir() and models.EXPORT.exists():  # only in a player's installation
+                    shutil.rmtree(p)
+                    say(f"Removed {p.name}")
         for name, variant in wanted:
             if not files[name, variant].exists():
                 say(f"Preparing {name} for this computer ...")
@@ -90,9 +101,12 @@ def main() -> int:
     from terrain_diffusion.inference.world_pipeline import WorldPipeline
 
     WorldPipeline.load_config(str(models.config_dir() / "world_pipeline_config.json"))
-    autoencoder.prepared(tile, "folded" if on_cpu else "fp16")
-    terrainsr.Net(provider)
-    say("  options (autoencoder, TerrainSR): ok")
+    if "autoencoder" in addons:
+        autoencoder.prepared(tile, "folded" if on_cpu else "fp16")
+        say("  autoencoder: ok")
+    if "terrainsr" in addons:
+        terrainsr.Net(provider)
+        say("  TerrainSR: ok")
     if not args.check:
         # The downloaded networks and the steps in between are 4 GB that nothing reads again.
         keep = set(files.values())

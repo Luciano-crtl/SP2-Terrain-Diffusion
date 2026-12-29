@@ -63,10 +63,12 @@ Also done: rivers and lakes in the game's water, biomes, trees and grass, finer 
 Ultra: `Presets.cs`, in the worlds dialog and the flight panel). Not yet: weather, airports, cities.
 
 ## Package for players
-`powershell -File installer\pack.ps1` makes `dist\SP2TerrainDiffusion-<version>.zip` (the version is in `Plugin.cs`): the DLL, the generator's
-code and tables, `Install.bat` / `Uninstall.bat`, and the players' README and credits from `installer\files`. The installer downloads BepInEx (if
-missing), a private Python, the libraries of `installer\requirements.lock.txt` (exact versions and sha256) and the model, all inside the
-game's folder. After changing a library, make the lock file again. Never run the installer on the dev copy's `scripts` DLL: it leaves it alone.
+`powershell -File installer\pack.ps1` makes `dist\SP2TerrainDiffusion-Setup-<version>.exe` (the version is in `Plugin.cs`). It is `installer\app`, a .NET 10 (LTS)
+Windows Forms program that carries its own .NET, with the DLL, the generator's code and tables, and the players' README and credits inside. It installs, updates,
+repairs, adds or removes the two terrain add-ons (TerrainSR, autoencoder) and uninstalls. It downloads BepInEx (if missing), a private Python, the libraries of
+`installer\requirements.lock.txt` (exact versions and sha256) and the model, all inside the game's folder. Without the window, for tests:
+`--silent --game "<folder>" [--no-terrainsr] [--no-autoencoder] [--uninstall]`; the log is `%TEMP%\SP2TerrainDiffusion-install.log`.
+After changing a library, make the lock file again. Never run the installer on the dev copy's `scripts` DLL: it leaves it alone.
 
 ## Generator server
 For development, set up once with `server\setup.ps1` (venv, pinned Terrain Diffusion, ONNX export). The plugin starts

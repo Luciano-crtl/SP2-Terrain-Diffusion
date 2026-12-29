@@ -705,10 +705,19 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
     da chave de geração. "Custom" = os valores não batem com nenhum. Botões no diálogo WORLDS e no painel de voo; os controles continuam.
     Opção nova que pese no desempenho: pôr em `Rows()`.
   - `[Server] Folder` vazio = `BepInEx\TerrainDiffusion\server`; `ServerProcess.Python()` usa `python\python.exe` ou `.venv`. O cfg do SP2_ALT guarda o caminho do repositório.
-  - `installer/pack.ps1` -> `dist/SP2TerrainDiffusion-<versão>.zip` (0,6 MB, fora do git; recusa se achar a pasta do usuário nos arquivos).
-    `installer/files/Install.ps1` (+ `.bat`): acha o jogo pela Steam, BepInEx 5.4.23.5 se faltar, Python 3.11.9 do NuGet, bibliotecas de
-    `requirements.lock.txt` (sha256; refazer com `installer/make_lock.py`), `server/install.py` (modelo, fp16, teste). Não toca numa DLL em `scripts`.
-  - `install.py` apaga o export e os intermediários no fim (~4 GB); `prepared_model` usa o arquivo final mesmo sem eles. fp32 depois: `-Fp32`.
+  - `installer/pack.ps1` -> `dist/SP2TerrainDiffusion-Setup-<versão>.exe` (48 MB, fora do git; recusa se achar a pasta do usuário nos arquivos). Usa o
+    pacote de runtime do .NET 10 mais novo do cache do NuGet. O zip interno é montado à mão: `CreateFromDirectory` do PowerShell grava `\`.
+  - `installer/app/` (.NET 10 LTS, WinForms, autônomo, sem administrador; substituiu os `.bat`/`Install.ps1`): `Game.cs` (acha o jogo pela Steam, estado da
+    pasta: nada/inacabada/mais antiga/igual/mais nova), `Engine.cs` (BepInEx 5.4.23.5 se faltar, Python 3.11.9 do NuGet, bibliotecas de
+    `requirements.lock.txt` com sha256 (refazer com `installer/make_lock.py`), `server/install.py`; a DLL vai por último), `MainForm.cs`, `Program.cs`
+    (`--silent --game "<pasta>" [--no-terrainsr] [--no-autoencoder] [--uninstall]`, log em `%TEMP%`). Não toca numa DLL em `scripts`.
+    Uma opção nova com arquivo próprio: `models.EXTRAS`, `install.py --without`, caixa no `MainForm`, `ServerProcess.Has*`.
+  - Complementos: TerrainSR e autoencoder marcados na 1ª instalação; depois as caixas mostram o que há, e desmarcar remove. Sem o TerrainSR
+    `WorldDefinition.UsesFineGround` é falso e o mundo fica nos 30 m; sem o autoencoder os mundos que o usam não geram blocos (aviso no menu).
+    Instalar não liga nada nos mundos: isso continua em Ground detail.
+  - `install.py` apaga o export e os intermediários no fim (~4 GB); `prepared_model` usa o arquivo final mesmo sem eles. fp32: o instalador lê o
+    `[Server] Precision` do cfg.
+  - Testado em 29/12 numa pasta falsa (janela por automação): instalar, 0.8.0 -> 0.9.0, tirar o autoencoder, cancelar, desinstalar, recusas.
   - `gpu.primary_adapter` = placa com mais memória própria (notebook com duas placas), `device_id()` vai para o DirectML. Só há uma placa aqui: não testado.
   - `torchvision` e `ema-pytorch` são necessários (o `world_pipeline` os importa); `torch-directml`, git e os pesos do PyTorch não.
   - Falta: licença do código do mod (decisão do usuário).

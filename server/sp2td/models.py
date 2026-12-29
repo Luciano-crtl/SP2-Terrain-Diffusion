@@ -112,7 +112,7 @@ def fetch(url: str, target: Path, size: int | None, sha: str | None, say=print) 
                     while block := r.read(1 << 20):
                         f.write(block)
                         have += len(block)
-                        if size and size > 5e6 and time.monotonic() - told > 5:
+                        if size and size > 5e6 and time.monotonic() - told > 1:
                             told = time.monotonic()
                             say(f"    {target.name}: {have / 1e6:.0f} of {size / 1e6:.0f} MB ({100 * have / size:.0f} %)")
             if not size or have == size:
@@ -175,7 +175,7 @@ def extra_dir(name: str, download: bool = False) -> Path:
         if p.exists() and (size is None or p.stat().st_size == size):
             continue
         if not download:
-            raise RuntimeError(f"the {name} files are not downloaded ({file}); run the installer again (or server/setup.ps1 -Extras download)")
+            raise RuntimeError(f"the {name} files are not downloaded ({file}); run the mod's installer and tick this add-on (or server/setup.ps1 -Extras download)")
         print(f"[models] downloading {repo}/{file}" + (f" ({size / 1e6:.0f} MB)" if size and size > 1e6 else ""))
         fetch(f"https://huggingface.co/{repo}/resolve/main/{file}", p, size, sha)
     return folder

@@ -296,7 +296,7 @@ namespace SP2TerrainDiffusion.Ui
                 TMPro.TMP_Text label = Coloured(slider.Widget);
                 if (label != null) labels[level] = label;
             }
-            if (world.FineGround && world.Hydrology)
+            if (world.UsesFineGround && world.Hydrology)
                 builder.Toggle("Finer ground around rivers", "Ground of " + Metres(DetailDistances.Step(-3)) + " and " + Metres(DetailDistances.Step(-4)) +
                                " beside the rivers close to you.", TdConfig.RiverGround.Value, x =>
                 {

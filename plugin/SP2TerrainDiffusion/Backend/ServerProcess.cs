@@ -217,6 +217,18 @@ namespace SP2TerrainDiffusion.Backend
 
         public static bool Installed => File.Exists(Path.Combine(Folder, "run_server.py")) && File.Exists(Python());
 
+        // The two add-ons of the installer. Looked up once: the installer refuses to run while the game is open.
+        private static bool? terrainSr, autoencoder;
+
+        public static bool HasTerrainSr => terrainSr ?? (terrainSr = HasModel("terrainsr", "onnx", "step-tile.onnx")).Value;
+
+        public static bool HasAutoencoder => autoencoder ?? (autoencoder = HasModel("autoencoder", "diffusion_pytorch_model.safetensors")).Value;
+
+        private static bool HasModel(string name, params string[] file)
+        {
+            return File.Exists(Path.Combine(Folder, ".cache", "models", name, Path.Combine(file)));
+        }
+
         private static void Launch()
         {
             string script = Path.Combine(Folder, "run_server.py");
@@ -224,7 +236,7 @@ namespace SP2TerrainDiffusion.Backend
             if (!Installed)
             {
                 Log.Warn("[SERVER] no generator in '" + Folder + "' (needs run_server.py and python\\python.exe or .venv\\Scripts\\python.exe)");
-                Fail("the terrain generator is not installed: close the game and run the mod's Install.bat");
+                Fail("the terrain generator is not installed: close the game and run the mod's installer");
                 return;
             }
             string log = Path.Combine(WorldStore.DataRoot, "server.log");

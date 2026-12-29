@@ -14,13 +14,18 @@ WHAT YOU NEED
 
 
 INSTALL
-1. Unpack the whole zip into any folder (not into the game's).
-2. Close the game and run Install.bat. If Windows warns about it: More info > Run anyway.
-3. Say yes to the folder it finds, or choose the game's folder. Then wait: the download is most of the time.
-   If something fails, run it again; it goes on where it stopped.
+1. Close the game and run SP2TerrainDiffusion-Setup. The program is not signed, so Windows may warn about it: More info > Run anyway.
+2. Check the game's folder and the two add-ons, then press Install. The download is most of the time.
+   If something fails or you cancel, run it again; it goes on where it stopped.
 
-To update, do the same with the newer zip. Your worlds and settings stay.
-To remove it, run Uninstall.bat. Your worlds stay in BepInEx\TerrainDiffusion\worlds until you delete them.
+Add-ons (each is switched on world by world, in the world's settings > Ground detail; both are optional)
+- TerrainSR: a ground point every 7.5 m near you instead of 30 m, and better rivers. Costs graphics card time and frame rate.
+- Autoencoder: makes new land faster, a little smoother up close.
+  Both on in the same world can show faint straight lines on plains.
+
+To update, run the newer installer: it finds the old version, downloads only what changed, and your worlds and settings stay.
+To add or remove an add-on, or to repair, run the same installer again.
+To remove the mod, press Uninstall in it. Your worlds stay in BepInEx\TerrainDiffusion\worlds until you delete them.
 
 
 PLAY
@@ -38,7 +43,7 @@ also be changed one by one there. None of this makes a world again.
 - Low frame rate: try Low. The "Advanced" sections show what costs what; trees and their distance come first.
 - Ground that arrives late: that is the generator, not the preset. Close other programs that use the graphics card; the
   panel says "SLOW: graphics memory full" when they are the cause. Flying lower and slower helps too.
-- "TerrainSR (7.5 m ground)" in a world's settings gives much finer ground and rivers, and is much heavier. Off by default.
+- "TerrainSR (7.5 m ground)" in a world's settings gives much finer ground and rivers, and is much heavier. It is off in new worlds.
 All other settings: BepInEx\config\com.luciano.sp2terraindiffusion.cfg
 
 

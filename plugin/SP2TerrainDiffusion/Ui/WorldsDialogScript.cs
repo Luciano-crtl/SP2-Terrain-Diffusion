@@ -73,7 +73,7 @@ namespace SP2TerrainDiffusion.Ui
         {
             builder.Header("Performance");
             if (!ServerProcess.Installed)
-                builder.Note("Generator", "NOT INSTALLED. Close the game and run the mod's Install.bat, or worlds will have no ground.", 60);
+                builder.Note("Generator", "NOT INSTALLED. Close the game and run the mod's installer, or worlds will have no ground.", 60);
             builder.Buttons(Presets.Names.Select((name, k) => new KeyValuePair<string, Action>(name, () =>
             {
                 Presets.Apply(k);
