@@ -735,6 +735,8 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
     do cfg). `install.py --found` confere pelo sha256. Caixas "Already on this computer"; marcar o que não foi achado abre a escolha de pasta.
     Opções: `--look-in`, `--no-search`, `--fresh-python`, `--fresh-model`. `installer/app/library_sizes.txt` = MB aproximados por biblioteca (refazer ao
     mudar o lock). O cache do pip fica em `setup-temp` até a instalação terminar.
+    Correção no mesmo dia, ainda como 0.9.1: a 1ª 0.9.1 copiava o Python de outra cópia do jogo com a marca `installed.txt` e pulava as bibliotecas
+    ("No module named 'numpy'"). A marca saiu: `Finder.Missing` (dist-info + RECORD) é a única resposta.
 - Material do jogo ainda sem uso (lido em `resources.assets` por um leitor próprio, 11/12/2026): texturas de capim `grass1`–`grass8` (tufos verdes,
   taboa/junco, flores, arbusto; 128–256 px, nos detailPrototypes dos terrenos Breadcrumb_Grassy1/2 e Maywar), `Ferns`, bananeira; solos `Grass`,
   `GrassHill`, `Moss0002`, areias `SoilBeach0074/0088`, terra vermelha `Gravel0160_1_S`, rocha árida `RocksArid0032`/`Cliffs0258`, `black_rock`, `Ice2`;

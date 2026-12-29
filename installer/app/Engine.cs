@@ -204,6 +204,7 @@ public sealed class Engine
         foreach (string d in new[] { "Doc", "tcl", "Scripts", "share", @"Lib\test", @"Lib\idlelib" }) skipPaths.Add(Path.Combine(from, d));
         skipPaths.Add(packages);
         await Task.Run(() => CopyTree(from, fresh, d => skip.Contains(Path.GetFileName(d)) || skipPaths.Contains(d), stop), stop);
+        File.Delete(Path.Combine(fresh, "installed.txt"));   // 0.9.1 and older took this mark for "the libraries are there"
         DeleteTree(Path.Combine(server, "python"));
         Directory.Move(fresh, Path.Combine(server, "python"));
         // pip, from the copy Python carries: no download.
@@ -277,11 +278,7 @@ public sealed class Engine
             }), stop);
             missing = Finder.Missing(home);
         }
-        if (missing.Length == 0)
-        {
-            File.WriteAllText(Path.Combine(home, "installed.txt"), Payload.LibrariesHash);
-            return;
-        }
+        if (missing.Length == 0) return;
         Step($"Downloading {missing.Length} of the generator's libraries (about {Math.Max(1, missing.Sum(l => l.Mb)):0} MB)");
         string list = Path.Combine(server, "requirements.lock.txt");
         int total = missing.Length, done = 0;
@@ -301,7 +298,8 @@ public sealed class Engine
         if (!ok) throw new SetupException("The libraries could not be installed. Check the internet connection and run this again.");
         // 800 MB of PyTorch are only for compiling C++ programs with it.
         foreach (string lib in Directory.EnumerateFiles(Path.Combine(server, "python", "Lib", "site-packages", "torch", "lib"), "*.lib").ToList()) File.Delete(lib);
-        File.WriteAllText(Path.Combine(server, "python", "installed.txt"), Payload.LibrariesHash);
+        missing = Finder.Missing(home);
+        if (missing.Length > 0) throw new SetupException("Some libraries are still missing: " + string.Join(", ", missing.Select(l => l.Name)) + ". Run this again.");
     }
 
     private async Task ModelAsync(string game, string server, string python, Options options, Installed now, Here here, string temp, CancellationToken stop)

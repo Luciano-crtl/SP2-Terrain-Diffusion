@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Reflection;
-using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
 
@@ -22,8 +21,6 @@ public static class Payload
         using var reader = new StreamReader(zip.GetEntry(name)!.Open());
         return reader.ReadToEnd();
     }
-
-    public static string LibrariesHash { get; } = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Text("server/requirements.lock.txt"))));
 
     public static string Generator { get; } = Game.GeneratorIn(Text("server/sp2td/settings.py"));
 }
@@ -109,9 +106,9 @@ public static class Game
         if (dll != null && Version.TryParse(FileVersionInfo.GetVersionInfo(dll).FileVersion, out Version? v)) version = Payload.Trim(v);
 
         bool model = HasModel(server);
-        string mark = Path.Combine(server, "python", "installed.txt"), settings = Path.Combine(server, "sp2td", "settings.py");
+        string settings = Path.Combine(server, "sp2td", "settings.py");
         bool python = File.Exists(Path.Combine(server, "python", "python.exe"));
-        bool libraries = python && File.Exists(mark) && File.ReadAllText(mark).Trim() == Payload.LibrariesHash || python && Finder.Missing(Path.Combine(server, "python")).Length == 0;
+        bool libraries = python && Finder.Missing(Path.Combine(server, "python")).Length == 0;
         string worldsDir = Path.Combine(Data(game), "worlds");
         bool worlds = Directory.Exists(worldsDir) && Directory.EnumerateDirectories(worldsDir).Any();
         bool ground = File.Exists(settings) && GeneratorIn(File.ReadAllText(settings)) != Payload.Generator;
