@@ -33,6 +33,7 @@ namespace SP2TerrainDiffusion.Ui
         private float nextRefresh;
         private bool rebuildRequested, visible = true;
         private Streamer builtFor;       // the ground the rows were made for (null: none yet)
+        private int builtPreset;         // the preset its button shows as picked
         private int builtDistances;      // DetailDistances.Version the sliders show
         private readonly Dictionary<int, SliderControl> sliders = new Dictionary<int, SliderControl>();
         private readonly Dictionary<int, TMPro.TMP_Text> labels = new Dictionary<int, TMPro.TMP_Text>();
@@ -79,6 +80,7 @@ namespace SP2TerrainDiffusion.Ui
                 else
                 {
                     BuildPicture();
+                    BuildPresets();
                     BuildGenerator();
                     BuildDistances();
                     BuildTrees();
@@ -180,6 +182,21 @@ namespace SP2TerrainDiffusion.Ui
             return body != null ? new Vector2(body.forward.x, body.forward.z) : Vector2.up;
         }
 
+        // ---- the presets -------------------------------------------------------------------------------------------------------
+
+        private void BuildPresets()
+        {
+            builder.Header("Performance");
+            int current = builtPreset = Presets.Current();
+            builder.Buttons(Presets.Names.Select((name, k) => new KeyValuePair<string, Action>(name, () =>
+            {
+                Presets.Apply(k);
+                rebuildRequested = true;
+            })).ToList(), current);
+            Live("Preset", () => Presets.CurrentName(), "Sets every distance and density below at once. Custom = you changed one of them. " +
+                 "Worlds are not generated again. The grass changes from the next flight.");
+        }
+
         // ---- the generator -----------------------------------------------------------------------------------------------------
 
         private void BuildGenerator()
@@ -262,7 +279,7 @@ namespace SP2TerrainDiffusion.Ui
 
         private void BuildDistances()
         {
-            builder.Header("Detail distances");
+            builder.Header("Advanced: detail distances");
             WorldDefinition world = TdFlight.World;
             int finest = Streamer.FinestOf(world);
             for (int l = finest; l <= DetailDistances.Coarsest; l++)
@@ -323,7 +340,7 @@ namespace SP2TerrainDiffusion.Ui
 
         private void BuildTrees()
         {
-            builder.Header("Trees");
+            builder.Header("Advanced: trees and grass");
             builder.Toggle("Trees", "The game's own trees, where the climate lets them grow. They have no collisions yet.", TdConfig.TreesEnabled.Value,
                            x => TdConfig.TreesEnabled.Value = x);
             builder.Slider("Distance", "How far from you trees are drawn. Twice as far = four times as many.", 0.5f, 10f, 0, TdConfig.TreeDistanceKm.Value, "km",
@@ -397,6 +414,7 @@ namespace SP2TerrainDiffusion.Ui
                 foreach (TileInfo t in tiles)
                     if (t.State == TileState.Shown || t.State == TileState.Leaving) inPlace[t.Level - DetailDistances.Finest]++;
                 Paint();
+                if (Presets.Current() != builtPreset) rebuildRequested = true;
                 foreach (KeyValuePair<int, TMPro.TMP_Text> kv in labels)
                 {
                     string text = LabelOf(kv.Key);

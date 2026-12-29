@@ -21,7 +21,7 @@ import numpy as np
 # Marks an ONNX Runtime failure while running a network (on DirectML: usually the device was lost after a driver reset).
 RUN_FAILED = "onnx runtime run failed"
 
-from . import SERVER_ROOT, backend_torch, models
+from . import SERVER_ROOT, backend_torch, gpu, models
 from .backend_torch import World
 
 _NP_TYPES = {"tensor(float)": np.float32, "tensor(float16)": np.float16, "tensor(int64)": np.int64}
@@ -108,9 +108,13 @@ def prepared_model(name: str, variant: str = "folded") -> Path:
               one buffer up to a power of two). Output closer to fp32 than fp16-export's.
     fp16-export  the same before plain_sums: what MIGraphX's compiled network was made from.
     """
+    final = CACHE / f"{name}.{'fp16-sums' if variant == 'fp16' else 'fp16' if variant == 'fp16-export' else variant}.onnx"
+    if variant != "official" and final.exists():
+        return final
     src = models.onnx_model_dir()
     if src is None:
-        raise RuntimeError("ONNX export not downloaded; run server/setup.ps1 -Onnx download")
+        raise RuntimeError(f"the {variant} version of {name} is not here and neither is the model it is made from; run the installer again "
+                           "(-Fp32 for [Server] Precision = fp32), or server/setup.ps1 -Onnx download")
     if variant == "official":
         return src / f"{name}.onnx"
     CACHE.mkdir(parents=True, exist_ok=True)
@@ -154,7 +158,7 @@ def prepared_model(name: str, variant: str = "folded") -> Path:
 
 
 def make_session(path, provider: str = "dml", fixed_dims: dict | None = None, threads: int | None = None):
-    """An InferenceSession on 'dml' (DirectML, device 0) or 'cpu'.
+    """An InferenceSession on 'dml' (DirectML, on gpu.device_id()) or 'cpu'.
 
     fixed_dims pins symbolic dimensions (e.g. {'batch': 4}); DirectML can then plan memory and fuse with static
     shapes. Inputs must then match those sizes (OrtNet pads the batch).
@@ -179,7 +183,7 @@ def make_session(path, provider: str = "dml", fixed_dims: dict | None = None, th
         # Required by the DirectML provider.
         so.enable_mem_pattern = False
         so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-        providers = [("DmlExecutionProvider", {"device_id": 0}), "CPUExecutionProvider"]
+        providers = [("DmlExecutionProvider", {"device_id": gpu.device_id()}), "CPUExecutionProvider"]
     elif provider == "cpu":
         providers = ["CPUExecutionProvider"]
     else:
@@ -215,6 +219,14 @@ def _ort_net_class():
         def _run(self, arrays):
             feeds = {name: np.ascontiguousarray(a, dtype=dt) for (name, dt), a in zip(self.inputs, arrays)}
             try:
+                if self.on_gpu and self.expected is None:  # the first call: is leaving the output on the card possible here?
+                    try:
+                        return self._wait_asleep(feeds)
+                    except Exception as e:
+                        out = self.session.run(self.output_names, feeds)[0]  # a lost device fails here too
+                        self.on_gpu = False
+                        print(f"[sp2td] {self.name}: waiting for the GPU the plain way ({e})")
+                        return out
                 return self._wait_asleep(feeds) if self.on_gpu else self.session.run(self.output_names, feeds)[0]
             except UnicodeDecodeError as e:
                 # On a non-English Windows the DirectML error text (e.g. "device removed" after a driver reset) is in
@@ -278,7 +290,7 @@ def load_world(seed: int, provider: str = "dml", fixed_shapes: bool = False, lat
 
     t0 = time.perf_counter()
     steps = {}
-    folder = models.onnx_model_dir(download=False)
+    folder = models.config_dir()
     if folder is None:
         raise RuntimeError("ONNX export not downloaded; run server/setup.ps1 -Onnx download")
     config = dict(WorldPipeline.load_config(str(folder / "world_pipeline_config.json")))

@@ -29,3 +29,6 @@ unity/TdVegetation/AssetBundles/
 unity/TdVegetation/*.csproj
 unity/TdVegetation/*.sln*
 unity/TdVegetation/import.log
+
+# Packages for players (installer/pack.ps1)
+/dist/

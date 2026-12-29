@@ -1,0 +1,63 @@
+SP2 TERRAIN DIFFUSION (beta)
+============================
+Endless worlds for SimplePlanes 2, made while you fly by a neural network (Terrain Diffusion): plate tectonics, climate and
+biomes, rivers and lakes you can land on, trees, and a world map. Single player only.
+
+
+WHAT YOU NEED
+- Windows 10 (1903 or newer) or 11, 64-bit. Not Linux, Proton or the Steam Deck.
+- A DirectX 12 graphics card. 8 GB of video memory recommended; with 4 to 6 GB lighter settings are picked by themselves.
+  Below that the processor does the work, too slowly to be useful.
+  Measured only on an AMD RX 7600 (8 GB). NVIDIA and Intel cards should work, but nobody has tried them yet: tell us!
+- 16 GB of RAM.
+- 9 GB free on the game's drive while installing (about 2.5 GB stay), and an internet connection for a 2.8 GB download.
+
+
+INSTALL
+1. Unpack the whole zip into any folder (not into the game's).
+2. Close the game and run Install.bat. If Windows warns about it: More info > Run anyway.
+3. Say yes to the folder it finds, or choose the game's folder. Then wait: the download is most of the time.
+   If something fails, run it again; it goes on where it stopped.
+
+To update, do the same with the newer zip. Your worlds and settings stay.
+To remove it, run Uninstall.bat. Your worlds stay in BepInEx\TerrainDiffusion\worlds until you delete them.
+
+
+PLAY
+1. Main menu > FLY > WORLDS > New world. The defaults are fine; press save, then Select.
+2. The area around the start is made in the background: one to three minutes for a new world. "Enter now" also works
+   at once, but then the ground appears little by little.
+3. FLY. The key M opens the world map; click it with the right button to teleport.
+
+For boats, seaplanes and good-looking rivers, turn on the game's "Rivers and waves" water setting.
+
+
+PERFORMANCE
+Low, Medium, High and Ultra are in FLY > WORLDS, and in flight in the menu > Terrain Diffusion. Every distance and density can
+also be changed one by one there. None of this makes a world again.
+- Low frame rate: try Low. The "Advanced" sections show what costs what; trees and their distance come first.
+- Ground that arrives late: that is the generator, not the preset. Close other programs that use the graphics card; the
+  panel says "SLOW: graphics memory full" when they are the cause. Flying lower and slower helps too.
+- "TerrainSR (7.5 m ground)" in a world's settings gives much finer ground and rivers, and is much heavier. Off by default.
+All other settings: BepInEx\config\com.luciano.sp2terraindiffusion.cfg
+
+
+SOMETHING IS WRONG
+- Install problems: send %TEMP%\SP2TerrainDiffusion-install.log
+- In the game: send BepInEx\LogOutput.log, and BepInEx\TerrainDiffusion\server.log and server.stderr.txt. Take them before
+  starting the game again (it starts new ones). They hold folder names of your computer; look at them first if you mind.
+- Say what you were doing, your graphics card, and the world's seed and settings.
+- The screen goes black for a moment and the ground stops coming: the graphics driver was reset. Update the driver, and take
+  back any overclock or undervolt.
+
+The generator is a separate program that runs only on your computer (127.0.0.1) and closes with the game. The mod sends nothing to
+the internet; only the installer downloads.
+
+
+KNOWN LIMITS
+- Trees have no collisions. No cities, airports or weather yet.
+- Multiplayer always uses the normal map.
+- Lakes and rivers far away are drawn without water until you get closer.
+- Other mods for terrain or water may not get along with it.
+
+Credits and licences: THIRD_PARTY.txt

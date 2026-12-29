@@ -5,6 +5,7 @@ using Assets.Scripts.UI;
 using Assets.Scripts.UI.Controls;
 using Jundroo.Juicy.Widgets;
 using SP2TerrainDiffusion.Addons;
+using SP2TerrainDiffusion.Backend;
 using SP2TerrainDiffusion.Flow;
 using SP2TerrainDiffusion.Worlds;
 using UnityEngine;
@@ -44,6 +45,7 @@ namespace SP2TerrainDiffusion.Ui
             try
             {
                 BuildTop();
+                BuildPresets();
                 BuildVanilla();
                 foreach (WorldDefinition world in WorldStore.Worlds)
                     BuildWorld(world);
@@ -65,6 +67,20 @@ namespace SP2TerrainDiffusion.Ui
                 new KeyValuePair<string, Action>("New world", () => WorldsUi.OpenEditor(null)),
                 new KeyValuePair<string, Action>("Open worlds folder", OpenFolder),
             });
+        }
+
+        private void BuildPresets()
+        {
+            builder.Header("Performance");
+            if (!ServerProcess.Installed)
+                builder.Note("Generator", "NOT INSTALLED. Close the game and run the mod's Install.bat, or worlds will have no ground.", 60);
+            builder.Buttons(Presets.Names.Select((name, k) => new KeyValuePair<string, Action>(name, () =>
+            {
+                Presets.Apply(k);
+                rebuildRequested = true;
+            })).ToList(), Presets.Current());
+            if (Presets.Current() < 0) builder.Text("Preset", "Custom");
+            builder.Note("", "How far and how dense the generated world is drawn. Every distance can be changed in flight: menu > Terrain Diffusion.", 60);
         }
 
         private void BuildVanilla()

@@ -3,6 +3,7 @@ VRAM use from the Windows 'GPU Process Memory' counters. Windows only; no extra 
 from __future__ import annotations
 
 import ctypes
+import functools
 import subprocess
 import threading
 from ctypes import wintypes
@@ -71,10 +72,18 @@ def adapters() -> list[Adapter]:
     return out
 
 
+@functools.lru_cache(maxsize=1)
 def primary_adapter() -> Adapter | None:
-    """The adapter DirectML device 0 runs on (first non-software adapter)."""
+    """The card the networks run on: the one with the most memory of its own. On many laptops the first adapter is the
+    processor's graphics and the real card comes second."""
     hw = [a for a in adapters() if not a.software]
-    return hw[0] if hw else None
+    return max(hw, key=lambda a: a.dedicated_mb) if hw else None  # the first of equals
+
+
+def device_id() -> int:
+    """DirectML's number for primary_adapter()."""
+    a = primary_adapter()
+    return a.index if a else 0
 
 
 def process_vram_mb(pid: int) -> float | None:

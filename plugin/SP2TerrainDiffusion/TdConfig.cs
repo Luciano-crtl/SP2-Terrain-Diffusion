@@ -293,8 +293,9 @@ namespace SP2TerrainDiffusion
             FootprintBakeDelay = config.Bind("Footprint", "BakeDelaySeconds", 8f,
                 "In a flight on the default map, wait this long (islands finish loading) before recording where the vanilla islands are.");
 
-            ServerFolder = config.Bind("Server", "Folder", @"C:\Users\lucia\source\repos\SP2-ProceduralMap-Mod\server",
-                "Folder of the generator server (run_server.py and its .venv). Started with .venv\\Scripts\\python.exe when a procedural world is picked or flown.");
+            ServerFolder = config.Bind("Server", "Folder", "",
+                "Folder of the generator server (run_server.py and its Python, in python\\ or .venv\\). Empty = BepInEx\\TerrainDiffusion\\server, where the " +
+                "installer puts it.");
             ServerPort = config.Bind("Server", "Port", 47860,
                 "Local port of the generator server (127.0.0.1 only). A server already answering there is used as it is.");
             ServerProfile = config.Bind("Server", "Profile", "auto",

@@ -42,7 +42,7 @@ from . import autoencoder, backend_onnx, backend_torch, blocks, cpu, drainage, g
 from .pipeline import Layout, make_pipeline_class
 from .settings import WorldSettings
 
-VERSION = "0.23.0"
+VERSION = "0.24.0"
 API = 14
 log = logging.getLogger("sp2td")
 
@@ -148,9 +148,9 @@ class Server:
 
         self.profile = profiles.pick() if args.profile == "auto" else profiles.PROFILES[args.profile]
         self.settings = dict(self.profile.settings)
-        folder = models.onnx_model_dir(download=False)
+        folder = models.config_dir()
         if folder is None:
-            raise SystemExit("ONNX export not downloaded; run server/setup.ps1 -Onnx download")
+            raise SystemExit("the model is not downloaded; run the installer again (or server/setup.ps1 -Onnx download)")
         from terrain_diffusion.inference.world_pipeline import WorldPipeline
 
         self.config = dict(WorldPipeline.load_config(str(folder / "world_pipeline_config.json")))

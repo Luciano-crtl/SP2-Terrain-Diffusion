@@ -198,14 +198,33 @@ namespace SP2TerrainDiffusion.Backend
             }
         }
 
+        // Where the generator is: the setting, or the place the installer uses.
+        private static string Folder
+        {
+            get
+            {
+                string set = TdConfig.ServerFolder.Value.Trim();
+                return set.Length > 0 ? set : Path.Combine(BepInEx.Paths.BepInExRootPath, "TerrainDiffusion", "server");
+            }
+        }
+
+        // The installer's own Python, or a developer's virtual environment (server\setup.ps1).
+        private static string Python()
+        {
+            string own = Path.Combine(Folder, "python", "python.exe");
+            return File.Exists(own) ? own : Path.Combine(Folder, ".venv", "Scripts", "python.exe");
+        }
+
+        public static bool Installed => File.Exists(Path.Combine(Folder, "run_server.py")) && File.Exists(Python());
+
         private static void Launch()
         {
-            string folder = TdConfig.ServerFolder.Value.Trim();
-            string python = Path.Combine(folder, ".venv", "Scripts", "python.exe");
-            string script = Path.Combine(folder, "run_server.py");
-            if (!File.Exists(python) || !File.Exists(script))
+            string script = Path.Combine(Folder, "run_server.py");
+            string python = Python();
+            if (!Installed)
             {
-                Fail("no generator at '" + folder + "' (needs .venv\\Scripts\\python.exe and run_server.py; set Server/Folder in the config)");
+                Log.Warn("[SERVER] no generator in '" + Folder + "' (needs run_server.py and python\\python.exe or .venv\\Scripts\\python.exe)");
+                Fail("the terrain generator is not installed: close the game and run the mod's Install.bat");
                 return;
             }
             string log = Path.Combine(WorldStore.DataRoot, "server.log");
@@ -221,7 +240,7 @@ namespace SP2TerrainDiffusion.Backend
             {
                 ProcessStartInfo info = new ProcessStartInfo(python, args)
                 {
-                    WorkingDirectory = folder,
+                    WorkingDirectory = Folder,
                     UseShellExecute = false,
                     CreateNoWindow = true,
                 };

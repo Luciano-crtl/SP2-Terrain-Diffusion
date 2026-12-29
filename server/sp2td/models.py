@@ -1,4 +1,4 @@
-"""Where the model files live: the Hugging Face cache, at pinned revisions.
+"""Where the model files live: server/.cache/models/export (put there by install.py) or the Hugging Face cache, at pinned revisions.
 
 Both repositories are pinned so a model update upstream cannot change the terrain of an existing seed.
 """
@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
+
+from . import SERVER_ROOT
 
 TORCH_REPO = "xandergos/terrain-diffusion-30m"
 TORCH_REVISION = "9ef8030cb805b433b98ec25c5dddefbac07a9e26"
@@ -20,6 +22,10 @@ ONNX_FILES = {
     "pipeline_data.json": (12226, None),
     "world_pipeline_config.json": (774, None),
 }
+
+
+# The installer's copy of the export: install.py deletes the big networks once their fp16 versions are made (backend_onnx.py).
+EXPORT = SERVER_ROOT / ".cache" / "models" / "export"
 
 
 def torch_model_dir(download: bool = False) -> Path:
@@ -48,6 +54,8 @@ def onnx_model_dir(download: bool = False, verify: bool = False) -> Path | None:
 
     A download is checked against the published sizes and sha256; verify=True rechecks a cached copy (~10 s).
     """
+    if all((EXPORT / name).exists() and (EXPORT / name).stat().st_size == size for name, (size, _) in ONNX_FILES.items()):
+        return EXPORT
     from huggingface_hub import hf_hub_download
 
     folder = None
@@ -67,6 +75,75 @@ def onnx_model_dir(download: bool = False, verify: bool = False) -> Path | None:
             raise RuntimeError(f"{p}: sha256 mismatch")
         folder = p.parent
     return folder
+
+
+def config_dir() -> Path | None:
+    """Folder with world_pipeline_config.json; the networks themselves may be gone (install.py keeps only the versions in use)."""
+    return EXPORT if (EXPORT / "world_pipeline_config.json").exists() else onnx_model_dir()
+
+
+def fetch(url: str, target: Path, size: int | None, sha: str | None, say=print) -> None:
+    """Downloads a file, checked by size and sha256. An interrupted download goes on where it stopped."""
+    import time
+    from urllib.error import HTTPError
+    from urllib.request import Request, urlopen
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    part = target.with_name(target.name + ".part")
+    if not size:
+        part.unlink(missing_ok=True)  # nothing says how much of it is there
+    failures = 0
+    while True:
+        have = part.stat().st_size if part.exists() else 0
+        if size and have > size:
+            part.unlink()
+            continue
+        if size and have == size:
+            break
+        try:
+            headers = {"User-Agent": "terrain-setup"}
+            if have:
+                headers["Range"] = f"bytes={have}-"
+            with urlopen(Request(url, headers=headers), timeout=60) as r:  # noqa: S310 (https addresses written in this file)
+                if have and r.status != 206:  # the server sent the whole file again
+                    have = 0
+                told = time.monotonic()
+                with open(part, "ab" if have else "wb") as f:
+                    while block := r.read(1 << 20):
+                        f.write(block)
+                        have += len(block)
+                        if size and size > 5e6 and time.monotonic() - told > 5:
+                            told = time.monotonic()
+                            say(f"    {target.name}: {have / 1e6:.0f} of {size / 1e6:.0f} MB ({100 * have / size:.0f} %)")
+            if not size or have == size:
+                break
+            raise OSError(f"the connection ended at {have} of {size} bytes")
+        except HTTPError as e:
+            if e.code < 500 and e.code not in (408, 429):
+                raise RuntimeError(f"{url}: {e}") from None
+            error = e
+        except OSError as e:
+            error = e
+        failures += 1
+        if failures > 8:
+            raise RuntimeError(f"{url}: {error}")
+        say(f"    {target.name}: {error}; trying again")
+        time.sleep(min(30, 2 ** failures))
+    if sha and _sha256(part) != sha:
+        part.unlink()
+        raise RuntimeError(f"{target.name}: the downloaded file is not the expected one (sha256)")
+    part.replace(target)
+
+
+def fetch_export(say=print) -> Path:
+    """The ONNX export in EXPORT, downloading what is missing (2.28 GB)."""
+    for name, (size, sha) in ONNX_FILES.items():
+        p = EXPORT / name
+        if p.exists() and p.stat().st_size == size:
+            continue
+        say(f"  {name} ({size / 1e6:.0f} MB)" if size > 1e6 else f"  {name}")
+        fetch(f"https://huggingface.co/{ONNX_REPO}/resolve/{ONNX_REVISION}/{name}", p, size, sha, say)
+    return EXPORT
 
 
 # --- optional networks (world options), kept in server/.cache/models/<set>: name -> (size, sha256) --------------------
@@ -91,8 +168,6 @@ EXTRAS = {
 
 def extra_dir(name: str, download: bool = False) -> Path:
     """Folder of an optional network's files. Raises with what to run when they are not there and download is False."""
-    from . import SERVER_ROOT
-
     repo, files = EXTRAS[name]
     folder = SERVER_ROOT / ".cache" / "models" / name
     for file, (size, sha) in files.items():
@@ -100,17 +175,7 @@ def extra_dir(name: str, download: bool = False) -> Path:
         if p.exists() and (size is None or p.stat().st_size == size):
             continue
         if not download:
-            raise RuntimeError(f"the {name} files are not downloaded ({file}); run server/setup.ps1 -Extras download")
-        from urllib.request import urlopen
-
+            raise RuntimeError(f"the {name} files are not downloaded ({file}); run the installer again (or server/setup.ps1 -Extras download)")
         print(f"[models] downloading {repo}/{file}" + (f" ({size / 1e6:.0f} MB)" if size and size > 1e6 else ""))
-        p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_name(p.name + ".tmp")
-        with urlopen(f"https://huggingface.co/{repo}/resolve/main/{file}") as r, open(tmp, "wb") as f:  # noqa: S310
-            while block := r.read(1 << 20):
-                f.write(block)
-        if _sha256(tmp) != sha:
-            tmp.unlink()
-            raise RuntimeError(f"{repo}/{file}: sha256 mismatch")
-        tmp.replace(p)
+        fetch(f"https://huggingface.co/{repo}/resolve/main/{file}", p, size, sha)
     return folder

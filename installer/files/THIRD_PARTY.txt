@@ -1,0 +1,27 @@
+CREDITS AND LICENCES
+====================
+This is an unofficial mod. SimplePlanes 2 belongs to Jundroo, LLC. No file of the game is in this package.
+
+IN THIS PACKAGE
+- Terrain Diffusion, inference code. (c) 2025 Alexander Goslin. MIT.
+  https://github.com/xandergos/terrain-diffusion   Licence: server\third_party\terrain-diffusion\LICENSE
+
+DOWNLOADED BY THE INSTALLER (from their authors' own pages)
+- Terrain Diffusion 30 m networks (ONNX) and autoencoder. xandergos. MIT.
+  https://huggingface.co/xandergos/terrain-diffusion-30m-onnx
+  https://huggingface.co/xandergos/terrain-diffusion-autoencoder
+- TerrainSR. (c) 2026 TerrainSR contributors. Apache License 2.0. https://huggingface.co/joe-gibbs/terrainsr
+  Its LICENSE and NOTICE (with its training data's credits) are saved beside it, in server\.cache\models\terrainsr
+- BepInEx 5. LGPL-2.1. https://github.com/BepInEx/BepInEx
+- Python 3.11. PSF licence. https://www.python.org
+- The Python packages of server\requirements.lock.txt, among them PyTorch, NumPy, SciPy, Numba (BSD), ONNX Runtime with
+  DirectML (MIT; DirectML under Microsoft's own terms), ONNX, Diffusers (Apache 2.0). Each one's licence is in its folder
+  under server\python\Lib\site-packages.
+
+DATA THE GENERATOR WAS CALIBRATED WITH
+Only tables of medians and proportions computed from these are included, not the data.
+- GLiM, Global Lithological Map. Hartmann & Moosdorf (2012), doi:10.1029/2012GC004370. CC BY 3.0.
+- WorldClim 2.1. Fick & Hijmans (2017), doi:10.1002/joc.5086. Free for academic and other non-commercial use.
+- ETOPO 2022. NOAA National Centers for Environmental Information, doi:10.25921/fd45-gt74. Public domain.
+- PB2002 plate boundaries. Bird (2003), doi:10.1029/2001GC000252.
+- CRUST1.0. Laske, Masters, Ma & Pasyanos (2013).
