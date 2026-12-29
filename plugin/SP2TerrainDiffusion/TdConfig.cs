@@ -150,6 +150,8 @@ namespace SP2TerrainDiffusion
         // ---- Splat (P5: by height and slope) ----
         public static ConfigEntry<float> SnowLine;
         public static ConfigEntry<float> RockSlope;
+        public static ConfigEntry<float> RockSlopeGreen;
+        public static ConfigEntry<bool> ShaderSnow;
         public static ConfigEntry<float> CliffSlope;
         public static ConfigEntry<float> BeachHeight;
         public static ConfigEntry<int> AlphamapNear;
@@ -411,7 +413,11 @@ namespace SP2TerrainDiffusion
             CoverPerM2 = config.Bind("Trees", "GroundCoverPerM2", 0.35f, "Tufts on a square metre of all-grass ground. 0.02..3.");
             TreeWorkers = config.Bind("Trees", "Workers", 2, "Squares of 480 m planted at once on worker threads. 1..8.");
             SnowLine = config.Bind("Splat", "SnowLine", 2400f, "Height (m) above which flat ground is snow, where the climate is not used or known.");
-            RockSlope = config.Bind("Splat", "RockSlope", 0.45f, "Slope (rise over run) where grass turns to rock.");
+            RockSlope = config.Bind("Splat", "RockSlope", 0.45f, "Slope (rise over run) where the soil turns to rock, on dry or frozen ground (0.45 = 24 degrees).");
+            RockSlopeGreen = config.Bind("Splat", "RockSlopeGreen", 0.7f, "The same on humid, green ground, where roots hold the soil (0.7 = 35 degrees).");
+            ShaderSnow = config.Bind("Splat", "ShaderSnow", true,
+                "Where the climate has snow that never melts, the game's own snow is drawn too: it blends with the rock pixel by pixel. Off = only painted snow. " +
+                "Takes effect on ground drawn from then on.");
             CliffSlope = config.Bind("Splat", "CliffSlope", 0.8f, "Slope where rock turns to cliff.");
             BeachHeight = config.Bind("Splat", "BeachHeight", 4f, "Height (m) up to which the coast is sand.");
             AlphamapNear = config.Bind("Splat", "AlphamapNear", 128, "Splat texels per edge of a 7.7 km tile (128 = 60 m).");

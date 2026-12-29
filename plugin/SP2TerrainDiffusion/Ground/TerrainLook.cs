@@ -187,5 +187,28 @@ namespace SP2TerrainDiffusion.Ground
             microSplat.Sync();
             GroundSheen.OnApplied(microSplat);
         }
+
+        private static readonly int SnowRange = Shader.PropertyToID("_SnowHeightAngleRange");
+        private static bool snowTold;
+
+        // The island's material puts snow of its own on everything above 480 m (x; full y = 200 m higher; z and w: the cosines of the slopes
+        // it lies on), whatever is painted there. On our tiles it starts at `from`, where the climate has snow that never melts, so its
+        // blending with the rock, pixel by pixel, stays.
+        public static void SetSnow(Terrain terrain, float from)
+        {
+            MicroSplatTerrain m = terrain.GetComponent<MicroSplatTerrain>();
+            Material material = m != null ? m.matInstance : null;
+            if (material == null || !material.HasProperty(SnowRange)) return;
+            Vector4 v = material.GetVector(SnowRange);
+            if (!snowTold)
+            {
+                snowTold = true;
+                Log.Info("[LOOK] the game's own snow started at " + v.x.ToString("0") + " m (material '" + material.name + "'); on our ground it follows the climate" +
+                         (TdConfig.ShaderSnow.Value ? "" : " (off: only painted snow)"));
+            }
+            v.x = TdConfig.ShaderSnow.Value ? from : Splat.NoSnow;
+            v.y = Mathf.Max(v.y, 50f);
+            material.SetVector(SnowRange, v);
+        }
     }
 }

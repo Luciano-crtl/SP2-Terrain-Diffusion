@@ -302,6 +302,13 @@ namespace SP2TerrainDiffusion.Ground
             };
         }
 
+        // Height (m) where the permanent snow of a climate starts (Grow's Snow is a half there); below 0: at the sea already.
+        public static float SnowHeight(Climate c)
+        {
+            float line = (-296f + (float)Math.Sqrt(64396f + 36f * Math.Min(Math.Max(c.Rain, 1f), 4000f))) / 18f;
+            return (c.Sea + 0.9f * Math.Max(1.41421356f * c.Season, 0.1f) - line - 0.5f) / Lapse;
+        }
+
         // How wooded the very place is: woods and clearings, so that about `trees` of the land is under trees. 0..1.
         public static float Wooded(float x, float z, float trees)
         {

@@ -92,6 +92,7 @@ namespace SP2TerrainDiffusion.Ground
             public List<long> MissingFull, MissingLow;
             public bool UsedLatent;
             public bool NoClimate;   // painted without the climate of a part of it
+            public Splat.SnowLines Snow;
             public double Ms;
             public int[] Stitch;     // per side (N, S, W, E): the coarser level stitched to, or NoStitch
             public bool SeamOnly;   // redrawn only because a side changed
@@ -106,6 +107,7 @@ namespace SP2TerrainDiffusion.Ground
             public TerrainData Data;
             public bool UsedLatent;
             public bool NoClimate;
+            public float SnowLine;   // where the snow starts here (m), for the strips at its edges
             public bool Registered;
             public int[] Stitch;
             public float BaseY, SizeY;
@@ -852,11 +854,10 @@ namespace SP2TerrainDiffusion.Ground
             }
             if (splat != null && !seamOnly)
             {
-                bool complete;
                 r.Alpha = splat.Paint(h, n.Size, n.L <= 0 ? Mathf.Clamp(TdConfig.AlphamapNear.Value, 16, 512) : Mathf.Clamp(TdConfig.AlphamapFar.Value, 16, 256),
                                       r.Detail != null ? r.Detail.Bed : null, TdConfig.Biomes.Value && biomes != null ? new Biomes.Reader(biomes) : null,
-                                      n.XMin, n.ZMin, out complete);
-                r.NoClimate = !complete;
+                                      n.XMin, n.ZMin, out r.Snow);
+                r.NoClimate = !r.Snow.Complete;
             }
             r.Min = min;
             r.Max = max;
@@ -905,7 +906,12 @@ namespace SP2TerrainDiffusion.Ground
             }
             t.Data.size = new Vector3(n.Size, r.SizeY, n.Size);
             t.Data.SetHeights(0, 0, r.Normalized);
-            if (r.Alpha != null) t.Data.SetAlphamaps(0, 0, r.Alpha);
+            if (r.Alpha != null)
+            {
+                t.Data.SetAlphamaps(0, 0, r.Alpha);
+                TerrainLook.SetSnow(t.Terrain, r.Snow.From);
+                t.SnowLine = r.Snow.Middle;
+            }
             t.Go.name = "SP2TD " + n;
             t.Go.transform.localPosition = new Vector3(n.XMin, r.BaseY, n.ZMin);
             UpdateSkirt(t, n, r.Normalized, r.SizeY);
@@ -1064,7 +1070,7 @@ namespace SP2TerrainDiffusion.Ground
             Vector3[] v = arrays.Vertices;
             Color[] col = arrays.Colors;
             Color ground = TdConfig.SkirtColor.Value, snowColour = new Color(0.9f, 0.92f, 0.95f, 1f);
-            float baseY = t.Go.transform.localPosition.y, snowLine = TdConfig.SnowLine.Value;
+            float baseY = t.Go.transform.localPosition.y, snowLine = t.SnowLine;
             int vi = 0;
             for (int s = 0; s < 4; s++)
             {
