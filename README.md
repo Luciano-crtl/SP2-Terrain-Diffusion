@@ -59,10 +59,17 @@ Work in progress. Done so far:
   double click to zoom. The server only generates what the view needs, at its lowest priority, into the world's normal
   cache, so the flight is not slowed down. Offline preview: `server\tools\preview_map.py`.
 
-Not yet: rivers and elevated lakes (how they can work with the game's water: `plugin\CREST.md`), weather, airports.
+Also done: rivers and lakes in the game's water, biomes, trees and grass, finer ground (TerrainSR), performance presets (Low, Medium, High,
+Ultra: `Presets.cs`, in the worlds dialog and the flight panel). Not yet: weather, airports, cities.
+
+## Package for players
+`powershell -File installer\pack.ps1` makes `dist\SP2TerrainDiffusion-<version>.zip` (the version is in `Plugin.cs`): the DLL, the generator's
+code and tables, `Install.bat` / `Uninstall.bat`, and the players' README and credits from `installer\files`. The installer downloads BepInEx (if
+missing), a private Python, the libraries of `installer\requirements.lock.txt` (exact versions and sha256) and the model, all inside the
+game's folder. After changing a library, make the lock file again. Never run the installer on the dev copy's `scripts` DLL: it leaves it alone.
 
 ## Generator server
-Set up once with `server\setup.ps1` (venv, pinned Terrain Diffusion, ONNX export). The plugin starts
+For development, set up once with `server\setup.ps1` (venv, pinned Terrain Diffusion, ONNX export). The plugin starts
 `server\.venv\Scripts\python.exe -I server\run_server.py` by itself (config `[Server] Folder`, port 47860) and reuses a server
 that already answers there, so a plugin reload (F6) keeps the loaded model. It stops with the game. To run it by hand:
 ```

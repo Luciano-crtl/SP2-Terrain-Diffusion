@@ -699,6 +699,19 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   - Desligado por padrão desde 14/12 (`[Vegetation] OwnTrees` false): a comunidade votou pelo visual do jogo; volta depois como opção do mundo.
   - Teste no jogo (depois do bundle): floresta temperada; nossos carvalhos ao lado das árvores AN? luz, sombra, vento, troca de nível, impostor de cima
     e de lado, FPS com `OwnTrees` ligado/desligado.
+- P17 presets e instalador (29/12/2026): **instalador testado numa pasta de jogo falsa, com as bibliotecas e o modelo copiados deste PC; os
+  downloads reais (2,8 GB), a tela no jogo e outras placas não foram testados**. Plugin 0.9.0, servidor 0.24.0 (API 14, `GENERATOR` igual).
+  - `Presets.cs`: Low, Medium (= os padrões do cfg), High, Ultra; gravam 16 opções de `[Streaming] [Water] [Rivers] [Current] [Trees] [Look]`, nenhuma
+    da chave de geração. "Custom" = os valores não batem com nenhum. Botões no diálogo WORLDS e no painel de voo; os controles continuam.
+    Opção nova que pese no desempenho: pôr em `Rows()`.
+  - `[Server] Folder` vazio = `BepInEx\TerrainDiffusion\server`; `ServerProcess.Python()` usa `python\python.exe` ou `.venv`. O cfg do SP2_ALT guarda o caminho do repositório.
+  - `installer/pack.ps1` -> `dist/SP2TerrainDiffusion-<versão>.zip` (0,6 MB, fora do git; recusa se achar a pasta do usuário nos arquivos).
+    `installer/files/Install.ps1` (+ `.bat`): acha o jogo pela Steam, BepInEx 5.4.23.5 se faltar, Python 3.11.9 do NuGet, bibliotecas de
+    `requirements.lock.txt` (sha256; refazer com `installer/make_lock.py`), `server/install.py` (modelo, fp16, teste). Não toca numa DLL em `scripts`.
+  - `install.py` apaga o export e os intermediários no fim (~4 GB); `prepared_model` usa o arquivo final mesmo sem eles. fp32 depois: `-Fp32`.
+  - `gpu.primary_adapter` = placa com mais memória própria (notebook com duas placas), `device_id()` vai para o DirectML. Só há uma placa aqui: não testado.
+  - `torchvision` e `ema-pytorch` são necessários (o `world_pipeline` os importa); `torch-directml`, git e os pesos do PyTorch não.
+  - Falta: licença do código do mod (decisão do usuário).
 - Material do jogo ainda sem uso (lido em `resources.assets` por um leitor próprio, 11/12/2026): texturas de capim `grass1`–`grass8` (tufos verdes,
   taboa/junco, flores, arbusto; 128–256 px, nos detailPrototypes dos terrenos Breadcrumb_Grassy1/2 e Maywar), `Ferns`, bananeira; solos `Grass`,
   `GrassHill`, `Moss0002`, areias `SoilBeach0074/0088`, terra vermelha `Gravel0160_1_S`, rocha árida `RocksArid0032`/`Cliffs0258`, `black_rock`, `Ice2`;

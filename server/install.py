@@ -10,11 +10,13 @@ import argparse
 import os
 import sys
 import time
+import warnings
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault("HF_HUB_OFFLINE", "1")  # everything comes from models.fetch, checked by sha256
+warnings.filterwarnings("ignore")  # the export of the autoencoder is full of harmless ones
 
 
 def say(text=""):
@@ -47,8 +49,8 @@ def main() -> int:
 
     if not args.check:
         if models.config_dir() is None or not all(p.exists() for p in files.values()):
-            say("Downloading the terrain model (Terrain Diffusion 30 m, 2.28 GB) from huggingface.co ...")
             if models.onnx_model_dir() is None:
+                say("Downloading the terrain model (Terrain Diffusion 30 m, 2.28 GB) from huggingface.co ...")
                 models.fetch_export(say)
         for name in ("autoencoder", "terrainsr"):
             models.extra_dir(name, download=True)
@@ -82,7 +84,15 @@ def main() -> int:
         say(f"  {name}: ok, {1000 * (time.perf_counter() - t):.0f} ms")
         del session
 
-    import sp2td.server  # noqa: F401  (everything the generator imports is installed)
+    # Everything the generator imports only once it works, so a missing library shows up here and not in a flight.
+    import sp2td.server  # noqa: F401
+    from sp2td import autoencoder, terrainsr
+    from terrain_diffusion.inference.world_pipeline import WorldPipeline
+
+    WorldPipeline.load_config(str(models.config_dir() / "world_pipeline_config.json"))
+    autoencoder.prepared(tile, "folded" if on_cpu else "fp16")
+    terrainsr.Net(provider)
+    say("  options (autoencoder, TerrainSR): ok")
     if not args.check:
         # The downloaded networks and the steps in between are 4 GB that nothing reads again.
         keep = set(files.values())
