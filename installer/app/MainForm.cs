@@ -12,6 +12,7 @@ public sealed class MainForm : Form
     private readonly Button browse = Flat("Browse...");
     private readonly Label status = Caption("", Soft);
     private readonly AddOn terrainSr, autoencoder;
+    private readonly Have python = new("Python and the libraries (420 MB)"), model = new("Terrain model: the weights from Hugging Face (2.3 GB)");
     private readonly Label sizes = Caption("", Soft);
     private readonly Label step = Caption("", Ink), detail = Caption("", Soft);
     private readonly ProgressBar bar = new() { Dock = DockStyle.Fill, Height = 14, Maximum = 1000, Margin = new Padding(0, 4, 0, 4) };
@@ -33,7 +34,8 @@ public sealed class MainForm : Form
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(700, 640);
+        ClientSize = new Size(700, Math.Min(715, (int)((Screen.PrimaryScreen?.WorkingArea.Height ?? 900) * 96f / DeviceDpi) - 40));
+        page.AutoScroll = true;   // on low screens
         using (Stream? icon = typeof(MainForm).Assembly.GetManifestResourceStream("app.ico")) if (icon != null) Icon = new Icon(icon);
 
         terrainSr = new AddOn("TerrainSR: finer ground", "19 MB",
@@ -64,6 +66,9 @@ public sealed class MainForm : Form
         Add(Caption("Installed add-ons are switched on world by world, in the world's settings under Ground detail.", Soft));
         Add(terrainSr);
         Add(autoencoder);
+        Add(Heading("Already on this computer"));
+        Add(python);
+        Add(model);
         Add(sizes);
         Add(step);
         Add(bar);
@@ -95,6 +100,8 @@ public sealed class MainForm : Form
         close.Click += (_, _) => Close();
         terrainSr.Box.CheckedChanged += (_, _) => ShowSizes();
         autoencoder.Box.CheckedChanged += (_, _) => ShowSizes();
+        python.Box.Click += async (_, _) => await ToggleAsync(python);
+        model.Box.Click += async (_, _) => await ToggleAsync(model);
         ShowWork(false);
         Pick(folderGiven ?? Game.Find());
         ActiveControl = main;
@@ -107,11 +114,77 @@ public sealed class MainForm : Form
         game = dir != null && Game.IsGame(dir) ? Path.GetFullPath(dir) : null;
         folder.Text = game ?? dir ?? "";
         now = game != null ? Game.Look(game) : null;
+        here = Here.Nothing;
+        python.Box.Checked = HasPython;
+        model.Box.Checked = HasModel;
         // A first installation comes with both add-ons; later the boxes show what is there.
         bool first = now == null || !now.Model;
         terrainSr.Box.Checked = first || now!.TerrainSr;
         autoencoder.Box.Checked = first || now!.Autoencoder;
         ShowState();
+        if (game != null) _ = SearchAsync();
+    }
+
+    private Here here = Here.Nothing;
+    private readonly List<string> shown = new();      // folders the player pointed at
+    private CancellationTokenSource? searching;
+
+    private bool HasPython => now is { Python: true, Libraries: true };
+    private bool HasModel => now?.Model == true;
+    private bool FoundPython => here.Python != null || here.Libraries.Count > 0;
+    private bool FoundModel => here.Finished != null || here.Files.Keys.Any(k => k.StartsWith("export/") && k.EndsWith(".onnx"));
+
+    // What this computer already has. The install button waits for it: a few seconds against gigabytes.
+    private async Task SearchAsync()
+    {
+        searching?.Cancel();
+        var mine = searching = new CancellationTokenSource();
+        string there = game!;
+        string[] extra = shown.ToArray();
+        main.Enabled = false;
+        ShowSizes();
+        Here found = Here.Nothing;
+        try { found = await Task.Run(() => Finder.Search(there, extra, mine.Token)); }
+        catch (Exception e) when (e is OperationCanceledException or IOException or UnauthorizedAccessException) { }
+        if (searching != mine) return;   // another folder was chosen meanwhile
+        searching = null;
+        here = found;
+        python.Box.Checked = HasPython || FoundPython;
+        model.Box.Checked = HasModel || FoundModel;
+        main.Enabled = game != null && working == null;
+        ShowSizes();
+    }
+
+    // The player's own ticks. Ticking what was not found asks where it is and looks there.
+    private async Task ToggleAsync(Have have)
+    {
+        bool Found() => have == python ? HasPython || FoundPython : HasModel || FoundModel;
+        if (working == null && searching == null && have.Box.Checked && !Found())
+        {
+            have.Box.Checked = false;
+            using var dialog = new FolderBrowserDialog
+            {
+                Description = have == python ? "Choose a folder with Python 3.11, or another copy of the game with this mod" : "Choose a folder with the terrain model's files, or another copy of the game with this mod",
+                UseDescriptionForTitle = true, ShowNewFolderButton = false,
+            };
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            shown.Add(dialog.SelectedPath);
+            await SearchAsync();
+            if (!Found())
+                MessageBox.Show(this, have == python ? "There is no 64-bit Python 3.11 in that folder, nor a copy of this mod's." :
+                    "The terrain model is not in that folder: base_model.onnx, coarse_model.onnx and decoder_model.onnx, complete.", base.Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        ShowSizes();
+    }
+
+    // The add-ons' files are used wherever they are: they are small and checked.
+    private Reuse Sources()
+    {
+        bool usePython = python.Box.Checked, useModel = model.Box.Checked;
+        var none = Here.Nothing;
+        return new Reuse(new Here(usePython ? here.Python : null, usePython ? here.Libraries : none.Libraries, useModel ? here.Finished : null,
+                here.Files.Where(f => useModel || !f.Key.StartsWith("export/")).ToDictionary(f => f.Key, f => f.Value)),
+            FreshPython: HasPython && !usePython, FreshModel: HasModel && !useModel);
     }
 
     private void ShowState()
@@ -132,7 +205,7 @@ public sealed class MainForm : Form
         status.Text = text;
         status.ForeColor = colour;
         main.Text = button;
-        main.Enabled = game != null;
+        main.Enabled = game != null && searching == null;
         remove.Visible = now != null && now.State != Found.Nothing;
         ShowSizes();
     }
@@ -141,8 +214,16 @@ public sealed class MainForm : Form
     {
         terrainSr.Removing = now?.TerrainSr == true;
         autoencoder.Removing = now?.Autoencoder == true;
-        (int mb, double free, double stays) = Engine.Sizes(now, new Options(terrainSr.Box.Checked, autoencoder.Box.Checked));
-        sizes.Text = (mb == 0 ? "Nothing to download." : $"Download: {(mb >= 1000 ? $"{mb / 1000.0:0.0} GB" : $"{mb} MB")}. Needs {free:0.#} GB free while installing.") +
+        const string ask = "Not found, so it will be downloaded. If you have it, tick this and show the folder.";
+        bool look = searching != null;
+        int libraries = here.Libraries.Count, all = Finder.Libraries.Length, get = Finder.Weights.Count(w => w.Set == "export"), have = here.Files.Keys.Count(k => k.StartsWith("export/"));
+        python.Say(HasPython, look, HasPython || FoundPython, HasPython ? "Installed: this step is skipped." : look ? "Looking for it on this computer..." :
+            !FoundPython ? ask : $"Found{(here.Python != null ? ": Python" : "")}{(libraries > 0 ? $"{(here.Python != null ? " and" : ":")} {(libraries == all ? "all" : libraries + " of " + all)} libraries" : "")}. " +
+            (here.Python != null && libraries == all ? "Nothing to download." : "Only the rest is downloaded."));
+        model.Say(HasModel, look, HasModel || FoundModel, HasModel ? "Installed: this step is skipped." : look ? "Looking for it on this computer..." :
+            !FoundModel ? ask : here.Finished != null ? "Found, ready to use: " + here.Finished : have == get ? "Found: all its files. Nothing to download." : $"Found: {have} of its {get} files. Only the rest is downloaded.");
+        (int mb, double free, double stays) = Engine.Sizes(now, new Options(terrainSr.Box.Checked, autoencoder.Box.Checked), Sources());
+        sizes.Text = look ? "" : (mb == 0 ? "Nothing to download." : $"Download: {(mb >= 1000 ? $"{mb / 1000.0:0.0} GB" : $"{mb} MB")}. Needs {free:0.#} GB free while installing.") +
                      $" Uses about {stays:0.0} GB in the end.";
     }
 
@@ -161,7 +242,8 @@ public sealed class MainForm : Form
         if (now?.State == Found.Newer && !Ask($"Replace version {now.Version} with the older {Payload.Version}?")) return;
         var options = new Options(terrainSr.Box.Checked, autoencoder.Box.Checked);
         string there = game;
-        await WorkAsync((engine, stop) => engine.InstallAsync(there, options, stop),
+        Reuse reuse = Sources();
+        await WorkAsync((engine, stop) => engine.InstallAsync(there, options, reuse, stop),
             "Done. Start the game, then FLY > WORLDS > New world. A new world takes one to three minutes to make its first area.");
     }
 
@@ -216,6 +298,8 @@ public sealed class MainForm : Form
             terrainSr.Box.Checked = !now.Model || now.TerrainSr;
             autoencoder.Box.Checked = !now.Model || now.Autoencoder;
         }
+        python.Box.Checked = HasPython || FoundPython;
+        model.Box.Checked = HasModel || FoundModel;
         ShowState();
         status.Text = end;
         status.ForeColor = colour;
@@ -231,7 +315,7 @@ public sealed class MainForm : Form
         step.Visible = bar.Visible = detail.Visible = on;
         sizes.Visible = !on;
         browse.Visible = main.Visible = remove.Visible = !on;
-        terrainSr.Box.AutoCheck = autoencoder.Box.AutoCheck = !on;   // a disabled box would have black text
+        terrainSr.Box.AutoCheck = autoencoder.Box.AutoCheck = python.Box.AutoCheck = model.Box.AutoCheck = !on;   // a disabled box would have black text
         close.Text = on ? "Cancel" : "Close";
         if (on) { status.Text = "Working. You can use the computer meanwhile, but leave the game closed."; status.ForeColor = Soft; bar.Value = 0; }
     }
@@ -299,6 +383,31 @@ public sealed class MainForm : Form
     {
         if (File.Exists(LogFile.FilePath)) Process.Start(new ProcessStartInfo("notepad.exe", $"\"{LogFile.FilePath}\""));
         else MessageBox.Show(this, "There is no log yet: it is written while installing.", Text);
+    }
+
+    // Something big that may be here already: ticked, it is used; not ticked, it is downloaded.
+    private sealed class Have : TableLayoutPanel
+    {
+        public readonly CheckBox Box;
+        private readonly Label status;
+
+        public Have(string name)
+        {
+            AutoSize = true;
+            Dock = DockStyle.Fill;
+            Margin = new Padding(0, 2, 0, 2);
+            Box = new CheckBox { Text = name, AutoSize = true, Margin = new Padding(0) };
+            status = new Label { AutoSize = false, AutoEllipsis = true, Width = 630, Height = 19, Margin = new Padding(18, 0, 0, 0), UseMnemonic = false };
+            Controls.Add(Box);
+            Controls.Add(status);
+        }
+
+        public void Say(bool installed, bool looking, bool there, string text)
+        {
+            bool again = there && !looking && !Box.Checked;
+            status.Text = again ? installed ? "Will be removed and downloaded again." : "Will be downloaded, although it was found on this computer." : text;
+            status.ForeColor = again ? Warn : there ? Good : Soft;
+        }
     }
 
     // A box with a tick, what the add-on is, and what it costs.

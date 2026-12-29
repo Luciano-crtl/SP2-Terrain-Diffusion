@@ -8,6 +8,7 @@
 Nothing is written outside this folder. Running it again only does what is missing.
 """
 import argparse
+import json
 import os
 import shutil
 import sys
@@ -30,7 +31,9 @@ def main() -> int:
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--fp32", action="store_true")
     ap.add_argument("--without", default="")
+    ap.add_argument("--found", help="json file: 'set/name' -> files of this computer that may be the published ones, used instead of downloading")
     args = ap.parse_args()
+    found = json.loads(Path(args.found).read_text("utf-8")) if args.found else {}
     addons = [a for a in ("autoencoder", "terrainsr") if a not in args.without.split(",")]
 
     from sp2td import backend_onnx, gpu, models, profiles
@@ -52,14 +55,12 @@ def main() -> int:
     files = {(n, v): backend_onnx.CACHE / f"{n}.{'fp16-sums' if v == 'fp16' else v}.onnx" for n, v in wanted}
 
     if not args.check:
-        if models.config_dir() is None or not all(p.exists() for p in files.values()):
-            if models.onnx_model_dir() is None:
-                say("Downloading the terrain model (Terrain Diffusion 30 m, 2.28 GB) from huggingface.co ...")
-                models.fetch_export(say)
+        if not (models.EXPORT / "world_pipeline_config.json").exists() or not all(p.exists() for p in files.values()):
+            models.fetch_export(say, found)
         for name in models.EXTRAS:
             if name in addons:
                 say(f"Add-on {name} ...")
-                models.extra_dir(name, download=True)
+                models.extra_dir(name, download=True, found=found)
                 continue
             for p in [HERE / ".cache" / "models" / name, *(HERE / ".cache" / "onnx").glob(name + "-*")]:
                 if p.is_dir() and models.EXPORT.exists():  # only in a player's installation

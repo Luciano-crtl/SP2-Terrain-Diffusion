@@ -135,11 +135,37 @@ def fetch(url: str, target: Path, size: int | None, sha: str | None, say=print) 
     part.replace(target)
 
 
-def fetch_export(say=print) -> Path:
-    """The ONNX export in EXPORT, downloading what is missing (2.28 GB)."""
+def _take(sources: list, target: Path, size: int | None, sha: str | None) -> bool:
+    """The published file from one of these places of this computer, if it is there: a second name for it on the same drive, else a copy."""
+    import os
+    import shutil
+
+    for source in map(Path, sources):
+        try:
+            if not source.is_file() or (size and source.stat().st_size != size) or (sha and _sha256(source) != sha):
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.unlink(missing_ok=True)
+            try:
+                os.link(source.resolve(), target)
+            except OSError:
+                part = target.with_name(target.name + ".copy")
+                shutil.copyfile(source, part)
+                part.replace(target)
+            return True
+        except OSError:
+            continue
+    return False
+
+
+def fetch_export(say=print, found: dict | None = None) -> Path:
+    """The ONNX export in EXPORT: from the files found on this computer where they are the same, else downloaded (2.28 GB)."""
     for name, (size, sha) in ONNX_FILES.items():
         p = EXPORT / name
         if p.exists() and p.stat().st_size == size:
+            continue
+        if _take((found or {}).get(f"export/{name}", ()), p, size, sha):
+            say(f"  {name}: already on this computer")
             continue
         say(f"  {name} ({size / 1e6:.0f} MB)" if size > 1e6 else f"  {name}")
         fetch(f"https://huggingface.co/{ONNX_REPO}/resolve/{ONNX_REVISION}/{name}", p, size, sha, say)
@@ -166,7 +192,7 @@ EXTRAS = {
 }
 
 
-def extra_dir(name: str, download: bool = False) -> Path:
+def extra_dir(name: str, download: bool = False, found: dict | None = None) -> Path:
     """Folder of an optional network's files. Raises with what to run when they are not there and download is False."""
     repo, files = EXTRAS[name]
     folder = SERVER_ROOT / ".cache" / "models" / name
@@ -176,6 +202,9 @@ def extra_dir(name: str, download: bool = False) -> Path:
             continue
         if not download:
             raise RuntimeError(f"the {name} files are not downloaded ({file}); run the mod's installer and tick this add-on (or server/setup.ps1 -Extras download)")
+        if _take((found or {}).get(f"{name}/{file}", ()), p, size, sha):
+            print(f"  {file}: already on this computer")
+            continue
         print(f"[models] downloading {repo}/{file}" + (f" ({size / 1e6:.0f} MB)" if size and size > 1e6 else ""))
         fetch(f"https://huggingface.co/{repo}/resolve/main/{file}", p, size, sha)
     return folder

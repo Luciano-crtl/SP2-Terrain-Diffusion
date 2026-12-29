@@ -13,7 +13,7 @@ Guia geral de mods SP2: `C:\Users\lucia\source\repos\Armor Mod\CREATE_SP2_MOD.md
 - O build copia a DLL para `C:\Geral\SP2_ALT\BepInEx\scripts`; no jogo, F6 (ScriptEngine) recarrega. Nunca deixar a
   mesma DLL em `plugins` e `scripts`.
 - SP2Bridge só com "sim" explícito do usuário a cada vez.
-- Commits só locais, sem push.
+- Commits só locais; push (origin = github.com/Luciano-crtl/SP2-Terrain-Diffusion, público) só quando o usuário pedir.
 - Ler o código decompilado antes de supor API: `ilspycmd -p -o <dir> "<Managed>\Game.dll"` (decompile antigo em
   `C:\Users\lucia\AppData\Local\Temp\claude\s\085460530535\scratchpad\gamesrc\`, pode sumir).
 - Todo número ajustável em `Config.Bind`; todo membro usado por nome/reflection entra no `CompatibilityCheck`.
@@ -721,6 +721,20 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   - `gpu.primary_adapter` = placa com mais memória própria (notebook com duas placas), `device_id()` vai para o DirectML. Só há uma placa aqui: não testado.
   - `torchvision` e `ema-pytorch` são necessários (o `world_pipeline` os importa); `torch-directml`, git e os pesos do PyTorch não.
   - Falta: licença do código do mod (decisão do usuário).
+- P17.1 (29/12/2026, 0.9.1): neve do shader, solos e pedra pelo clima, instalador que procura antes de baixar.
+  - **Causa da neve em tudo**: os materiais `MS_SPN_High`/`Mid` têm `_SNOW`; `_SnowHeightAngleRange` = (480 ou 580 m, 200 m, cos 0,755, 1) põe neve acima
+    disso em qualquer clima, por cima do splat. `MS_SPN_Low` não tem. A ordem das 12 camadas do terreno = a das fatias do shader (conferido).
+  - `TerrainLook.SetSnow`: por tile, a neve do shader começa em `SnowLines.From` (98 % das alturas sem neve do tile); abaixo, neve pintada, que some entre
+    31 e 41° como a do jogo. Assim tiles vizinhos com alturas diferentes não mostram degrau (≤ 1,3 % dos pontos mudam de cor com 300 m de diferença).
+    `[Splat] ShaderSnow` desliga. `Biomes.SnowHeight` = altura da neve permanente de um clima.
+  - `Splat.Weights`: cada solo × ruído próprio, ao quadrado, e só as 3 camadas mais fortes (`_MAX3LAYER`; Low só 2). Pedra: `RockSlope` 0,45 no seco ou
+    gelado, `RockSlopeGreen` 0,7 no úmido; penhasco `Cliff_8` no seco. Rodado fora do jogo em relevo real e 8 climas (~20 ms por tile no .NET 10);
+    **no jogo ainda não visto**. Ideia aberta: terra vermelha na camada RoofPlates.
+  - Instalador `Reuse.cs` (`Finder.Search`, até 25 s): Python 3.11 (registro), bibliotecas uma a uma (`RECORD` confere o sha256 de cada arquivo), arquivos do
+    modelo e dos complementos (cache do Hugging Face, Downloads, Documentos, Desktop, outras cópias do jogo: Steam, `Player.log` e `[Server] Folder`
+    do cfg). `install.py --found` confere pelo sha256. Caixas "Already on this computer"; marcar o que não foi achado abre a escolha de pasta.
+    Opções: `--look-in`, `--no-search`, `--fresh-python`, `--fresh-model`. `installer/app/library_sizes.txt` = MB aproximados por biblioteca (refazer ao
+    mudar o lock). O cache do pip fica em `setup-temp` até a instalação terminar.
 - Material do jogo ainda sem uso (lido em `resources.assets` por um leitor próprio, 11/12/2026): texturas de capim `grass1`–`grass8` (tufos verdes,
   taboa/junco, flores, arbusto; 128–256 px, nos detailPrototypes dos terrenos Breadcrumb_Grassy1/2 e Maywar), `Ferns`, bananeira; solos `Grass`,
   `GrassHill`, `Moss0002`, areias `SoilBeach0074/0088`, terra vermelha `Gravel0160_1_S`, rocha árida `RocksArid0032`/`Cliffs0258`, `black_rock`, `Ice2`;

@@ -37,5 +37,30 @@ class PlainSums(unittest.TestCase):
         onnx.checker.check_model(after)
 
 
+class FilesOfThisComputer(unittest.TestCase):
+    """The installer's finds: only the published file is taken, wherever it stands in the list."""
+
+    def test_take(self):
+        import hashlib
+        import tempfile
+        from pathlib import Path
+
+        from sp2td.models import _take
+
+        good = b"network" * 1000
+        sha = hashlib.sha256(good).hexdigest()
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "changed").write_bytes(b"N" + good[1:])
+            (d / "short").write_bytes(good[:-1])
+            (d / "good").write_bytes(good)
+            target = d / "new" / "x.onnx"
+            self.assertFalse(_take([d / "changed", d / "short", d / "none"], target, len(good), sha))
+            self.assertFalse(target.exists())
+            self.assertTrue(_take([d / "changed", d / "good"], target, len(good), sha))
+            self.assertEqual(target.read_bytes(), good)
+            target.unlink()
+            self.assertEqual((d / "good").read_bytes(), good)  # its owner's file stays
+
 if __name__ == "__main__":
     unittest.main()

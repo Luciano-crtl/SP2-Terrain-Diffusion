@@ -91,6 +91,15 @@ public static class Game
     public static List<string> Dlls(string game) => Directory.Exists(Plugins(game))
         ? Directory.EnumerateFiles(Plugins(game), ModName + ".dll", SearchOption.AllDirectories).ToList() : new List<string>();
 
+    // The networks the installer keeps: fp16 (graphics card) or fp32 (processor).
+    public static bool HasModel(string server)
+    {
+        string nets = Path.Combine(server, ".cache", "onnx");
+        bool Net(string name) => Directory.Exists(nets) && Directory.EnumerateDirectories(nets).Any(d => File.Exists(Path.Combine(d, name)));
+        return File.Exists(Path.Combine(server, ".cache", "models", "export", "world_pipeline_config.json")) && Net("coarse_model.folded.onnx") &&
+               ((Net("base_model.fp16-sums.onnx") && Net("decoder_model.fp16-sums.onnx")) || (Net("base_model.folded.onnx") && Net("decoder_model.folded.onnx")));
+    }
+
     public static Installed Look(string game)
     {
         string server = Server(game), models = Path.Combine(server, ".cache", "models");
@@ -99,15 +108,10 @@ public static class Game
         Version? version = null;
         if (dll != null && Version.TryParse(FileVersionInfo.GetVersionInfo(dll).FileVersion, out Version? v)) version = Payload.Trim(v);
 
-        // The installer keeps two versions of the networks it runs: fp16 (graphics card) or fp32 (processor).
-        string nets = Path.Combine(server, ".cache", "onnx");
-        bool Net(string name) => Directory.Exists(nets) && Directory.EnumerateDirectories(nets).Any(d => File.Exists(Path.Combine(d, name)));
-        bool model = File.Exists(Path.Combine(models, "export", "world_pipeline_config.json")) && Net("coarse_model.folded.onnx") &&
-                     ((Net("base_model.fp16-sums.onnx") && Net("decoder_model.fp16-sums.onnx")) || (Net("base_model.folded.onnx") && Net("decoder_model.folded.onnx")));
-
+        bool model = HasModel(server);
         string mark = Path.Combine(server, "python", "installed.txt"), settings = Path.Combine(server, "sp2td", "settings.py");
         bool python = File.Exists(Path.Combine(server, "python", "python.exe"));
-        bool libraries = python && File.Exists(mark) && File.ReadAllText(mark).Trim() == Payload.LibrariesHash;
+        bool libraries = python && File.Exists(mark) && File.ReadAllText(mark).Trim() == Payload.LibrariesHash || python && Finder.Missing(Path.Combine(server, "python")).Length == 0;
         string worldsDir = Path.Combine(Data(game), "worlds");
         bool worlds = Directory.Exists(worldsDir) && Directory.EnumerateDirectories(worldsDir).Any();
         bool ground = File.Exists(settings) && GeneratorIn(File.ReadAllText(settings)) != Payload.Generator;
@@ -132,7 +136,7 @@ public static class Game
             {
                 try
                 {
-                    if (p.MainModule?.FileName?.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) == true) names.Add(p.ProcessName);
+                    if (!p.HasExited && p.MainModule?.FileName?.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) == true) names.Add(p.ProcessName);
                 }
                 catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException) { }   // a system process, or it just ended
             }

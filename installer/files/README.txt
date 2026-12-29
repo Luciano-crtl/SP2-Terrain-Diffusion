@@ -18,6 +18,10 @@ INSTALL
 2. Check the game's folder and the two add-ons, then press Install. The download is most of the time.
    If something fails or you cancel, run it again; it goes on where it stopped.
 
+   "Already on this computer": before downloading, the installer looks for every file it needs (your Python 3.11 and its libraries, other
+   copies of the game, the Hugging Face cache, Downloads, Documents and Desktop), checks what it finds and downloads only the rest.
+   If it does not find yours, tick the box and show the folder.
+
 Add-ons (each is switched on world by world, in the world's settings > Ground detail; both are optional)
 - TerrainSR: a ground point every 7.5 m near you instead of 30 m, and better rivers. Costs graphics card time and frame rate.
 - Autoencoder: makes new land faster, a little smoother up close.

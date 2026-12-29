@@ -31,18 +31,25 @@ public sealed class Engine
     public Action<double> Progress = _ => { };     // 0..1 of the whole; below 0: unknown
 
     // MB to download and GB needed on the drive while installing, for what a folder has and the add-ons picked.
-    public static (int DownloadMb, double FreeGb, double StaysGb) Sizes(Installed? now, Options options)
+    public static (int DownloadMb, double FreeGb, double StaysGb) Sizes(Installed? now, Options options, Reuse reuse)
     {
         double mb = 0, free = 0.3, stays = 0.65 + 1.35;
-        if (now?.Python != true) { mb += 17; free += 0.1; }
-        if (now?.Libraries != true) { mb += 405; free += 2.6; }
-        if (now?.Model != true) { mb += 2276; free += 5; }
-        if (options.TerrainSr) { stays += 0.02; if (now?.TerrainSr != true) mb += 19; }
-        if (options.Autoencoder) { stays += 0.15; if (now?.Autoencoder != true) { mb += 82; free += 0.2; } }
+        Here here = reuse.Here;
+        if (now?.Python != true || reuse.FreshPython) { if (here.Python == null) mb += 17; free += 0.1; }
+        if (now?.Libraries != true || reuse.FreshPython)
+        {
+            double get = Finder.Libraries.Where(l => !here.Libraries.ContainsKey(l.Name)).Sum(l => l.Mb);
+            mb += get;
+            free += 1.4 + 3 * get / 1000;
+        }
+        double Get(string set) => Finder.Weights.Where(w => w.Set == set && !here.Files.ContainsKey(set + "/" + w.Name)).Sum(w => w.Size / 1e6);
+        if (now?.Model != true || reuse.FreshModel) { if (here.Finished == null) mb += Get("export"); free += here.Finished != null ? 0.7 : 5; }
+        if (options.TerrainSr) { stays += 0.02; if (now?.TerrainSr != true) mb += Get("terrainsr"); }
+        if (options.Autoencoder) { stays += 0.15; if (now?.Autoencoder != true) { mb += Get("autoencoder"); free += 0.2; } }
         return ((int)Math.Round(mb), Math.Ceiling(free * 2) / 2, stays);
     }
 
-    public async Task InstallAsync(string game, Options options, CancellationToken stop)
+    public async Task InstallAsync(string game, Options options, Reuse reuse, CancellationToken stop)
     {
         game = Path.GetFullPath(game).TrimEnd('\\');
         string server = Game.Server(game), temp = Path.Combine(Game.Data(game), "setup-temp");
@@ -51,9 +58,13 @@ public sealed class Engine
         Log($"There: {now}");
         Log($"Add-ons: TerrainSR {options.TerrainSr}, autoencoder {options.Autoencoder}");
 
+        Here here = reuse.Here;
+        Log($"Found: Python {here.Python ?? "-"}; {here.Libraries.Count} of {Finder.Libraries.Length} libraries; finished model {here.Finished ?? "-"}; {here.Files.Count} of {Finder.Weights.Length} model files" +
+            (reuse.FreshPython ? "; Python again" : "") + (reuse.FreshModel ? "; model again" : ""));
+
         Step("Checking this computer");
         Progress(0);
-        Check(game, server, now, options);
+        Check(game, server, now, options, reuse);
 
         try
         {
@@ -90,7 +101,19 @@ public sealed class Engine
             foreach (string text in new[] { "README.txt", "THIRD_PARTY.txt" }) payload.GetEntry(text)!.ExtractToFile(Path.Combine(Game.Data(game), text), true);
         }
 
+        if (reuse.FreshPython) DeleteTree(Path.Combine(server, "python"));
+        if (reuse.FreshModel)
+        {
+            DeleteTree(Path.Combine(server, ".cache", "models", "export"));
+            DeleteTree(Path.Combine(server, ".cache", "onnx"));
+        }
+        now = Game.Look(game);
         string python = Path.Combine(server, "python", "python.exe");
+        if (!now.Python && reuse.Here.Python != null)
+        {
+            Step("Copying Python from " + reuse.Here.Python);
+            await CopyPythonAsync(reuse.Here.Python, server, temp, stop);
+        }
         if (!File.Exists(python))
         {
             Step("Downloading Python");
@@ -101,8 +124,15 @@ public sealed class Engine
             Directory.Move(unpacked, Path.Combine(server, "python"));
         }
 
-        if (!now.Libraries || !now.Python) await LibrariesAsync(server, python, temp, stop);
-        await ModelAsync(game, server, python, options, now, stop);
+        if (!Game.Look(game).Libraries) await LibrariesAsync(server, python, temp, reuse.Here, stop);
+        else Log("Python and the libraries are already there");
+        if (!now.Model && reuse.Here.Finished != null)
+        {
+            Step("Copying the terrain model from " + reuse.Here.Finished);
+            CopyModel(reuse.Here.Finished, server, options, stop);
+            now = Game.Look(game);
+        }
+        await ModelAsync(game, server, python, options, now, reuse.Here, temp, stop);
 
         // The mod itself goes last: until everything works the folder still counts as the old version, or as unfinished.
         Step("Installing the mod");
@@ -141,7 +171,7 @@ public sealed class Engine
 
     // ---- the steps ---------------------------------------------------------------------------------------------------------
 
-    private void Check(string game, string server, Installed now, Options options)
+    private void Check(string game, string server, Installed now, Options options, Reuse reuse)
     {
         RefuseIfRunning(game);
         if (Environment.OSVersion.Version.Build < 18362) throw new SetupException("This needs Windows 10 version 1903 or newer, or Windows 11.");
@@ -151,7 +181,7 @@ public sealed class Engine
         if (!File.Exists(Path.Combine(Game.Bep(game), "core", "BepInEx.dll")) && File.Exists(Path.Combine(game, "winhttp.dll")))
             throw new SetupException("The game's folder has a winhttp.dll from another tool, and BepInEx needs that name. Install BepInEx 5 yourself, then run this again.");
         if (server.Length + 135 > 259) throw new SetupException("The game's folder path is too long for some of the generator's files. Move the game to a shorter path.");
-        double free = new DriveInfo(Path.GetPathRoot(game)!).AvailableFreeSpace / 1e9, need = Sizes(now, options).FreeGb;
+        double free = new DriveInfo(Path.GetPathRoot(game)!).AvailableFreeSpace / 1e9, need = Sizes(now, options, reuse).FreeGb;
         if (free < need) throw new SetupException($"The game's drive has {free:0.0} GB free and this needs {need:0.#} GB for a while.");
         double ram = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / 1073741824.0;
         Log($"{free:0} GB free, {ram:0} GB of RAM");
@@ -164,15 +194,100 @@ public sealed class Engine
         if (running.Length > 0) throw new SetupException($"Close the game first (still running: {string.Join(", ", running)}).");
     }
 
-    private async Task LibrariesAsync(string server, string python, string temp, CancellationToken stop)
+    // A copy, so nothing of the player's own Python is changed. Without its libraries: LibrariesAsync picks the ones that are ours.
+    private async Task CopyPythonAsync(string from, string server, string temp, CancellationToken stop)
+    {
+        string fresh = Path.Combine(server, "python.new"), packages = Path.Combine(from, "Lib", "site-packages");
+        DeleteTree(fresh);
+        var skip = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "__pycache__" };
+        var skipPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string d in new[] { "Doc", "tcl", "Scripts", "share", @"Lib\test", @"Lib\idlelib" }) skipPaths.Add(Path.Combine(from, d));
+        skipPaths.Add(packages);
+        await Task.Run(() => CopyTree(from, fresh, d => skip.Contains(Path.GetFileName(d)) || skipPaths.Contains(d), stop), stop);
+        DeleteTree(Path.Combine(server, "python"));
+        Directory.Move(fresh, Path.Combine(server, "python"));
+        // pip, from the copy Python carries: no download.
+        Directory.CreateDirectory(Path.Combine(server, "python", "Lib", "site-packages"));
+        string python = Path.Combine(server, "python", "python.exe");
+        if (await RunAsync(python, server, new[] { "-I", "-m", "ensurepip", "--default-pip" }, Log, stop, temp)) return;
+        Log("that Python has no pip: downloading ours");
+        DeleteTree(Path.Combine(server, "python"));
+    }
+
+    // The finished networks of another installation; install.py tries them afterwards.
+    private static void CopyModel(string from, string server, Options options, CancellationToken stop)
+    {
+        string source = Path.Combine(from, ".cache"), target = Path.Combine(server, ".cache");
+        void Copy(string dir, Func<string, bool> wanted)
+        {
+            if (!Directory.Exists(dir)) return;
+            foreach (string file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories).Where(f => wanted(Path.GetFileName(f))))
+            {
+                stop.ThrowIfCancellationRequested();
+                string to = Path.Combine(target, Path.GetRelativePath(source, file));
+                Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+                File.Copy(file, to + ".part", true);
+                File.Move(to + ".part", to, true);
+            }
+        }
+        foreach (string nets in Directory.EnumerateDirectories(Path.Combine(source, "onnx")).Where(d => File.Exists(Path.Combine(d, "coarse_model.folded.onnx"))))
+        {
+            bool half = File.Exists(Path.Combine(nets, "base_model.fp16-sums.onnx")) && File.Exists(Path.Combine(nets, "decoder_model.fp16-sums.onnx"));
+            Copy(nets, n => n == "coarse_model.folded.onnx" || n is "base_model.fp16-sums.onnx" or "decoder_model.fp16-sums.onnx" || (!half && (n is "base_model.folded.onnx" or "decoder_model.folded.onnx")));
+        }
+        foreach ((string name, bool on) in new[] { ("terrainsr", options.TerrainSr), ("autoencoder", options.Autoencoder) })
+            if (on && !Directory.Exists(Path.Combine(target, "models", name))) Copy(Path.Combine(source, "models", name), n => !n.EndsWith(".part"));
+        Copy(Path.Combine(source, "models", "export"), n => n.EndsWith(".json"));   // last: with it the model counts as there
+    }
+
+    private static void CopyTree(string from, string to, Func<string, bool> skip, CancellationToken stop)
+    {
+        Directory.CreateDirectory(to);
+        foreach (string file in Directory.EnumerateFiles(from)) File.Copy(file, Path.Combine(to, Path.GetFileName(file)), true);
+        foreach (string dir in Directory.EnumerateDirectories(from))
+        {
+            stop.ThrowIfCancellationRequested();
+            if (!skip(dir)) CopyTree(dir, Path.Combine(to, Path.GetFileName(dir)), skip, stop);
+        }
+    }
+
+    private async Task LibrariesAsync(string server, string python, string temp, Here here, CancellationToken stop)
     {
         const double from = 0.02, to = 0.2;
-        Step("Downloading the generator's libraries (405 MB)");
+        string home = Path.Combine(server, "python"), site = Path.Combine(home, "Lib", "site-packages");
+        Library[] missing = Finder.Missing(home), found = missing.Where(l => here.Libraries.ContainsKey(l.Name)).ToArray();
+        if (found.Length > 0)
+        {
+            Step("Copying the libraries that are already on this computer");
+            int copied = 0;
+            var many = new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = stop };   // thousands of small files, each read by the antivirus
+            await Task.Run(() => Parallel.ForEach(found.OrderByDescending(l => l.Mb), many, library =>
+            {
+                foreach (string source in here.Libraries[library.Name])
+                {
+                    bool good = false;
+                    try { good = Finder.CopyLibrary(library, source, site, stop); }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log(e.Message); }
+                    Log(good ? $"  {library.Name} {library.Version}: copied from {source}" : $"  {library.Name}: the copy in {source} was changed or is not complete, so it is not used");
+                    if (good) break;
+                }
+                int n = Interlocked.Increment(ref copied);
+                Detail($"{library.Name}, {n} of {found.Length}");
+                Progress(from + (to - from) * n / found.Length);
+            }), stop);
+            missing = Finder.Missing(home);
+        }
+        if (missing.Length == 0)
+        {
+            File.WriteAllText(Path.Combine(home, "installed.txt"), Payload.LibrariesHash);
+            return;
+        }
+        Step($"Downloading {missing.Length} of the generator's libraries (about {Math.Max(1, missing.Sum(l => l.Mb)):0} MB)");
         string list = Path.Combine(server, "requirements.lock.txt");
-        int total = File.ReadLines(list).Count(l => l.Contains("==")), done = 0;
+        int total = missing.Length, done = 0;
         bool ok = await RunAsync(python, server, new[]
         {
-            "-I", "-u", "-X", "utf8", "-m", "pip", "--isolated", "install", "--no-deps", "--require-hashes", "--only-binary", ":all:", "--no-compile", "--no-cache-dir",
+            "-I", "-u", "-X", "utf8", "-m", "pip", "--isolated", "install", "--no-deps", "--require-hashes", "--only-binary", ":all:", "--no-compile", "--cache-dir", Path.Combine(temp, "pip"),   // kept until all is done: after a failure nothing is downloaded twice
             "--no-warn-script-location", "--disable-pip-version-check", "--progress-bar", "off", "--retries", "8", "-r", list,
         }, line =>
         {
@@ -189,16 +304,22 @@ public sealed class Engine
         File.WriteAllText(Path.Combine(server, "python", "installed.txt"), Payload.LibrariesHash);
     }
 
-    private async Task ModelAsync(string game, string server, string python, Options options, Installed now, CancellationToken stop)
+    private async Task ModelAsync(string game, string server, string python, Options options, Installed now, Here here, string temp, CancellationToken stop)
     {
         const double from = 0.2, to = 0.98, download = 0.7;
-        Step(now.Model ? "Checking the terrain model and the add-ons" : "Downloading the terrain model (2.3 GB)");
+        Step(now.Model ? "Checking the terrain model and the add-ons" : Finder.Weights.Where(w => w.Set == "export").All(w => here.Files.ContainsKey("export/" + w.Name)) ? "Checking the terrain model that is already on this computer" : "Downloading the terrain model (2.3 GB)");
         var args = new List<string> { "-I", "-u", "-X", "utf8", Path.Combine(server, "install.py") };
         var without = new List<string>();
         if (!options.TerrainSr) without.Add("terrainsr");
         if (!options.Autoencoder) without.Add("autoencoder");
         if (without.Count > 0) args.AddRange(new[] { "--without", string.Join(",", without) });
         if (WantsFp32(game)) args.Add("--fp32");
+        if (here.Files.Count > 0)
+        {
+            string found = Path.Combine(temp, "found.json");
+            File.WriteAllText(found, System.Text.Json.JsonSerializer.Serialize(here.Files));
+            args.AddRange(new[] { "--found", found });
+        }
 
         string failure = "";
         var sizes = new Dictionary<string, double>();   // MB so far of each file

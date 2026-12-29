@@ -25,6 +25,7 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="$(Payload)" LogicalName="payload.zip" />
+    <EmbeddedResource Include="library_sizes.txt" LogicalName="library_sizes.txt" />
     <EmbeddedResource Include="app.ico" LogicalName="app.ico" />
   </ItemGroup>
 </Project>
