@@ -11,7 +11,8 @@ public static class Payload
 {
     public static Version Version { get; } = Trim(Assembly.GetExecutingAssembly().GetName().Version!);
 
-    public static Version Trim(Version v) => new(v.Major, Math.Max(0, v.Minor), Math.Max(0, v.Build));
+    // Files always carry four numbers: 0.9.1.0 reads as 0.9.1, and 0.9.1.1 stays newer than it.
+    public static Version Trim(Version v) => v.Revision > 0 ? new(v.Major, v.Minor, v.Build, v.Revision) : new(v.Major, Math.Max(0, v.Minor), Math.Max(0, v.Build));
 
     public static ZipArchive Open() => new(Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip")!, ZipArchiveMode.Read);
 

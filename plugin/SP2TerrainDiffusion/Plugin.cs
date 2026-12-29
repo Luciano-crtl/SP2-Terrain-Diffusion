@@ -22,7 +22,7 @@ namespace SP2TerrainDiffusion
     {
         public const string PluginGuid = "com.luciano.sp2terraindiffusion";
         public const string PluginName = "SP2 Terrain Diffusion";
-        public const string Version = "0.9.1";
+        public const string Version = "0.9.1.1";
 
         internal static ManualLogSource Logger_;
         internal static Plugin Instance;
