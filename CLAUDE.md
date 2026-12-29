@@ -732,6 +732,7 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
     Log: `snow height kept on n/n` na linha `[STREAM] tiles`: 108/108 no voo de 29/12.
   - `GroundSheen` nunca funcionou no jogo (`Graphics.ConvertTexture` recusava o array): agora copia a camada (`CopyTexture`) e desenha com `Blit`. Visto no log do jogo
     em 29/12 (12 camadas, 52 tiles); custa 2,6 s de main thread em 12 partes, uma vez por sessão.
+  - Mapa vazio no 2º voo da mesma sessão (relato de um tester): `MapOverlay.pool` guardava as imagens destruídas com a cena; `Build` agora a esvazia. Só compilado.
   - Janela do instalador: cabeçalho e rodapé fixos, meio rolável, redimensionável; zoom com Ctrl e +, −, 0 ou roda (60–200 %). `AutoScaleMode.None`: os
     tamanhos de 100 % ficam em `Remember`, `Rescale` aplica DPI × zoom, `Wrap` quebra os textos. Andamento e resultado ficam no rodapé. Vista só a 96 dpi.
   - `Splat.Weights`: cada solo × ruído próprio, ao quadrado, e só as 3 camadas mais fortes (`_MAX3LAYER`; Low só 2). Pedra: `RockSlope` 0,45 no seco ou

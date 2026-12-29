@@ -764,6 +764,9 @@ namespace SP2TerrainDiffusion.WorldMap
 
         private static void Build()
         {
+            // The last flight's map went with its scene: its tile images and menu are gone too.
+            pool.Clear();
+            menu = null;
             root = new GameObject("TD World Map");
             Canvas canvas = root.AddComponent<Canvas>();
             canvas.renderMode = RenderMode.ScreenSpaceOverlay;
