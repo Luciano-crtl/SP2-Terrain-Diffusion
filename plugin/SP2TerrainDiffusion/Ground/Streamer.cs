@@ -1576,7 +1576,7 @@ namespace SP2TerrainDiffusion.Ground
             int pooled = pool.Sum(p => p.Count);
             Log.Info("[STREAM] " + LevelText() + " (wanted " + desired.Count + ", preparing " + preparing.Count + ", waiting for data " + waiting.Count +
                      ", ready " + ready.Count + "); built " + built + ", redrawn " + rebuilt + ", seams redrawn " + seamRedraws + ", removed " + removed + ", new objects " + created +
-                     ", pooled " + pooled + "; main-thread apply avg " + (applyCount > 0 ? applyMs / applyCount : 0).ToString("0.0") + " ms, max " +
+                     ", pooled " + pooled + ", snow height kept on " + TerrainLook.SnowCheck() + "; main-thread apply avg " + (applyCount > 0 ? applyMs / applyCount : 0).ToString("0.0") + " ms, max " +
                      applyMax.ToString("0.0") + " ms; tick max " + tickMax.ToString("0.0") + " ms, hitches>16ms " + hitches + " (" + hitchesCollecting +
                      " in a garbage collection; " + (GC.CollectionCount(0) - collectionsSeen) + " collection(s) in all); prepare avg " +
                      (prepCount > 0 ? prepMs / prepCount : 0).ToString("0") + " ms off-thread; data: blocks " + fullGen + " generated / " + fullDisk +

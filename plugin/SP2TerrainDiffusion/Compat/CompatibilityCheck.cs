@@ -92,6 +92,7 @@ namespace SP2TerrainDiffusion.Compat
                 Property(Find(game, "Assets.Scripts.Flight.FloatingOriginScript"), "Instance");
                 Property(Find(game, "Assets.Scripts.GameWorld"), "FloatingOriginOffset");
                 MethodNamed(Find(game, "JBooth.MicroSplat.MicroSplatTerrain"), "Sync");
+                MethodNamed(Find(game, "JBooth.MicroSplat.MicroSplatTerrain"), "add_OnMaterialSync");
 
                 // Trees (P15): the game's instancer, compiled against.
                 Type instancer = Find(game, "GPUInstancerPro.GPUICoreAPI");

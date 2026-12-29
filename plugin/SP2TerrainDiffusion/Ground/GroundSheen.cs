@@ -24,6 +24,7 @@ namespace SP2TerrainDiffusion.Ground
         private static bool gaveUp;
         private static Texture2DArray source;
         private static Texture2D work;
+        private static RenderTexture plain;
         private static int slice = -1, size;
         private static AsyncGPUReadbackRequest reading;
         private static bool waiting;
@@ -31,13 +32,19 @@ namespace SP2TerrainDiffusion.Ground
         private static double mainMs;
         private static readonly List<MicroSplatTerrain> tiles = new List<MicroSplatTerrain>();
 
-        // After TerrainLook.Apply synced a tile (which copies the game's array back onto it).
+        // A new tile.
         public static void OnApplied(MicroSplatTerrain tile)
         {
             if (tile == null) return;
             if (tiles.Count > 256) tiles.RemoveAll(t => t == null);
             if (!tiles.Contains(tile)) tiles.Add(tile);
-            if (made != null && tile.matInstance != null) tile.matInstance.SetTexture(Property, made);
+            if (tile.matInstance != null) Dress(tile.matInstance);
+        }
+
+        // After every Sync of a tile, which copies the game's array back onto it.
+        public static void Dress(Material material)
+        {
+            if (made != null) material.SetTexture(Property, made);
         }
 
         public static void Tick()
@@ -57,8 +64,15 @@ namespace SP2TerrainDiffusion.Ground
         private static void Stop()
         {
             gaveUp = true;
+            FreeWork();
+        }
+
+        private static void FreeWork()
+        {
             if (work != null) UnityEngine.Object.Destroy(work);
+            if (plain != null) UnityEngine.Object.Destroy(plain);
             work = null;
+            plain = null;
         }
 
         private static void Step()
@@ -132,8 +146,16 @@ namespace SP2TerrainDiffusion.Ground
                 return;
             }
             Stopwatch c2 = Stopwatch.StartNew();
-            if (!Graphics.ConvertTexture(source, slice, work, 0)) throw new Exception("the graphics card can't convert the ground's pictures");
-            reading = AsyncGPUReadback.Request(work, 0, TextureFormat.RGBA32);
+            // The compressed layer, copied out of the array and drawn into plain pixels (Graphics.ConvertTexture refuses this array).
+            int mip = Mathf.Clamp(Mathf.RoundToInt(Mathf.Log((float)source.width / size, 2f)), 0, source.mipmapCount - 1);
+            Texture2D one = new Texture2D(size, size, source.format, false, true) { filterMode = FilterMode.Point };
+            Graphics.CopyTexture(source, slice, mip, one, 0, 0);
+            if (plain == null) plain = new RenderTexture(size, size, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
+            RenderTexture before = RenderTexture.active;
+            Graphics.Blit(one, plain);
+            RenderTexture.active = before;
+            UnityEngine.Object.Destroy(one);
+            reading = AsyncGPUReadback.Request(plain, 0, TextureFormat.RGBA32);
             waiting = true;
             mainMs += c2.Elapsed.TotalMilliseconds;
         }
@@ -145,8 +167,7 @@ namespace SP2TerrainDiffusion.Ground
             made = array;
             made.hideFlags = HideFlags.DontUnloadUnusedAsset;   // kept for the whole session, also between flights
             array = null;
-            if (work != null) UnityEngine.Object.Destroy(work);
-            work = null;
+            FreeWork();
             int n = 0;
             tiles.RemoveAll(t => t == null);
             foreach (MicroSplatTerrain t in tiles)

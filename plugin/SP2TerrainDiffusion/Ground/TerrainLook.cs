@@ -183,12 +183,14 @@ namespace SP2TerrainDiffusion.Ground
                 foreach (KeyValuePair<FieldInfo, object> pair in fields)
                     pair.Key.SetValue(microSplat, pair.Value);
                 microSplat.terrain = terrain;
+                terrain.gameObject.AddComponent<TileLook>().Follow(microSplat);
             }
             microSplat.Sync();
             GroundSheen.OnApplied(microSplat);
         }
 
         private static readonly int SnowRange = Shader.PropertyToID("_SnowHeightAngleRange");
+        private static readonly List<TileLook> looks = new List<TileLook>();
         private static bool snowTold;
 
         // The island's material puts snow of its own on everything above 480 m (x; full y = 200 m higher; z and w: the cosines of the slopes
@@ -196,19 +198,58 @@ namespace SP2TerrainDiffusion.Ground
         // blending with the rock, pixel by pixel, stays.
         public static void SetSnow(Terrain terrain, float from)
         {
+            TileLook look = terrain.GetComponent<TileLook>();
+            if (look == null) return;
+            look.SnowFrom = TdConfig.ShaderSnow.Value ? from : Splat.NoSnow;
             MicroSplatTerrain m = terrain.GetComponent<MicroSplatTerrain>();
-            Material material = m != null ? m.matInstance : null;
-            if (material == null || !material.HasProperty(SnowRange)) return;
-            Vector4 v = material.GetVector(SnowRange);
-            if (!snowTold)
+            if (m != null && m.matInstance != null) look.Dress(m.matInstance);
+        }
+
+        // For the log: on how many of the tiles in sight the material really has our snow height.
+        public static string SnowCheck()
+        {
+            int n = 0, good = 0;
+            looks.RemoveAll(l => l == null);
+            foreach (TileLook l in looks)
             {
-                snowTold = true;
-                Log.Info("[LOOK] the game's own snow started at " + v.x.ToString("0") + " m (material '" + material.name + "'); on our ground it follows the climate" +
-                         (TdConfig.ShaderSnow.Value ? "" : " (off: only painted snow)"));
+                if (!l.isActiveAndEnabled || float.IsNaN(l.SnowFrom)) continue;
+                Terrain t = l.GetComponent<Terrain>();
+                Material m = t != null ? t.materialTemplate : null;
+                if (m == null || !m.HasProperty(SnowRange)) continue;
+                n++;
+                if (Mathf.Abs(m.GetVector(SnowRange).x - l.SnowFrom) < 0.5f) good++;
             }
-            v.x = TdConfig.ShaderSnow.Value ? from : Splat.NoSnow;
-            v.y = Mathf.Max(v.y, 50f);
-            material.SetVector(SnowRange, v);
+            return good + "/" + n;
+        }
+
+        // Our changes to one tile's copy of the island's material. MicroSplat copies the island's values over it at every Sync: in the tile's
+        // first frame (Start), each time a spare tile is shown again (OnEnable), and when the game syncs all terrains. So they are put on
+        // after each one.
+        private sealed class TileLook : MonoBehaviour
+        {
+            public float SnowFrom = float.NaN;   // not known yet: the game's
+
+            public void Follow(MicroSplatTerrain tile)
+            {
+                tile.OnMaterialSync += Dress;
+                looks.Add(this);
+            }
+
+            public void Dress(Material material)
+            {
+                GroundSheen.Dress(material);
+                if (float.IsNaN(SnowFrom) || !material.HasProperty(SnowRange)) return;
+                Vector4 v = material.GetVector(SnowRange);
+                if (!snowTold)
+                {
+                    snowTold = true;
+                    Log.Info("[LOOK] the game's own snow started at " + v.x.ToString("0") + " m (material '" + material.name + "'); on our ground it follows the climate" +
+                             (TdConfig.ShaderSnow.Value ? "" : " (off: only painted snow)"));
+                }
+                v.x = SnowFrom;
+                v.y = Mathf.Max(v.y, 50f);
+                material.SetVector(SnowRange, v);
+            }
         }
     }
 }

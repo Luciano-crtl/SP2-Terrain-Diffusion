@@ -727,6 +727,10 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   - `TerrainLook.SetSnow`: por tile, a neve do shader começa em `SnowLines.From` (98 % das alturas sem neve do tile); abaixo, neve pintada, que some entre
     31 e 41° como a do jogo. Assim tiles vizinhos com alturas diferentes não mostram degrau (≤ 1,3 % dos pontos mudam de cor com 300 m de diferença).
     `[Splat] ShaderSnow` desliga. `Biomes.SnowHeight` = altura da neve permanente de um clima.
+    Visto no jogo em 29/12: não funcionava. `MicroSplatTerrain.Sync` (roda no `Start` do tile, em todo `OnEnable` seguinte e no `SyncAll`) copia o material da
+    ilha por cima do nosso. Agora `TileLook` (um por tile) repõe neve e brilho no evento `OnMaterialSync`. Qualquer ajuste em `matInstance` tem de passar por ele.
+    Log: `snow height kept on n/n` na linha `[STREAM] tiles`.
+  - `GroundSheen` nunca funcionou no jogo (`Graphics.ConvertTexture` recusava o array): agora copia a camada (`CopyTexture`) e desenha com `Blit`. **Só compilado.**
   - `Splat.Weights`: cada solo × ruído próprio, ao quadrado, e só as 3 camadas mais fortes (`_MAX3LAYER`; Low só 2). Pedra: `RockSlope` 0,45 no seco ou
     gelado, `RockSlopeGreen` 0,7 no úmido; penhasco `Cliff_8` no seco. Rodado fora do jogo em relevo real e 8 climas (~20 ms por tile no .NET 10);
     **no jogo ainda não visto**. Ideia aberta: terra vermelha na camada RoofPlates.
