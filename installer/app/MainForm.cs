@@ -102,6 +102,8 @@ public sealed class MainForm : Form
         autoencoder.Box.CheckedChanged += (_, _) => ShowSizes();
         python.Box.Click += async (_, _) => await ToggleAsync(python);
         model.Box.Click += async (_, _) => await ToggleAsync(model);
+        python.Box.CheckedChanged += (_, _) => ShowSizes();
+        model.Box.CheckedChanged += (_, _) => ShowSizes();
         ShowWork(false);
         Pick(folderGiven ?? Game.Find());
         ActiveControl = main;
