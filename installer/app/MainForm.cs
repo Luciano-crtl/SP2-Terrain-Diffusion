@@ -2,18 +2,25 @@ using System.Diagnostics;
 
 namespace TerrainSetup;
 
-public sealed class MainForm : Form
+// The title and the buttons stay in place; what is between them scrolls. The window can have any size, and Ctrl with +, -, 0 or the wheel
+// zooms. All sizes are kept for 100% and set again for the screen's scaling times the zoom (Rescale).
+public sealed class MainForm : Form, IMessageFilter
 {
     private static readonly Color Back = Color.FromArgb(0x1B, 0x1F, 0x24), Card = Color.FromArgb(0x26, 0x2C, 0x33), Ink = Color.FromArgb(0xE9, 0xED, 0xF1),
         Soft = Color.FromArgb(0xA9, 0xB4, 0xBF), Accent = Color.FromArgb(0x2B, 0x7D, 0xE0), Good = Color.FromArgb(0x6F, 0xCF, 0x97), Warn = Color.FromArgb(0xF2, 0xB8, 0x5C);
 
-    private readonly TableLayoutPanel page = new() { Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(24, 18, 24, 18) };
+    private readonly TableLayoutPanel head = Column(new Padding(24, 14, 24, 8)), page = Column(new Padding(24, 0, 24, 10)), foot = Column(new Padding(24, 8, 24, 14));
+    private readonly Panel body = new() { Dock = DockStyle.Fill, AutoScroll = true, Margin = new Padding(0) };
+    private readonly TableLayoutPanel bottom = new() { ColumnCount = 2, RowCount = 2, Dock = DockStyle.Fill, AutoSize = true, Margin = new Padding(0, 4, 0, 0) };
+    private readonly FlowLayoutPanel links = new() { AutoSize = true, Margin = new Padding(0, 8, 0, 7), WrapContents = false }, buttons = new() { AutoSize = true, Margin = new Padding(0), WrapContents = false, Anchor = AnchorStyles.Top | AnchorStyles.Right };
+    private readonly LinkLabel zoomed;
     private readonly TextBox folder = new() { ReadOnly = true, TabStop = false, BorderStyle = BorderStyle.FixedSingle, BackColor = Card, ForeColor = Ink, Dock = DockStyle.Fill, Margin = new Padding(0, 4, 8, 0) };
     private readonly Button browse = Flat("Browse...");
     private readonly Label status = Caption("", Soft);
     private readonly AddOn terrainSr, autoencoder;
     private readonly Have python = new("Python and the libraries (420 MB)"), model = new("Terrain model: the weights from Hugging Face (2.3 GB)");
     private readonly Label sizes = Caption("", Soft);
+    private readonly Label result = Caption("", Soft);   // how the work ended
     private readonly Label step = Caption("", Ink), detail = Caption("", Soft);
     private readonly ProgressBar bar = new() { Dock = DockStyle.Fill, Height = 14, Maximum = 1000, Margin = new Padding(0, 4, 0, 4) };
     private readonly Button main = Flat("Install"), remove = Flat("Uninstall"), close = Flat("Close");
@@ -21,21 +28,17 @@ public sealed class MainForm : Form
     private string? game;
     private Installed? now;
     private CancellationTokenSource? working;
-    private bool closeAfter;
+    private bool closeAfter, cancelled;
 
     public MainForm(string? folderGiven)
     {
         Text = "SP2 Terrain Diffusion Setup";
         Font = new Font("Segoe UI", 9.5f);
-        AutoScaleDimensions = new SizeF(96, 96);
-        AutoScaleMode = AutoScaleMode.Dpi;
+        AutoScaleMode = AutoScaleMode.None;
         BackColor = Back;
         ForeColor = Ink;
-        FormBorderStyle = FormBorderStyle.FixedSingle;
-        MaximizeBox = false;
-        StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(700, Math.Min(715, (int)((Screen.PrimaryScreen?.WorkingArea.Height ?? 900) * 96f / DeviceDpi) - 40));
-        page.AutoScroll = true;   // on low screens
+        DoubleBuffered = true;
+        StartPosition = FormStartPosition.Manual;
         using (Stream? icon = typeof(MainForm).Assembly.GetManifestResourceStream("app.ico")) if (icon != null) Icon = new Icon(icon);
 
         terrainSr = new AddOn("TerrainSR: finer ground", "19 MB",
@@ -50,8 +53,8 @@ public sealed class MainForm : Form
         Label title = Caption("SP2 Terrain Diffusion", Ink);
         title.Font = new Font("Segoe UI Semibold", 18f);
         title.Margin = new Padding(-4, 0, 0, 0);
-        Add(title);
-        Add(Caption($"Endless generated worlds for SimplePlanes 2. Version {Payload.Version} (beta)", Soft));
+        Add(head, title);
+        Add(head, Caption($"Endless generated worlds for SimplePlanes 2. Version {Payload.Version} (beta)", Soft));
 
         Add(Heading("Game folder"));
         var row = new TableLayoutPanel { ColumnCount = 2, Dock = DockStyle.Fill, AutoSize = true, Margin = new Padding(0) };
@@ -69,35 +72,45 @@ public sealed class MainForm : Form
         Add(Heading("Already on this computer"));
         Add(python);
         Add(model);
-        Add(sizes);
-        Add(step);
-        Add(bar);
-        Add(detail);
-        page.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
-        var foot = new TableLayoutPanel { ColumnCount = 3, Dock = DockStyle.Fill, AutoSize = true, Margin = new Padding(0) };
-        foot.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        foot.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        foot.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        var links = new FlowLayoutPanel { AutoSize = true, Margin = new Padding(0, 8, 0, 0), WrapContents = false };
         links.Controls.Add(Link("Read me", () => ShowText("Read me", Payload.Text("README.txt"))));
         links.Controls.Add(Link("Credits and licences", () => ShowText("Credits and licences", Payload.Text("THIRD_PARTY.txt"))));
         links.Controls.Add(Link("Log", OpenLog));
-        var buttons = new FlowLayoutPanel { AutoSize = true, Margin = new Padding(0), WrapContents = false };
+        zoomed = Link("100%", () => Zoom(0));
+        links.Controls.Add(zoomed);
+        new ToolTip().SetToolTip(zoomed, "Zoom: Ctrl and +, - or the mouse wheel. Click, or Ctrl and 0: 100%.");
         main.BackColor = Accent;
         main.FlatAppearance.BorderColor = Accent;
         main.Font = new Font(Font, FontStyle.Bold);
         buttons.Controls.AddRange(new Control[] { remove, close, main });
-        foot.Controls.Add(links, 0, 0);
-        foot.Controls.Add(buttons, 2, 0);
-        Add(foot);
-        Controls.Add(page);
+        bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        bottom.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        bottom.Controls.Add(links, 0, 0);
+        bottom.Controls.Add(buttons, 1, 0);
+        Add(foot, result);
+        Add(foot, sizes);
+        Add(foot, step);
+        Add(foot, bar);
+        Add(foot, detail);
+        Add(foot, bottom);
+
+        page.Dock = DockStyle.Top;
+        body.Controls.Add(page);
+        var all = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Margin = new Padding(0) };
+        all.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        all.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        all.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        all.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        all.Controls.Add(head, 0, 0);
+        all.Controls.Add(body, 0, 1);
+        all.Controls.Add(foot, 0, 2);
+        Controls.Add(all);
         AcceptButton = main;
 
         browse.Click += (_, _) => Browse();
         main.Click += async (_, _) => await InstallAsync();
         remove.Click += async (_, _) => await UninstallAsync();
-        close.Click += (_, _) => Close();
+        close.Click += (_, _) => { if (working != null) cancelled = true; Close(); };
         terrainSr.Box.CheckedChanged += (_, _) => ShowSizes();
         autoencoder.Box.CheckedChanged += (_, _) => ShowSizes();
         python.Box.Click += async (_, _) => await ToggleAsync(python);
@@ -107,12 +120,134 @@ public sealed class MainForm : Form
         ShowWork(false);
         Pick(folderGiven ?? Game.Find());
         ActiveControl = main;
+
+        Remember(this);
+        Rescale();
+        Rectangle screen = Screen.FromPoint(Cursor.Position).WorkingArea;
+        Size = new Size(Math.Min((int)(720 * DeviceDpi / 96f), screen.Width * 95 / 100), Math.Min((int)(780 * DeviceDpi / 96f), screen.Height * 95 / 100));
+        Location = new Point(screen.X + (screen.Width - Width) / 2, screen.Y + (screen.Height - Height) / 2);
+        Wrap();
+        ClientSizeChanged += (_, _) => Wrap();
+        Application.AddMessageFilter(this);
+    }
+
+    // ---- size and zoom -----------------------------------------------------------------------------------------------------
+
+    private static readonly float[] Zooms = { 0.6f, 0.7f, 0.8f, 0.9f, 1f, 1.1f, 1.25f, 1.5f, 1.75f, 2f };
+    private int zoom = 4;
+
+    private sealed record Sizes(string Face, float Points, FontStyle Style, Padding Margin, Padding Padding, Size Smallest, int Height);
+    private readonly Dictionary<Control, Sizes> at100 = new();
+    private List<Font> fonts = new();
+
+    private void Remember(Control c)
+    {
+        at100[c] = new Sizes(c.Font.Name, c.Font.SizeInPoints, c.Font.Style, c.Margin, c.Padding, c.MinimumSize, c.Height);
+        foreach (Control child in c.Controls) Remember(child);
+    }
+
+    private void Zoom(int by)
+    {
+        int next = by == 0 ? 4 : Math.Clamp(zoom + by, 0, Zooms.Length - 1);
+        if (next == zoom) return;
+        zoom = next;
+        Rescale();
+    }
+
+    private void Rescale()
+    {
+        float k = DeviceDpi / 96f * Zooms[zoom];
+        int Px(int v) => (int)MathF.Round(v * k);
+        Padding Around(Padding p) => new(Px(p.Left), Px(p.Top), Px(p.Right), Px(p.Bottom));
+        var made = new Dictionary<(string, float, FontStyle), Font>();
+        SuspendLayout();
+        foreach ((Control c, Sizes s) in at100)
+        {
+            if (!made.TryGetValue((s.Face, s.Points, s.Style), out Font? font))
+                made[(s.Face, s.Points, s.Style)] = font = new Font(s.Face, Math.Max(6f, s.Points * 96f / 72f * k), s.Style, GraphicsUnit.Pixel);
+            c.Font = font;
+            if (c == this) continue;
+            c.Margin = Around(s.Margin);
+            c.Padding = Around(s.Padding);
+            if (c is Button) c.MinimumSize = new Size(Px(s.Smallest.Width), Px(s.Smallest.Height));
+            if (c == bar) c.Height = Px(s.Height);
+        }
+        zoomed.Text = $"{Zooms[zoom] * 100:0}%";
+        ResumeLayout(true);
+        foreach (Font old in fonts) old.Dispose();
+        fonts = made.Values.ToList();
+        Rectangle screen = Screen.FromControl(this).WorkingArea;
+        MinimumSize = new Size(Math.Min((int)(420 * DeviceDpi / 96f), screen.Width), Math.Min((int)(340 * DeviceDpi / 96f), screen.Height));
+        Wrap();
+    }
+
+    // Texts as wide as the window lets them be; the links above the buttons where both do not fit side by side.
+    private void Wrap()
+    {
+        if (WindowState == FormWindowState.Minimized || ClientSize.Width < 50) return;
+        SuspendLayout();
+        Fit(head, ClientSize.Width);
+        Fit(page, ClientSize.Width - SystemInformation.GetVerticalScrollBarWidthForDpi(DeviceDpi));
+        Fit(foot, ClientSize.Width);
+        bool narrow = links.PreferredSize.Width + buttons.PreferredSize.Width + links.Margin.Horizontal > ClientSize.Width - foot.Padding.Horizontal;
+        bottom.SetColumnSpan(links, narrow ? 2 : 1);
+        bottom.SetCellPosition(buttons, new TableLayoutPanelCellPosition(1, narrow ? 1 : 0));
+        ResumeLayout(true);
+    }
+
+    private static void Fit(Control parent, int width)
+    {
+        width -= parent.Padding.Horizontal;
+        foreach (Control c in parent.Controls)
+        {
+            int room = Math.Max(40, width - c.Margin.Horizontal);
+            if (c is LinkLabel or Button) continue;
+            if (c is Label or CheckBox) c.MaximumSize = new Size(room, 0);
+            else if (c is TableLayoutPanel) Fit(c, room);
+        }
+    }
+
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        base.OnDpiChanged(e);
+        BeginInvoke(Rescale);   // after Windows Forms has told all controls
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keys)
+    {
+        switch (keys & ~Keys.Shift)
+        {
+            case Keys.Control | Keys.Oemplus or Keys.Control | Keys.Add: Zoom(1); return true;
+            case Keys.Control | Keys.OemMinus or Keys.Control | Keys.Subtract: Zoom(-1); return true;
+            case Keys.Control | Keys.D0 or Keys.Control | Keys.NumPad0: Zoom(0); return true;
+            case Keys.PageDown: Scroll(1); return true;
+            case Keys.PageUp: Scroll(-1); return true;
+        }
+        return base.ProcessCmdKey(ref msg, keys);
+    }
+
+    private new void Scroll(int pages) => body.AutoScrollPosition = new Point(0, -body.AutoScrollPosition.Y + pages * body.ClientSize.Height * 3 / 4);
+
+    // Ctrl and the wheel, over any part of the window.
+    public bool PreFilterMessage(ref Message m)
+    {
+        const int wheel = 0x020A;
+        if (m.Msg != wheel || ((long)m.WParam & 0x0008) == 0 || ActiveForm is { } other && other != this) return false;
+        Zoom((short)((long)m.WParam >> 16) > 0 ? 1 : -1);
+        return true;
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        Application.RemoveMessageFilter(this);
+        base.OnFormClosed(e);
     }
 
     // ---- what is there -----------------------------------------------------------------------------------------------------
 
     private void Pick(string? dir)
     {
+        result.Visible = false;
         game = dir != null && Game.IsGame(dir) ? Path.GetFullPath(dir) : null;
         folder.Text = game ?? dir ?? "";
         now = game != null ? Game.Look(game) : null;
@@ -303,8 +438,14 @@ public sealed class MainForm : Form
         python.Box.Checked = HasPython || FoundPython;
         model.Box.Checked = HasModel || FoundModel;
         ShowState();
-        status.Text = end;
-        status.ForeColor = colour;
+        result.Text = end;
+        result.ForeColor = colour;
+        result.Visible = true;
+        // The button comes up where Cancel was: a double click there must not start it all again.
+        bool ready = main.Enabled;
+        main.Enabled = false;
+        await Task.Delay(1000);
+        if (working == null && searching == null) main.Enabled = ready;
     }
 
     private void Later(Action action)
@@ -314,12 +455,15 @@ public sealed class MainForm : Form
 
     private void ShowWork(bool on)
     {
+        if (on) ActiveControl = close;   // the focus would jump from the hidden button into the scrolling part
         step.Visible = bar.Visible = detail.Visible = on;
         sizes.Visible = !on;
+        result.Visible = false;
         browse.Visible = main.Visible = remove.Visible = !on;
         terrainSr.Box.AutoCheck = autoencoder.Box.AutoCheck = python.Box.AutoCheck = model.Box.AutoCheck = !on;   // a disabled box would have black text
         close.Text = on ? "Cancel" : "Close";
-        if (on) { status.Text = "Working. You can use the computer meanwhile, but leave the game closed."; status.ForeColor = Soft; bar.Value = 0; }
+        if (!on) ActiveControl = close;
+        if (on) { result.Text = "Working. You can use the computer meanwhile, but leave the game closed."; result.ForeColor = Soft; result.Visible = true; bar.Value = 0; }
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
@@ -327,7 +471,8 @@ public sealed class MainForm : Form
         if (working != null)   // the Close button says Cancel now; the window's X also closes it, once the work has stopped
         {
             e.Cancel = true;
-            closeAfter |= ActiveControl != close;
+            closeAfter |= !cancelled;
+            cancelled = false;
             working.Cancel();
             detail.Text = "Stopping...";
         }
@@ -336,15 +481,24 @@ public sealed class MainForm : Form
 
     // ---- looks -------------------------------------------------------------------------------------------------------------
 
-    private void Add(Control control)
+    private static TableLayoutPanel Column(Padding padding)
     {
-        page.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        page.Controls.Add(control, 0, page.RowStyles.Count - 1);   // hidden controls keep their own row
+        var column = new TableLayoutPanel { ColumnCount = 1, Dock = DockStyle.Fill, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = padding, Margin = new Padding(0) };
+        column.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        return column;
+    }
+
+    private void Add(Control control) => Add(page, control);
+
+    private static void Add(TableLayoutPanel to, Control control)
+    {
+        to.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        to.Controls.Add(control, 0, to.RowStyles.Count - 1);   // hidden controls keep their own row
     }
 
     private static Label Caption(string text, Color colour) => new()
     {
-        Text = text, ForeColor = colour, AutoSize = true, MaximumSize = new Size(650, 0), Margin = new Padding(0, 2, 0, 2), UseMnemonic = false,
+        Text = text, ForeColor = colour, AutoSize = true, Margin = new Padding(0, 2, 0, 2), UseMnemonic = false,
     };
 
     private static Label Heading(string text)
@@ -359,7 +513,7 @@ public sealed class MainForm : Form
     {
         var button = new Button
         {
-            Text = text, AutoSize = true, MinimumSize = new Size(96, 32), FlatStyle = FlatStyle.Flat, BackColor = Card, ForeColor = Ink, Margin = new Padding(8, 0, 0, 0), Padding = new Padding(8, 0, 8, 0),
+            Text = text, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, MinimumSize = new Size(96, 32), FlatStyle = FlatStyle.Flat, BackColor = Card, ForeColor = Ink, Margin = new Padding(8, 0, 0, 0), Padding = new Padding(8, 0, 8, 0),
         };
         button.FlatAppearance.BorderColor = Color.FromArgb(0x4A, 0x54, 0x5E);
         return button;
@@ -399,7 +553,7 @@ public sealed class MainForm : Form
             Dock = DockStyle.Fill;
             Margin = new Padding(0, 2, 0, 2);
             Box = new CheckBox { Text = name, AutoSize = true, Margin = new Padding(0) };
-            status = new Label { AutoSize = false, AutoEllipsis = true, Width = 630, Height = 19, Margin = new Padding(18, 0, 0, 0), UseMnemonic = false };
+            status = new Label { AutoSize = true, Margin = new Padding(18, 0, 0, 0), UseMnemonic = false };
             Controls.Add(Box);
             Controls.Add(status);
         }
@@ -452,7 +606,6 @@ public sealed class MainForm : Form
         private static Label Line(string text, Color colour)
         {
             Label label = Caption(text, colour);
-            label.MaximumSize = new Size(605, 0);
             label.Margin = new Padding(18, 2, 0, 0);
             return label;
         }
