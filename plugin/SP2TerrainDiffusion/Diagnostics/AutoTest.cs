@@ -27,6 +27,7 @@ namespace SP2TerrainDiffusion.Diagnostics
 
         private static readonly bool wanted = Environment.GetCommandLineArgs().Contains("-td-autotest");
         private static readonly bool airportsOnly = Environment.GetCommandLineArgs().Contains("-td-airports");   // without the show of the pieces
+        private static readonly bool roadsOnly = Environment.GetCommandLineArgs().Contains("-td-roads");
         private static IEnumerator<object> run;
         private static float resumeAt, deadline;
         private static Func<bool> until;
@@ -128,6 +129,11 @@ namespace SP2TerrainDiffusion.Diagnostics
             if (Mathf.Abs(player.GlobalPosition.x - at.x) > 2000f) throw new InvalidOperationException("the teleport did not work");
             foreach (object o in FrameTime("before the pieces")) yield return o;
 
+            if (roadsOnly)
+            {
+                foreach (object o in RoadSteps()) yield return o;
+                yield break;
+            }
             if (!airportsOnly)
                 foreach (object o in Pieces()) yield return o;
 
@@ -397,6 +403,175 @@ namespace SP2TerrainDiffusion.Diagnostics
                      N(craft.Velocity.magnitude) + " m/s");
         }
 
+        // Stretches of road with their ground on the disk: a main one, a country one, and one with a deck; as seen, as the wheels meet them, what they cost.
+        private static IEnumerable<object> RoadSteps()
+        {
+            yield return For(240f, () => Roads.Net.Chunks.Count > 0);
+            if (timedOut)
+            {
+                Log.Warn("[AUTO] NO ROADS arrived: " + Roads.Status);
+                yield break;
+            }
+            yield return 20f;   // blocks levelled only now are read again
+            RoadNet net = Roads.Net;
+            Vector3 here = Player.GlobalPosition;
+            string blocks = System.IO.Path.Combine(WorldStore.FolderOf(TdFlight.World.Id), "blocks");
+            Func<RoadNet.Chunk, bool> disk = c =>
+            {
+                BlockTerrain.BlockOf(c.X, c.Z, out int bi, out int bj);
+                return System.IO.File.Exists(System.IO.Path.Combine(blocks, "b_" + bi + "_" + bj + ".f32"));
+            };
+            List<RoadNet.Chunk> near = net.Chunks.Where(disk).OrderBy(c => (c.X - here.x) * (c.X - here.x) + (c.Z - here.z) * (c.Z - here.z)).ToList();
+            Log.Info("[AUTO] roads: " + Roads.Status + "; " + near.Count + " stretches with their ground on the disk");
+            int visit = 0;
+            foreach (bool main in new[] { true, false })
+            {
+                List<RoadNet.Chunk> some = near.Where(c => net.Ways[c.Way].Main == main && c.To - c.From > 300f).ToList();
+                if (some.Count == 0) Log.Warn("[AUTO] no " + (main ? "main" : "country") + " road near");
+                else
+                    foreach (object o in Drive(some[Math.Min(2, some.Count - 1)], ++visit)) yield return o;
+            }
+        }
+
+        private static IEnumerable<object> Drive(RoadNet.Chunk c, int visit)
+        {
+            RoadNet net = Roads.Net;
+            RoadNet.Way way = net.Ways[c.Way];
+            string tag = "r" + visit + (way.Main ? "-main-" : "-country-");
+            Teleport.Request(c.X, c.Z, Teleport.Kind.Ground);
+            yield return For(300f, () => !Teleport.Pending);
+            yield return For(60f, Ready);
+            yield return For(60f, () => Roads.Standing().Any(s => s.Key.Way == c.Way && s.Key.Index == c.Index) && !Roads.Busy);
+            string slow = timedOut ? "; THE STRETCH IS NOT THERE" : "";
+            yield return 15f;    // finer ground
+            FlightSceneScript.Instance.Environment.TimeOfDay = 10.5f;
+            yield return 3f;
+            List<KeyValuePair<RoadNet.Chunk, RoadMesh>> standing = Roads.Standing();
+            Log.Info("[AUTO] road " + c.Way + "/" + c.Index + (way.Main ? " (main)" : " (country)") + " at " + N(c.X) + ", " + N(c.Z) + ": " + Teleport.Status + "; " + Roads.Status + ", " + standing.Count +
+                     " with wheels" + slow);
+            if (standing.Count == 0) yield break;
+
+            // As the wheels meet them.
+            Vector3 offset = GameWorld.Instance.FloatingOriginOffset;
+            int rays = 0, ground = 0, nothing = 0, inside = 0;
+            float off = 0f, buried = 0f;
+            string where = "";
+            foreach (KeyValuePair<RoadNet.Chunk, RoadMesh> s in standing)
+            {
+                RoadNet.Way w = net.Ways[s.Key.Way];
+                for (float at = s.Key.From + 3f; at < s.Key.To - 3f; at += 7f)
+                    for (int side = -1; side <= 1; side++)
+                    {
+                        w.At(at, out double x, out double z, out float y, out float dx, out float dz);
+                        float o = side * (w.Half - 0.2f), px = (float)x + o * dz, pz = (float)z - o * dx, want = s.Value.HeightAt(px - s.Key.X, pz - s.Key.Z) + s.Key.Y;
+                        if (float.IsNaN(want)) continue;
+                        rays++;
+                        if (!Physics.Raycast(new Vector3(px, want + 30f, pz) - offset, Vector3.down, out RaycastHit hit, 40f, Mask, QueryTriggerInteraction.Ignore)) nothing++;
+                        else if (hit.collider.gameObject.layer == TdFlight.GroundLayer)
+                        {
+                            ground++;
+                            float b = hit.point.y + offset.y - want;
+                            if (b > buried)
+                            {
+                                buried = b;
+                                where = " at " + N(px) + ", " + N(pz);
+                            }
+                        }
+                        else if (hit.collider.gameObject.layer == GamePieces.RoadLayer) off = Mathf.Max(off, Mathf.Abs(hit.point.y + offset.y - want));
+                        else inside++;
+                    }
+            }
+            Log.Info("[AUTO] road rays: " + rays + ", " + ground + " met the ground first (by up to " + N2(buried) + " m" + where + "), " + nothing + " nothing, " + inside + " something else; off the mesh by up to " +
+                     N2(off) + " m" + (ground + nothing > rays / 200 ? "; PROBLEM" : ""));
+
+            RoadMesh mesh = standing.Where(s => s.Key.Way == c.Way && s.Key.Index == c.Index).Select(s => s.Value).FirstOrDefault();
+            float mid = 0.5f * (c.From + c.To);
+            way.At(mid, out double mx, out double mz, out float my, out float ax, out float az);
+            float top = mesh != null ? mesh.HeightAt((float)mx - c.X, (float)mz - c.Z) + c.Y : my, heading = Mathf.Atan2(ax, az) * Mathf.Rad2Deg;
+            if (float.IsNaN(top)) top = my;
+            stage = new GameObject("SP2TD test axes").transform;   // z along the road
+            stage.SetParent(TdFlight.Root.transform, false);
+            stage.localPosition = new Vector3((float)mx, top, (float)mz);
+            stage.localRotation = Quaternion.Euler(0f, heading, 0f);
+            Func<float, float, float, Vector3> spot = (along, right, up) =>
+            {
+                way.At(mid + along, out double x, out double z, out float y, out float dx, out float dz);
+                float h = mesh != null ? mesh.HeightAt((float)x - c.X, (float)z - c.Z) + c.Y : y;
+                return stage.InverseTransformPoint(TdFlight.Root.transform.TransformPoint(new Vector3((float)x + right * dz, (float.IsNaN(h) ? y : h) + up, (float)z - right * dx)));
+            };
+            Shoot(tag + "1-driver", spot(-60f, 1f, 2f), spot(0f, 0f, 0.5f));
+            yield return null;
+            Shoot(tag + "2-above", spot(-120f, -60f, 70f), spot(30f, 0f, 0f));
+            yield return null;
+            Shoot(tag + "3-side", spot(0f, 25f, 6f), spot(0f, 0f, 0f));
+            yield return null;
+            Shoot(tag + "4-high", spot(-200f, -500f, 450f), spot(100f, 0f, 0f));
+            yield return null;
+            Shoot(tag + "5-from-2km", spot(0f, -1800f, 900f), Vector3.zero);
+            yield return null;
+            Shoot(tag + "6-from-4km", spot(0f, 3500f, 2000f), Vector3.zero);
+            yield return null;
+            KeyValuePair<RoadNet.Chunk, RoadMesh> bridge = standing.OrderByDescending(s => s.Value.DeckLength).First();
+            if (bridge.Value.DeckLength > 0f)
+            {
+                Vector3 b = new Vector3(bridge.Key.X, bridge.Key.Y, bridge.Key.Z);
+                Vector3 l = stage.InverseTransformPoint(TdFlight.Root.transform.TransformPoint(b));
+                Shoot(tag + "7-deck", l + new Vector3(-180f, 90f, -120f), l);
+                yield return null;
+            }
+            Vector3 way3 = new Vector3(ax, 0f, az);
+            Teleport.PutDown(new Vector3((float)mx, top, (float)mz), heading);
+            yield return 2f;
+            yield return For(30f, Ready);
+            yield return 8f;
+            Vector3 p = Player.GlobalPosition;
+            Log.Info("[AUTO] set down on the road: " + N2(p.y - top) + " m over it, " + N2(Player.Velocity.magnitude) + " m/s, " + N(new Vector2(p.x - (float)mx, p.z - (float)mz).magnitude) + " m from its place");
+            ScreenCapture.CaptureScreenshot(System.IO.Path.Combine(folder, tag + "8-screen.png"));
+            yield return 1f;
+            foreach (object o in FrameTime("on the road")) yield return o;
+            TdConfig.RoadsEnabled.Value = false;
+            yield return 3f;
+            TdFlight.Sharpen();
+            foreach (object o in FrameTime("without roads")) yield return o;
+            TdConfig.RoadsEnabled.Value = true;
+            TdFlight.Sharpen();
+            yield return 6f;
+            Log.Info("[AUTO] roads on again: " + Roads.Status);
+            Teleport.PutDown(new Vector3((float)mx, top, (float)mz), heading);
+            yield return 2f;
+            yield return For(30f, Ready);
+            yield return 6f;
+            AircraftScript craft = Player.Aircraft;
+            if (craft == null) Log.Warn("[AUTO] no aircraft: no rolling test");
+            else
+            {
+                Vector3 from = Player.GlobalPosition;
+                craft.SetVelocity(way3 * 15f);
+                float low = float.MaxValue, high = float.MinValue, begin = Time.unscaledTime;
+                int on = 0, all = 0;
+                yield return For(6f, () =>
+                {
+                    if (Time.unscaledTime - begin < 0.5f) return false;
+                    Vector3 q = Player.GlobalPosition;
+                    all++;
+                    if (!Roads.On(q.x, q.z, 0f)) return false;
+                    foreach (KeyValuePair<RoadNet.Chunk, RoadMesh> s in standing)
+                    {
+                        float h = s.Value.HeightAt(q.x - s.Key.X, q.z - s.Key.Z) + s.Key.Y;
+                        if (float.IsNaN(h) || Mathf.Abs(q.y - h) > 20f) continue;
+                        on++;
+                        low = Mathf.Min(low, q.y - h);
+                        high = Mathf.Max(high, q.y - h);
+                        break;
+                    }
+                    return false;
+                });
+                Log.Info("[AUTO] pushed at 15 m/s along the road: rolled " + N((Player.GlobalPosition - from).magnitude) + " m in 6 s, " + on + " of " + all + " frames on the road, " + N2(low) + ".." + N2(high) + " m over it");
+            }
+            UnityEngine.Object.Destroy(stage.gameObject);
+            stage = null;
+        }
+
         // The nearest airport whose ground is on the disk: its pavement as the wheels meet it, its buildings, its lights, and the ways to get there.
         private static IEnumerable<object> Airfield()
         {
@@ -613,6 +788,7 @@ namespace SP2TerrainDiffusion.Diagnostics
             eye.transform.SetPositionAndRotation(p, Quaternion.LookRotation(t - p));
             Vector3 absolute = p + GameWorld.Instance.FloatingOriginOffset;
             Airports.Lift(eye, new Vector2(absolute.x, absolute.z));
+            Roads.Lift(eye);
             eye.Render();
             RenderTexture before = RenderTexture.active;
             RenderTexture.active = picture;

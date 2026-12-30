@@ -163,9 +163,9 @@ namespace SP2TerrainDiffusion.Ground
                 trees.Clear();
                 nextSelect = 0f;
             }
-            if (Civil.Airfields.Version != airfields || ground.GroundVersion != groundSeen)
+            if (Civil.Airfields.Version + Civil.Roads.Version != airfields || ground.GroundVersion != groundSeen)
             {
-                airfields = Civil.Airfields.Version;
+                airfields = Civil.Airfields.Version + Civil.Roads.Version;
                 groundSeen = ground.GroundVersion;
                 PlantAgain(trees);
                 if (cover != null) PlantAgain(cover);
@@ -184,11 +184,12 @@ namespace SP2TerrainDiffusion.Ground
             Report(now);
         }
 
-        // The squares an airfield lies in: planted before it was there, or on the ground from before.
+        // The squares an airfield or a road lies in: planted before it was there, or on the ground from before.
         private static void PlantAgain(Layer l)
         {
             foreach (KeyValuePair<long, TreePlanter.Cell> kv in l.Cells)
-                if (Civil.Airfields.Touches((int)(kv.Key >> 32) * l.Size - 300f, (int)(uint)kv.Key * l.Size - 300f, l.Size + 600f)) kv.Value.Climate = false;
+                if (Civil.Airfields.Touches((int)(kv.Key >> 32) * l.Size - 300f, (int)(uint)kv.Key * l.Size - 300f, l.Size + 600f) ||
+                    Civil.Roads.Touches((int)(kv.Key >> 32) * l.Size - 60f, (int)(uint)kv.Key * l.Size - 60f, l.Size + 120f)) kv.Value.Climate = false;
             foreach (long key in l.Planting.Keys) l.Outdated.Add(key);
         }
 

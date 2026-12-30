@@ -147,6 +147,8 @@ def layer(server, w, level: int, tx: int, ty: int, img: np.ndarray) -> tuple[np.
         for k, q in plans.items():
             laid = air.roads.get(k) if air is not None and k in air.plans else None
             for r in laid or q["roads"]:
+                if "stub" in r:
+                    continue
                 if r["kind"] in (kind, roads.CODE[kind]):
                     if laid:  # as it is on the ground
                         s = r["p"][::max(1, int(p * 3 // 4))]
@@ -214,7 +216,7 @@ def probe(w, x: float, z: float, reach: float) -> dict | None:
     near = max(reach / m, 1.5)
     laid = air.roads.get((u, v)) if air is not None and (u, v) in air.plans else None
     if laid:
-        best = min(((float(np.hypot(r["p"][:, 0] - x, r["p"][:, 1] - z).min()), -r["kind"]) for r in laid), default=(np.inf, 0))
+        best = min(((float(np.hypot(r["p"][:, 0] - x, r["p"][:, 1] - z).min()), -r["kind"]) for r in laid if "stub" not in r), default=(np.inf, 0))
         return {"roadHere": roads.KINDS[-best[1]].name} if best[0] <= max(reach, 100.0) else {}
     for kind in ("main", "local"):
         for road in here["roads"]:

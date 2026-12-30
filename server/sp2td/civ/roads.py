@@ -699,4 +699,6 @@ def unpack(data: bytes) -> dict:
         p = np.frombuffer(data, "<f4", 3 * points, at).reshape(-1, 3).astype(np.float64) + (x, z, 0.0)
         at += 12 * points
         roads.append({"kind": kind, "p": np.ascontiguousarray(p)})
+    for r in roads[n:]:
+        r["stub"] = True  # part of a road that is in the list too
     return {"u": u, "v": v, "roads": roads[:n], "stubs": roads[n:]}

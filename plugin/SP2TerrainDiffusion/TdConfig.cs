@@ -96,6 +96,10 @@ namespace SP2TerrainDiffusion
         public static ConfigEntry<float> AirportBuildingsKm, AirportLightsKm, AirportPixelError;
         public static ConfigEntry<int> AirportStartLocations;
 
+        // ---- Roads ----
+        public static ConfigEntry<bool> RoadsEnabled;
+        public static ConfigEntry<float> RoadsKm, RoadPixelError;
+
         public static ConfigEntry<bool> Biomes;
         public static ConfigEntry<bool> TreesEnabled;
         public static ConfigEntry<float> TreeDistanceKm, TreesPerHectare, TreeUpdateSeconds;
@@ -417,6 +421,14 @@ namespace SP2TerrainDiffusion
             AirportPixelError = config.Bind("Airports", "GroundError", 0.1f,
                 new ConfigDescription("How far off (screen pixels) the ground around an airport may be drawn. Larger = a little lighter, but grass may cover " +
                     "parts of a runway.", new AcceptableValueRange<float>(0.02f, 5f)));
+            RoadsEnabled = config.Bind("Roads", "Enabled", true,
+                "Roads between the towns and villages, on the ground the generator levelled for them. How many a world has is set in the world itself.");
+            RoadsKm = config.Bind("Roads", "RadiusKm", 6f,
+                new ConfigDescription("Roads are there when you are this close (km), and only where the ground is drawn at 30 m or finer.",
+                    new AcceptableValueRange<float>(1f, 15f)));
+            RoadPixelError = config.Bind("Roads", "GroundError", 0.5f,
+                new ConfigDescription("How far off (screen pixels) the ground around roads may be drawn. Larger = lighter, but the ground may cover parts of a " +
+                    "road.", new AcceptableValueRange<float>(0.02f, 5f)));
             AirportStartLocations = config.Bind("Airports", "StartLocations", 12,
                 new ConfigDescription("Procedural-only worlds: this many airports nearest to the start are in the game's list of locations.", new AcceptableValueRange<int>(0, 60)));
 

@@ -47,7 +47,7 @@ namespace SP2TerrainDiffusion.Civil
             }
         }
 
-        private const float LookEvery = 5f, LowOver = 150f, Beside = 600f;
+        private const float LookEvery = 5f, LowOver = 150f, Beside = 600f, RoadBeside = 100f;
         private static readonly Field[] None = new Field[0];
 
         public static volatile Field[] All = None;    // replaced as a whole: read by the workers
@@ -181,21 +181,22 @@ namespace SP2TerrainDiffusion.Civil
             if (asking == null && now >= nextAsk)
             {
                 nextAsk = now + LookEvery;
-                if (w.AirportDensity <= 0f)
+                if (w.AirportDensity <= 0f && w.RoadDensity <= 0f)
                     nextAsk = float.MaxValue;
                 else if (!Pregen.WorldOpenOnServer(w.Id))
                     Pregen.Request(w);   // a flight over ground that is all on the disk has not opened it
                 else
                     asking = ServerApi.Get("/airfields" + ServerApi.Query("world", w.Id, "since", seen, "x", Mathf.Round(camera.x), "z", Mathf.Round(camera.y)), 10f);
             }
-            if (blocks.Count == 0 && units.Count == 0) return;
+            if (blocks.Count == 0 && units.Count == 0 || Roads.Reading) return;
             if (aircraft.HasValue)
             {
                 Vector3 p = aircraft.Value;
                 foreach (Field f in All)
                     if (new Vector2(p.x - f.X, p.z - f.Z).magnitude < f.Reach + Beside && p.y - ground.Field.Height(p.x, p.z) < LowOver) return;   // later
+                if (Roads.Touches(p.x - RoadBeside, p.z - RoadBeside, 2f * RoadBeside) && p.y - ground.Field.Height(p.x, p.z) < LowOver) return;
             }
-            Log.Info("[AIR] ground levelled for airfields read again: " + blocks.Count + " block(s), " + units.Count + " fine unit(s)");
+            Log.Info("[AIR] ground levelled for airfields and roads read again: " + blocks.Count + " block(s), " + units.Count + " fine unit(s)");
             ground.ReadAgain(blocks, units);
             blocks.Clear();
             units.Clear();
@@ -216,6 +217,8 @@ namespace SP2TerrainDiffusion.Civil
             seen = version;
             Pairs(MiniJson.Arr(json, "blocks"), blocks);
             Pairs(MiniJson.Arr(json, "fine"), units);
+            List<object> files = MiniJson.Arr(json, "roads");
+            if (files != null) Roads.Offer(world, MiniJson.Str(json, "folder"), files.Select(f => (string)((List<object>)f)[2]).ToList());
             List<object> list = MiniJson.Arr(json, "fields");
             if (list == null) return;
             // One that did not change stays the same object: what is built on it stands.

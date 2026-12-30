@@ -122,7 +122,7 @@ namespace SP2TerrainDiffusion.Ground
 
         // The tile whose first (north-west) sample is sample (oi, oj) of the unit's 513² and which has `sub` samples for each of the unit's (2 or 4).
         // (east0, north0): the unit's first sample in the world (m).
-        public static Result Make(float[] unit, int samples, Rivers rivers, int oi, int oj, int sub, float spacing, double east0, double north0)
+        public static Result Make(float[] unit, int samples, Rivers rivers, int oi, int oj, int sub, float spacing, double east0, double north0, Civil.RoadNet roads = null)
         {
             float step = spacing / sub;                // m between samples; spacing: the unit's
             Result r = new Result { Heights = Buffers.Rent<float>(N * N) };
@@ -145,6 +145,7 @@ namespace SP2TerrainDiffusion.Ground
                 }
 
             bool water = false, gravel = false, white = false;
+            bool road = roads != null && roads.Touches((float)(east0 + x0), (float)(north0 - y0 - size), size);
             float[] bed = Buffers.Rent<float>(N * N, true), foam = Buffers.Rent<float>(N * N, true);
             float[] levels = Buffers.Rent<float>(N * N);
             float min = float.MaxValue, max = float.MinValue;
@@ -165,6 +166,7 @@ namespace SP2TerrainDiffusion.Ground
                 float rough = (Noise(wx / 7.0, wy / 7.0, 11) - 0.5f) * 0.6f + (Noise(wx / 3.1, wy / 3.1, 12) - 0.5f) * 0.4f;
                 float fade = g > wide + 0.4f ? Smooth((g - wide - 0.4f) / 1.2f) : 0f;
                 if (e < float.MaxValue) fade *= Smooth((e - 2f) / 6f);
+                if (fade > 0f && road && roads.Near((float)wx, (float)wy, 4f)) fade = 0f;   // the bed of a road stays level
                 g += rough * fade * (0.35f + 0.9f * steep);
 
                 float narrow = e < float.MaxValue ? 1f - Smooth((half[k] - NarrowFull) / (NarrowEnd - NarrowFull)) : 0f;

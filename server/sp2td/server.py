@@ -45,8 +45,8 @@ from .civ import airfields, draw as civ_draw, roads
 from .pipeline import Layout, make_pipeline_class
 from .settings import WorldSettings
 
-VERSION = "0.26.0"
-API = 16
+VERSION = "0.27.0"
+API = 17
 log = logging.getLogger("sp2td")
 
 AIR_STEP_S = 2.0  # between two looks at what the airfields still need

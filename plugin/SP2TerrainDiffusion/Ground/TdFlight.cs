@@ -42,6 +42,7 @@ namespace SP2TerrainDiffusion.Ground
         public static bool IsActive => kind != Kind.None;
 
         public static GameObject Root => root;
+        public static void Sharpen() => streamer?.Sharpen();
 
         // For the map's teleport (null: the test island / no vanilla islands).
         public static Streamer Ground => streamer;
@@ -145,6 +146,7 @@ namespace SP2TerrainDiffusion.Ground
                 Civil.Airfields.Tick(world, streamer, camera, AircraftPosition());
                 streamer.Tick(camera, CameraHeight(), AircraftPosition());
                 Civil.Airports.Tick(streamer, camera);
+                Civil.Roads.Tick(streamer, camera, AircraftPosition());
             }
             if (water != null && haveCamera)
             {
@@ -592,6 +594,7 @@ namespace SP2TerrainDiffusion.Ground
                 testLake = false;
             }
             if (streamer != null) n += streamer.Dispose();
+            Civil.Roads.Clear();
             Civil.Airports.Clear();
             Civil.Airfields.Clear();
             GameTerrainRegistry.Clear();

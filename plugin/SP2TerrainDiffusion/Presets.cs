@@ -49,6 +49,7 @@ namespace SP2TerrainDiffusion
                 R(TdConfig.CoverPerM2, 0.35f, 0.6f, 0.9f),
                 R(TdConfig.SheenTextureSize, 1024, 2048, 2048),
                 R(TdConfig.AirportBuildingsKm, 5f, 10f, 12f),
+                R(TdConfig.RoadsKm, 4f, 8f, 10f),
             });
         }
 

@@ -54,7 +54,7 @@ namespace SP2TerrainDiffusion.Ground
                 float luck = RiverCurrent.Hash(gx, gz, 81);
                 float x = (a * CellSize) + (i + 0.1f + 0.8f * RiverCurrent.Hash(gx, gz, 82)) * step, z = (b * CellSize) + (j + 0.1f + 0.8f * RiverCurrent.Hash(gx, gz, 83)) * step;
                 float h = ground.Height(x, z);
-                if (!(h > 1.5f) || Civil.Airfields.Level(x, z)) continue;
+                if (!(h > 1.5f) || Civil.Airfields.Level(x, z) || Civil.Roads.On(x, z, 4f)) continue;
                 float sx = (ground.Height(x + 6f, z) - ground.Height(x - 6f, z)) / 12f, sz = (ground.Height(x, z + 6f) - ground.Height(x, z - 6f)) / 12f;
                 float slope = Mathf.Sqrt(sx * sx + sz * sz);
                 Biomes.Climate c;
@@ -133,7 +133,7 @@ namespace SP2TerrainDiffusion.Ground
                 long gx = (long)a * n + i, gz = (long)b * n + j;
                 float x = a * CoverSize + (i + RiverCurrent.Hash(gx, gz, 93)) * step, z = b * CoverSize + (j + RiverCurrent.Hash(gx, gz, 94)) * step;
                 float h = ground.Height(x, z);
-                if (!(h > 0.6f) || Civil.Airfields.Level(x, z)) continue;
+                if (!(h > 0.6f) || Civil.Airfields.Level(x, z) || Civil.Roads.On(x, z, 0.8f)) continue;
                 float sx = (ground.Height(x + 3f, z) - ground.Height(x - 3f, z)) / 6f, sz = (ground.Height(x, z + 3f) - ground.Height(x, z - 3f)) / 6f;
                 Biomes.Climate c;
                 if (!climate.At(x, z, sx, sz, out c))

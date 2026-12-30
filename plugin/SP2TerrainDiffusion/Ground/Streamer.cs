@@ -287,7 +287,7 @@ namespace SP2TerrainDiffusion.Ground
             return float.NaN;
         }
 
-        // Tiles with an airfield are drawn closer to their heights, or the ground would stand through the pavement far away.
+        // Tiles with an airfield or a road are drawn closer to their heights, or the ground would stand through the pavement far away.
         public void Sharpen()
         {
             foreach (Tile t in shown.Values) Sharpen(t);
@@ -296,7 +296,9 @@ namespace SP2TerrainDiffusion.Ground
         private void Sharpen(Tile t)
         {
             if (t.Key.L > 0) return;
-            float error = Civil.Airfields.Touches(t.Key.XMin, t.Key.ZMin, t.Key.Size) ? Mathf.Min(TdConfig.AirportPixelError.Value, t.PixelError) : t.PixelError;
+            float error = t.PixelError;
+            if (TdConfig.RoadsEnabled.Value && Civil.Roads.Touches(t.Key.XMin, t.Key.ZMin, t.Key.Size)) error = Mathf.Min(TdConfig.RoadPixelError.Value, error);
+            if (Civil.Airfields.Touches(t.Key.XMin, t.Key.ZMin, t.Key.Size)) error = Mathf.Min(TdConfig.AirportPixelError.Value, error);
             if (t.Terrain.heightmapPixelError != error) t.Terrain.heightmapPixelError = error;
         }
 
@@ -621,7 +623,7 @@ namespace SP2TerrainDiffusion.Ground
             int row0 = u * FineStore.Unit * Q - HalfQ, col0 = v * FineStore.Unit * Q - HalfQ;
             double m = BlockTerrain.Spacing / (double)Q;
             r = RiverDetail.Make(unit, FineStore.Samples, rivers, (n.Row0Q - row0) / FineQ, (n.Col0Q - col0) / FineQ, FineQ / n.StepQ,
-                                 BlockTerrain.Spacing / FineStore.Sub, col0 * m, -row0 * m);
+                                 BlockTerrain.Spacing / FineStore.Sub, col0 * m, -row0 * m, Civil.Roads.Net);
             details[n] = r;
             return r;
         }

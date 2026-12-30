@@ -74,7 +74,7 @@ namespace SP2TerrainDiffusion.Civil
             {
                 if (!TdConfig.AirportsEnabled.Value)
                 {
-                    if (ports.Count > 0) Clear();
+                    foreach (string id in ports.Keys.ToList()) Remove(id);   // the materials stay: roads use them
                     return;
                 }
                 if (Time.unscaledTime >= nextLook)
@@ -244,6 +244,13 @@ namespace SP2TerrainDiffusion.Civil
                     string path = PathOf(i);
                     if (!prefabs.ContainsKey(path) && !paths.Contains(path)) paths.Add(path);
                 }
+        }
+
+        // The materials by PavementMesh part, for the roads as well; null while they load (ask every frame).
+        public static Material[] Surfaces()
+        {
+            if (materials == null) Load();
+            return materials;
         }
 
         private static string PathOf(AirportPlan.Item i)

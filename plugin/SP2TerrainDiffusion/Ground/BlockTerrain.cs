@@ -232,7 +232,7 @@ namespace SP2TerrainDiffusion.Ground
         }
 
         // Bilinear on loaded blocks only; NaN where the block is not in memory.
-        public float HeightInMemory(float x, float z)
+        public float HeightInMemory(float x, float z, bool drawn = false)
         {
             double fi = -z / (double)Spacing;
             double fj = x / (double)Spacing;
@@ -247,6 +247,9 @@ namespace SP2TerrainDiffusion.Ground
             float ti = (float)(fi - i);
             float tj = (float)(fj - j);
             int k = li * Samples + lj;
+            if (drawn)   // the two triangles Unity makes of a square, split from its south-west to its north-east corner
+                return ti + tj < 1f ? b[k] + (b[k + 1] - b[k]) * tj + (b[k + Samples] - b[k]) * ti
+                                    : b[k + Samples + 1] + (b[k + Samples] - b[k + Samples + 1]) * (1f - tj) + (b[k + 1] - b[k + Samples + 1]) * (1f - ti);
             float top = b[k] + (b[k + 1] - b[k]) * tj;
             float bottom = b[k + Samples] + (b[k + Samples + 1] - b[k + Samples]) * tj;
             return top + (bottom - top) * ti;

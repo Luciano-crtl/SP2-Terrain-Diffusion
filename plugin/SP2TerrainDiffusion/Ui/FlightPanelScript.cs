@@ -372,6 +372,8 @@ namespace SP2TerrainDiffusion.Ui
             builder.Toggle("Airports", "Runways, buildings and lights on the ground levelled for them. On the map (Civilization) a right click on one takes you there.",
                            TdConfig.AirportsEnabled.Value, x => TdConfig.AirportsEnabled.Value = x);
             Live("Airports", () => Civil.Airports.Status);
+            builder.Toggle("Roads", "Roads between towns and villages, on the ground levelled for them.", TdConfig.RoadsEnabled.Value, x => TdConfig.RoadsEnabled.Value = x);
+            Live("Roads", () => Civil.Roads.Status);
         }
 
         private void BuildPieces()
