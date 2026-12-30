@@ -129,6 +129,17 @@ namespace SP2TerrainDiffusion.Ground
             return true;
         }
 
+        // Its ground changed on the disk (or has to be made again).
+        public void Drop(int u, int v)
+        {
+            long key = Key(u, v);
+            float[] dropped;
+            RiverDetail.Rivers gone;
+            rivers.TryRemove(key, out gone);
+            units.TryRemove(key, out dropped);
+            halves.TryRemove(key, out dropped);
+        }
+
         public void Trim(Func<int, int, bool> keep)
         {
             foreach (long key in units.Keys)

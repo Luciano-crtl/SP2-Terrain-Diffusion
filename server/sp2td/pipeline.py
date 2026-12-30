@@ -241,11 +241,15 @@ class Layout:
     def plan_ground(self, elev: np.ndarray, i0: int, j0: int) -> np.ndarray:
         """The 240 m ground the rivers are planned on (drainage.py), before the vertical exaggeration: elev = the model's
         30 m heights from native pixel (i0, j0) on, capped by the reserved lakes."""
+        return drainage.cell_floor(self.plain_ground(elev, i0, j0))
+
+    def plain_ground(self, elev: np.ndarray, i0: int, j0: int) -> np.ndarray:
+        """The model's 30 m heights capped by the reserved lakes, before the vertical exaggeration."""
         out = elev.astype(np.float32, copy=True)
         if not self.lake.empty:
             v = np.float32(self.s.vertical_exaggeration)
             out = self.lake.apply_block(out * v, i0, j0) / v
-        return drainage.cell_floor(out)
+        return out
 
     def finish_block_water(self, elev: np.ndarray, i0: int, j0: int, pad: int, bp: dict, gates):
         """finish_block with the rivers and lakes of the region's plan (bp: valleys.block_plan) carved in after the rock

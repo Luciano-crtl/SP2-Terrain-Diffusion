@@ -7,7 +7,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from .. import drainage as D
-from . import links, names, settle, store
+from . import airfields, links, names, settle, store
 
 TILE = 256
 PLAN_LEVELS = 3  # regions are planned for the map up to this level (as its rivers are)
@@ -53,6 +53,22 @@ def _airport(d, x, y, kind):
         d.line((x - r + 3, y, x + r - 3, y), fill=(255, 255, 255))
 
 
+def _airfield(d, at, f, spacing):
+    """A chosen airfield: its runway in place, at least as long as the sign."""
+    m = D.CELL * spacing
+    x, y = at(-f["z"] / m - 0.5, f["x"] / m - 0.5)
+    ex, ey = at(-(f["z"] + 100.0 * np.cos(np.radians(f["heading"]))) / m - 0.5, (f["x"] + 100.0 * np.sin(np.radians(f["heading"]))) / m - 0.5)
+    dx, dy = ex - x, ey - y
+    px = max(np.hypot(dx, dy), 1e-6)  # map px of 100 m
+    r = max(AIRPORT[f["kind"]], px * f["length"] / 200.0) / px
+    line = (x - r * dx, y - r * dy, x + r * dx, y + r * dy)
+    wide = max(px * f["width"] / 100.0, 3.0)
+    d.line(line, fill=(255, 255, 255), width=int(round(wide + 4)))
+    d.line(line, fill=(24, 26, 34) if f["paved"] else (150, 104, 60), width=int(round(wide + 1)))
+    if f["paved"]:
+        d.line(line, fill=(255, 255, 255))
+
+
 def _place(d, x, y, tier, function):
     rgb = COLOURS[function]
     if tier == settle.CITY:
@@ -84,6 +100,15 @@ def layer(server, w, level: int, tx: int, ty: int, img: np.ndarray) -> tuple[np.
     at = lambda r, c: (((c + 0.5) * D.CELL - j0) / p - 0.5, ((r + 0.5) * D.CELL - i0) / p - 0.5)
     plans = {k: q for k in around if (q := w.civ.region(*k)) is not None}
     done = all(k in plans or k in w.civ.failed for k in around)
+    air = getattr(w, "air", None)
+    fields = {}
+    if air is not None and air.on:
+        for k in plans:
+            if k in air.plans:
+                fields.update({tuple(f["town"]): f for f in air.plans[k]["fields"]})
+            elif k not in air.failed and not airfields.missing(w.plans, *k):
+                air.want(*k)  # no GPU needed
+                done = False
     places = []
     for q in plans.values():
         places += q["settlements"]
@@ -127,6 +152,10 @@ def layer(server, w, level: int, tx: int, ty: int, img: np.ndarray) -> tuple[np.
                         d.line([z for c in line for z in c], fill=(40, 34, 30), width=width + 2, joint="curve")
                     d.line([z for c in line for z in c], fill=ROAD[kind], width=width, joint="curve")
 
+    if level <= TOWN_LEVELS - 1:
+        for f in fields.values():
+            _airfield(d, at, f, w.spacing)
+
     shown = {settle.CITY: COARSE_LEVELS, settle.TOWN: TOWN_LEVELS, settle.VILLAGE: VILLAGE_LEVELS}
     named = {settle.CITY: CITY_NAMES, settle.TOWN: TOWN_NAMES, settle.VILLAGE: VILLAGE_NAMES}
     size = {settle.CITY: 15, settle.TOWN: 13, settle.VILLAGE: 11}
@@ -142,7 +171,8 @@ def layer(server, w, level: int, tx: int, ty: int, img: np.ndarray) -> tuple[np.
             x, y = where(q)
             if not (-ROOM < x < TILE + ROOM and -ROOM < y < TILE + ROOM):
                 continue
-            if q["airport"] and level <= TOWN_LEVELS - 1:
+            if q["airport"] and level <= TOWN_LEVELS - 1 and tuple(q["square"]) not in fields and not (air is not None and tuple(
+                    (s - store.FIRST) // links.PER_REGION for s in q["square"]) in air.plans):
                 _airport(d, x, y + 14, q["airport"])
             _place(d, x, y, tier, q["function"])
             if level <= named[tier] and not any(abs(a - x) < 80 and abs(b - y) < 18 for a, b in larger[tier]):
@@ -162,6 +192,11 @@ def probe(w, x: float, z: float, reach: float) -> dict | None:
     around = [q for a in (u - 1, u, u + 1) for b in (v - 1, v, v + 1) if (q := w.civ.region(a, b)) is not None]
     best = min((((q["x"] - x) ** 2 + (q["z"] - z) ** 2, k, q) for k, q in enumerate(q for a in around for q in a["settlements"])),
                default=None, key=lambda t: t[:2])
+    air = getattr(w, "air", None)
+    near = min((((f["x"] - x) ** 2 + (f["z"] - z) ** 2, f["id"], f) for k, p in (air.plans.items() if air is not None else ())
+                if abs(k[0] - u) < 2 and abs(k[1] - v) < 2 for f in p["fields"]), default=None, key=lambda t: t[:2])
+    if near is not None and near[0] <= max(reach, near[2]["length"] / 2.0) ** 2 and (best is None or near[0] < best[0]):
+        return {"airfield": {k: near[2][k] for k in ("name", "kind", "x", "z", "height", "grade", "heading", "length", "width", "free", "paved")}}
     if best is not None and best[0] <= reach * reach:
         q = best[2]
         return {k: q[k] for k in ("name", "tier", "function", "also", "people", "airport", "road", "heightM", "x", "z")}

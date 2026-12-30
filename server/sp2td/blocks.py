@@ -15,6 +15,7 @@ Files, in <world folder>/blocks:
     w_<bi>_<bj>.f32 the same with the rivers too narrow to be seen from afar (valleys.CREST_WIDTH); only in blocks that
                     have some, and only right over the block's ground at full detail
     f_<u>_<v>.f32   fine ground near the aircraft (terrainsr.py: 7.5 m heights of a 128 px unit), made from the blocks
+    o_<bi>_<bj>.f32 the block as generated, where an airfield (civ/airfields.py) was levelled in b_; air.txt: which plan's
     r_<bi>_<bj>.bin the block's rivers as lines (valleys.pack_lines), written before the block; missing = none
 and <world folder>/spawn.json, the start point picked on land.
 """
@@ -32,6 +33,7 @@ FORMAT = "raw1"  # bump when what a block contains changes
 LOW_STEP = 8  # native px between the samples of a block's low-resolution grid (240 m)
 LOWRES = BLOCK // LOW_STEP + 1  # 65
 FINE, HALF = 513, 257  # samples of a fine unit (terrainsr.py) every 7.5 m and every 15 m
+FINE_UNIT = 128  # native px a fine unit covers
 FINE_BYTES = 4 * (FINE * FINE + HALF * HALF)
 FINE_VERSION = "5"  # bump when units come out different: only they are made again, not the blocks
 
@@ -82,7 +84,7 @@ class BlockStore:
                       + list(self.folder.glob("v_*.f32")) + list(self.folder.glob("v_*.none"))
                       + list(self.folder.glob("w_*.f32")) + list(self.folder.glob("f_*.f32"))
                       + list(self.folder.glob("g_*.f32")) + list(self.folder.glob("r_*.bin"))
-                      + list(self.folder.glob("c_*.bin"))):
+                      + list(self.folder.glob("c_*.bin")) + list(self.folder.glob("o_*.f32"))):
                 f.unlink()
                 removed += 1
             if self.spawn_path.exists():
@@ -96,6 +98,44 @@ class BlockStore:
                 removed += 1
             _write_atomic(version, self.fine_version.encode())
         return removed
+
+    # --- airfields: levelled in the blocks, which keep their generated ground beside them
+
+    def original_path(self, bi: int, bj: int) -> Path:
+        return self.folder / f"o_{bi}_{bj}.f32"
+
+    def keep_airfields(self, digest: str) -> int:
+        """The levelled blocks are those of the plan `digest`, or they get their generated ground back. Returns how many did."""
+        path = self.folder / "air.txt"
+        try:
+            if path.read_text() == digest:
+                return 0
+        except OSError:
+            pass
+        back = list(self.folder.glob("o_*.f32"))
+        for f in back:
+            bi, bj = (int(k) for k in f.stem.split("_")[1:])
+            self.drop_fine(bi * BLOCK - BLOCK // 2, bj * BLOCK - BLOCK // 2, BLOCK, BLOCK)
+            os.replace(f, self.path(bi, bj))
+        _write_atomic(path, digest.encode())
+        return len(back)
+
+    def write_shaped(self, bi: int, bj: int, generated: np.ndarray, shaped: np.ndarray) -> None:
+        """A block with an airfield levelled in it. The generated ground goes first: no levelled block without it."""
+        if not self.original_path(bi, bj).exists():
+            _write_atomic(self.original_path(bi, bj), np.ascontiguousarray(generated, dtype="<f4").tobytes())
+        self.write(bi, bj, shaped)
+
+    def drop_fine(self, i0: int, j0: int, height: int, width: int) -> list:
+        """Deletes the fine units over these native px; returns them."""
+        gone = []
+        s, h = FINE_UNIT, BLOCK // 2
+        for u in range((i0 + h) // s, (i0 + height + h) // s + 1):
+            for v in range((j0 + h) // s, (j0 + width + h) // s + 1):
+                if self.fine_path(u, v).exists():
+                    self.fine_path(u, v).unlink(missing_ok=True)
+                    gone.append((u, v))
+        return gone
 
     def path(self, bi: int, bj: int) -> Path:
         return self.folder / name(bi, bj)

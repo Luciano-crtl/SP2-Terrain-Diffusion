@@ -14,6 +14,7 @@ on disk are served by the HTTP threads directly, also while the networks are sti
     GET  /water?world=ID&bi=&bj=                 the block's Crest water levels, raw float32 (204: sea level everywhere)
     GET  /fine?world=ID&u=&v=                    7.5 m and 15 m ground of one unit (terrainsr.py), raw float32; made first if needed
     GET  /civ?world=ID&u=&v=                     settlements, roads and airport requests of a region (404 while not planned)
+    GET  /airfields?world=ID&since=N             the airfields, and the blocks and fine units levelled for them since version N
     GET  /spawn?world=ID                         the start point picked on land (404 until known)
     POST /shutdown
 
@@ -40,14 +41,15 @@ from urllib.parse import parse_qs, urlparse
 import numpy as np
 
 from . import autoencoder, backend_onnx, backend_torch, blocks, civ, cpu, drainage, gpu, hydrology, maptiles, migraphx, models, profiles, terrainsr, valleys
-from .civ import draw as civ_draw
+from .civ import airfields, draw as civ_draw
 from .pipeline import Layout, make_pipeline_class
 from .settings import WorldSettings
 
-VERSION = "0.25.0"
-API = 15
+VERSION = "0.26.0"
+API = 16
 log = logging.getLogger("sp2td")
 
+AIR_STEP_S = 2.0  # between two looks at what the airfields still need
 PRIO_WORLD, PRIO_INTERACTIVE, PRIO_PREGEN, PRIO_MAP = 0, 1, 2, 3
 MAP_QUEUE_CAP = 48  # queued map jobs kept (newest first); older ones are dropped when the view moved on
 # A map job nobody asked for again in this long is dropped (the map client asks again every few seconds while a tile is
@@ -114,6 +116,7 @@ class World:
         self.gates = hydrology.GateStore(self.hydro.folder) if self.hydro is not None else None
         self.plans = drainage.PlanStore(self.hydro.folder) if self.hydro is not None else None
         self.civ = civ.Store(Path(folder), self.digest, civil)  # settlements, roads, airport requests: not part of the key
+        self.air = airfields.Store(self.civ.folder, self.store, self.spacing, self.civ.folder.name, self.plans is not None and civil.airports > 0.0)
 
 
 class Server:
@@ -144,6 +147,7 @@ class Server:
         threading.Thread(target=self._watch_memory, daemon=True, name="memory").start()
         self.civ_queue: queue.LifoQueue = queue.LifoQueue()  # (world, u, v), the newest first
         threading.Thread(target=self._civ_worker, daemon=True, name="civ").start()
+        threading.Thread(target=self._air_worker, daemon=True, name="air").start()
         self.region_lock = threading.RLock()  # one river plan at a time
         self.done_lock = threading.RLock()  # the bookkeeping of finished jobs (pre-generation, spawn); taken before cond
         self.precision = getattr(args, "precision", "fp32")
@@ -366,6 +370,11 @@ class Server:
             return self._run_region(w, job)
         if job.kind == "fine":
             return self._run_fine(w, job)
+        if job.kind == "survey":
+            if not w.plans.has_survey(job.bi, job.bj):
+                self._ensure_pipeline(w)
+                self._survey(w, job.bi, job.bj, self._tile_ground(w, job.bi, job.bj))
+            return
         if job.kind != "block":
             raise RuntimeError(f"unknown job {job.kind}")
         if w.store.has(job.bi, job.bj):
@@ -399,7 +408,12 @@ class Server:
                 w.store.write_water(job.bi, job.bj, levels)
                 w.store.write_all_water(job.bi, job.bj, every)
                 w.store.write_rivers(job.bi, job.bj, lines)
-            w.store.write(job.bi, job.bj, elev)
+            shaped = w.air.shape_block(elev, job.bi, job.bj)
+            if shaped is elev:
+                w.store.write(job.bi, job.bj, elev)
+            else:
+                w.store.write_shaped(job.bi, job.bj, elev, shaped)
+            w.air.want(drainage.region_of(job.bi), drainage.region_of(job.bj))
         dt = time.perf_counter() - t
         with self.done_lock:
             self.stats["generated"] += 1
@@ -474,7 +488,9 @@ class Server:
         h, h15, levels = terrainsr.finish(unit, fine, w.gullies)
         if not (np.isfinite(h).all() and np.isfinite(h15).all() and (levels is None or np.isfinite(levels).all())):
             raise RuntimeError("finishing the fine unit gave non-finite heights; nothing saved")
-        with self.fine_lock:
+        with self.fine_lock:  # the airfields' thread holds it while it publishes them
+            i0, j0 = terrainsr.origin(job.bi, job.bj)
+            h, h15 = (w.air.shape_fine(a, job.bi, job.bj, i0, j0, step) for a, step in ((h, 0.25), (h15, 0.5)))
             near = {(a, b): w.store.read_fine(a, b) for a in range(job.bi - 1, job.bi + 2) for b in range(job.bj - 1, job.bj + 2)}
             worst = max(terrainsr.lean(x, lambda a, b: near[a, b] and near[a, b][k], job.bi, job.bj) for k, x in enumerate((h, h15)))
             with self.cond:
@@ -592,11 +608,21 @@ class Server:
     def _ground_tile(self, w: World, a: int, b: int):
         """The 240 m ground of a tile: the valley floors of the 30 m ground the blocks will have, decoded here. (The latents'
         own 240 m channel costs nothing but lies 30 m off either way, so rivers planned on it ran beside the valleys.)"""
+        i0, j0 = drainage.ground_start(a) * drainage.CELL, drainage.ground_start(b) * drainage.CELL
+        t = time.perf_counter()
+        elev = self._tile_ground(w, a, b)
+        self._survey(w, a, b, elev)
+        w.plans.put_ground(a, b, w.layout.plan_ground(elev, i0, j0))
+        self.stats["groundTiles"] = self.stats.get("groundTiles", 0) + 1
+        log.info("[REGION] ground tile (%d,%d) of %s in %.1fs: %.0f..%.0f m", a, b, w.id, time.perf_counter() - t,
+                 float(elev.min()), float(elev.max()))
+
+    def _tile_ground(self, w: World, a: int, b: int) -> np.ndarray:
+        """The model's 30 m heights of a ground tile."""
         import torch
 
         n = drainage.GROUND * drainage.CELL
         i0, j0 = drainage.ground_start(a) * drainage.CELL, drainage.ground_start(b) * drainage.CELL
-        t = time.perf_counter()
 
         def make():
             with torch.no_grad():
@@ -606,10 +632,13 @@ class Server:
         with self.cond:
             if self.world is not w:
                 raise WorldClosed("the world was closed while generating")
-        w.plans.put_ground(a, b, w.layout.plan_ground(elev, i0, j0))
-        self.stats["groundTiles"] = self.stats.get("groundTiles", 0) + 1
-        log.info("[REGION] ground tile (%d,%d) of %s in %.1fs: %.0f..%.0f m", a, b, w.id, time.perf_counter() - t,
-                 float(elev.min()), float(elev.max()))
+        return elev
+
+    @staticmethod
+    def _survey(w: World, a: int, b: int, elev: np.ndarray):
+        """Keeps a tile's ground for the airfields. (Worlds made before them have none: it is decoded again, in the background.)"""
+        i0, j0 = drainage.ground_start(a) * drainage.CELL, drainage.ground_start(b) * drainage.CELL
+        w.plans.put_survey(a, b, w.layout.plain_ground(elev, i0, j0))
 
     def _run_region(self, w: World, job: Job):
         """A region's plan a couple of tiles at a time: the rest goes back to the queue, behind what the flight wants."""
@@ -661,6 +690,72 @@ class Server:
                  sum(q["airport"] is not None for q in s),
                  "".join(f"; {n} {what}" for what, n in (("cities without land", p["info"]["lostCities"]),
                                                          ("city roads cut off", p["info"]["brokenRoads"])) if n))
+
+    # --- airfields (civ/airfields.py): sites and levelled ground ------------------------------------------------------------
+
+    def _air_worker(self):
+        """Chooses the airfields of the regions the flight has blocks in, as soon as what they need is there. Blocks never wait for them:
+        those that are there already are levelled afterwards."""
+        cpu.lowest_thread_priority()
+        while True:
+            time.sleep(AIR_STEP_S)
+            w = self.world
+            for u, v in w.air.waiting() if w is not None and w.state == "ready" else ():
+                if self.world is not w:
+                    break
+                try:
+                    if self._air_step(w, u, v):
+                        w.air.done(u, v)
+                except Exception as e:
+                    w.air.failed[u, v] = str(e)
+                    w.air.done(u, v)
+                    log.error("[AIR] region (%d,%d) of %s failed: %s\n%s", u, v, w.id, e, traceback.format_exc())
+
+    def _air_step(self, w: World, u: int, v: int) -> bool:
+        """One step towards region (u, v)'s airfields: asks for what is missing. True when nothing is left to do."""
+        if (u, v) not in w.air.plans:
+            if not w.plans.has_region(u, v):
+                return False
+            civil = w.civ.region(u, v)
+            if civil is None:
+                if (u, v) in w.civ.failed:
+                    raise RuntimeError("its settlements could not be planned")
+                civ_draw.request(self, w, u, v)
+                return False
+            missing = airfields.missing(w.plans, u, v) if any(p["airport"] for p in civil["settlements"]) else []
+            if missing:
+                for a, b in missing:
+                    self.block_job(w, a, b, PRIO_MAP, order=1e12, kind="survey", ttl=60.0)  # behind the map and the flight
+                return False
+            t = time.perf_counter()
+            plan = self._choose_airfields(w, u, v, civil)
+            with self.fine_lock, self.cond:  # nothing is written meanwhile: whatever comes later follows the plan
+                if self.world is not w:
+                    return True
+                w.air.save(plan)
+                w.air.plans[u, v] = plan
+            f = plan["fields"]
+            log.info("[AIR] region (%d,%d) of %s in %.1fs: %d airfield(s) (%s), %d without a place; cut or filled up to %.0f m, %d with one way in",
+                     u, v, w.id, time.perf_counter() - t, len(f), ", ".join(f"{sum(k['kind'] == n for k in f)} {n}" for n in airfields.TRIES),
+                     len(plan["none"]), max((k["cut"] for k in f), default=0.0), sum(k["free"] != 3 for k in f))
+        with self.fine_lock, self.cond:
+            if self.world is not w:
+                return True
+            done = w.air.apply(u, v)
+        if done:
+            log.info("[AIR] region (%d,%d) of %s: %d block(s) made before were levelled: %s", u, v, w.id, len(done), done)
+        w.map.bump()
+        return True
+
+    @staticmethod
+    def _choose_airfields(w: World, u: int, v: int, civil: dict) -> dict:
+        if not any(p["airport"] for p in civil["settlements"]):
+            return {"u": u, "v": v, "fields": [], "none": []}
+
+        def wind(z_km):
+            x, z, _ = max(((x, z, float(k)) for x, z, k in w.layout.climate.winds(np.array(z_km))), key=lambda t: t[2])
+            return float(np.arctan2(x, z))
+        return airfields.choose(airfields.survey(w.plans, u, v, w.settings.vertical_exaggeration), w.plans.region(u, v), civil, w.layout, u, v, wind)
 
     def _prefetch_regions(self, w: World, bi: int, bj: int, near: int = 2):
         """Plans the regions within `near` blocks ahead of time (a new region costs several seconds of GPU)."""
@@ -867,7 +962,7 @@ class Server:
 
     def _account(self, job: Job):
         w = self.world
-        if job.kind in ("block", "lowres", "mapcoarse", "hydro", "region", "fine"):
+        if job.kind in ("block", "lowres", "mapcoarse", "hydro", "region", "fine", "survey"):
             key = (job.world_id, job.kind, job.bi, job.bj)
             with self.cond:
                 if self.pending.get(key) is job:
@@ -1138,6 +1233,8 @@ def make_handler(server: Server):
                     return self._climate(q)
                 if url.path == "/civ":
                     return self._civ(q)
+                if url.path == "/airfields":
+                    return self._airfields(q)
                 if url.path == "/rivers":
                     return self._rivers(q)
                 if url.path == "/map/tile":
@@ -1330,6 +1427,21 @@ def make_handler(server: Server):
                 return self._json(404, {"error": "a world without rivers has only its cities", "queued": False})
             queued = civ_draw.request(server, w, u, v)
             return self._json(404, {"error": w.civ.failed.get((u, v), "not planned yet"), "queued": queued > 0})
+
+        def _airfields(self, q: dict):
+            """The airfields of the regions chosen so far, and the blocks and fine units they changed since version `since` (0: since the world
+            was opened): whoever has those in memory reads them again."""
+            w = self._world(q.get("world"))
+            if w is None:
+                return
+            if w.plans is not None and "x" in q and "z" in q:  # where the flight is: its blocks may all come from the disk
+                region = drainage.N * drainage.CELL
+                at = lambda metres: int((metres / w.spacing - drainage.region_start(0) * drainage.CELL) // region)
+                x, z, near = float(q["x"]), float(q["z"]), 0.1 * region * w.spacing
+                for u, v in {(at(-z + i * near), at(x + j * near)) for i in (-1, 1) for j in (-1, 1)}:
+                    if w.plans.has_region(u, v):
+                        w.air.want(u, v)
+            return self._json(200, w.air.news(int(q.get("since", 0))))
 
         def _map_tile(self, q: dict):
             """A map tile: raw RGB, TILE x TILE, rows south to north. 304 when nothing changed since `since` (the map

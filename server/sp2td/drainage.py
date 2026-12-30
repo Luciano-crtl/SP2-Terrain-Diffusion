@@ -1051,9 +1051,10 @@ def solve_region(u: int, v: int, ground: np.ndarray, qloc, enet, temp, sea: np.n
 
 class PlanStore:
     """A world's ground tiles, borders and region plans: memory (LRU) + disk, in the hydrology folder of its settings:
-    g_<a>_<b>.npy ground (m, before the vertical exaggeration), e_<axis>_<u>_<v>.npz a border, p_<u>_<v>.npz a plan."""
+    g_<a>_<b>.npy ground (m, before the vertical exaggeration), e_<axis>_<u>_<v>.npz a border, p_<u>_<v>.npz a plan,
+    s_<a>_<b>.npz the ground tile two samples at a time, for the airfields (civ/airfields.py)."""
 
-    KEEP = {"g": 256, "e": 48, "p": 9}
+    KEEP = {"g": 256, "e": 48, "p": 9, "s": 0}
 
     def __init__(self, folder: Path):
         self.folder = Path(folder)
@@ -1106,6 +1107,22 @@ class PlanStore:
         z = z.astype(np.float32)
         self._write(f"g_{a}_{b}.npy", lambda p: np.save(p, z))
         self._remember("g", (a, b), z)
+
+    def survey(self, a: int, b: int):
+        def load(p):
+            with np.load(p) as z:
+                return z["half_m"].astype(np.float32) * 0.5
+        return self._get("s", (a, b), f"s_{a}_{b}.npz", load)
+
+    def has_survey(self, a: int, b: int) -> bool:
+        return self._has("s", (a, b), f"s_{a}_{b}.npz")
+
+    def put_survey(self, a: int, b: int, ground: np.ndarray):
+        """ground: the tile's native samples (m, before the vertical exaggeration)."""
+        n = len(ground) // 2
+        z = ground.reshape(n, 2, n, 2).mean(axis=(1, 3))
+        z = np.clip(np.rint(z * 2.0), -32767, 32767).astype(np.int16)
+        self._write(f"s_{a}_{b}.npz", lambda p: np.savez_compressed(p, half_m=z))
 
     def ground_window(self, r0: int, r1: int, c0: int, c1: int) -> np.ndarray | None:
         """The ground of cells [r0, r1) x [c0, c1), None if a tile is missing."""

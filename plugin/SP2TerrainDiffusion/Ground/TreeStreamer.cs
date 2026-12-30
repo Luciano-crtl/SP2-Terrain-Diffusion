@@ -34,6 +34,7 @@ namespace SP2TerrainDiffusion.Ground
             public readonly Dictionary<long, TreePlanter.Cell> Cells = new Dictionary<long, TreePlanter.Cell>();
             public readonly Dictionary<long, Task<TreePlanter.Cell>> Planting = new Dictionary<long, Task<TreePlanter.Cell>>();
             public readonly Dictionary<long, float> NotBefore = new Dictionary<long, float>();
+            public readonly HashSet<long> Outdated = new HashSet<long>();   // being planted on ground that changed since
             public Task<Batch> Gathering;
             public bool Changed;
             public float NextGather, LastUploadMs;
@@ -44,6 +45,7 @@ namespace SP2TerrainDiffusion.Ground
             {
                 Cells.Clear();
                 NotBefore.Clear();
+                Outdated.Clear();
                 Planting.Clear();   // what they are making is dropped
                 Changed = true;
             }
@@ -64,7 +66,7 @@ namespace SP2TerrainDiffusion.Ground
         private Vector3 origin;
         private bool told;
         private float nextSelect, nextLog, distance, density, perSquareMetre;
-        private int uploads;
+        private int uploads, airfields = -1, groundSeen = -1;
         private double uploadMs, uploadMax, plantMs;
         private int plantCount;
 
@@ -161,6 +163,14 @@ namespace SP2TerrainDiffusion.Ground
                 trees.Clear();
                 nextSelect = 0f;
             }
+            if (Civil.Airfields.Version != airfields || ground.GroundVersion != groundSeen)
+            {
+                airfields = Civil.Airfields.Version;
+                groundSeen = ground.GroundVersion;
+                PlantAgain(trees);
+                if (cover != null) PlantAgain(cover);
+                nextSelect = 0f;
+            }
             Collect(trees, now);
             if (cover != null) Collect(cover, now);
             if (now >= nextSelect)
@@ -172,6 +182,14 @@ namespace SP2TerrainDiffusion.Ground
             if (cover != null) Hand(cover, now);
             if (own != null) own.Tick(distance);
             Report(now);
+        }
+
+        // The squares an airfield lies in: planted before it was there, or on the ground from before.
+        private static void PlantAgain(Layer l)
+        {
+            foreach (KeyValuePair<long, TreePlanter.Cell> kv in l.Cells)
+                if (Civil.Airfields.Touches((int)(kv.Key >> 32) * l.Size - 300f, (int)(uint)kv.Key * l.Size - 300f, l.Size + 600f)) kv.Value.Climate = false;
+            foreach (long key in l.Planting.Keys) l.Outdated.Add(key);
         }
 
         // ---- squares ----
@@ -194,6 +212,7 @@ namespace SP2TerrainDiffusion.Ground
                 }
                 TreePlanter.Cell old;
                 bool same = l.Cells.TryGetValue(key, out old) && old.Trees.Length == 0 && job.Result.Trees.Length == 0;
+                if (l.Outdated.Remove(key)) job.Result.Climate = false;
                 l.Cells[key] = job.Result;
                 if (!job.Result.Climate) l.NotBefore[key] = now + 2f;
                 if (!same && (job.Result.Trees.Length > 0 || old != null)) l.Changed = true;

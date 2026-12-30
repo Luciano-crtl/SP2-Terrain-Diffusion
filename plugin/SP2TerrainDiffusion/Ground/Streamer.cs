@@ -466,6 +466,7 @@ namespace SP2TerrainDiffusion.Ground
             }
             CollectPrepared();
             CollectRequests(now);
+            CollectReadAgain();
             if (now >= nextSelect)
             {
                 nextSelect = now + 0.2f;
@@ -545,7 +546,7 @@ namespace SP2TerrainDiffusion.Ground
             if (d * d + above * above >= limit * limit) return false;
             if (n.L <= -2)
             {
-                if (!HasRiver(n)) return false;
+                if (!HasRiver(n) || Civil.Airfields.Touches(n.XMin, n.ZMin, n.Size)) return false;   // the finest ground is rough
                 return !(whole && lowAircraft.HasValue && n.Distance(lowAircraft.Value) < 150f);   // as below
             }
             if (n.L < 0) return true;   // the same unit as its parent's
@@ -640,6 +641,62 @@ namespace SP2TerrainDiffusion.Ground
             Terrain.SetConnectivityDirty();
         }
 
+        // ---- ground that changed on the disk --------------------------------------------------------------------------------------
+
+        private readonly Dictionary<long, Task<float[]>> readAgain = new Dictionary<long, Task<float[]>>();
+        private readonly HashSet<Node> again = new HashSet<Node>();   // being prepared from the old ground
+
+        public int GroundVersion { get; private set; }   // goes up when such ground is in memory
+
+        // Blocks and fine units the server wrote anew: their tiles follow. The old ground stays until the new one is read.
+        public void ReadAgain(IEnumerable<Vector2Int> blocks, IEnumerable<Vector2Int> units)
+        {
+            foreach (Vector2Int k in units)
+            {
+                if (fine == null) break;
+                fine.Drop(k.x, k.y);
+                Node unit = new Node(-1, k.x, k.y);
+                foreach (Node n in details.Keys.Where(n => n.Inside(unit)).ToList())
+                {
+                    RiverDetail.Result gone;
+                    details.TryRemove(n, out gone);   // not recycled: a worker may read it
+                }
+                Redraw(n => n.Equals(unit) || n.Inside(unit));
+            }
+            foreach (Vector2Int k in blocks)
+            {
+                if (full.Peek(k.x, k.y) == null && lows.Peek(k.x, k.y) == null) continue;
+                int bi = k.x, bj = k.y;
+                readAgain[BlockKey(bi, bj)] = Task.Run(() => full.ReadDisk(bi, bj));
+            }
+        }
+
+        private void CollectReadAgain()
+        {
+            if (readAgain.Count == 0) return;
+            foreach (KeyValuePair<long, Task<float[]>> kv in readAgain.Where(x => x.Value.IsCompleted).ToList())
+            {
+                readAgain.Remove(kv.Key);
+                float[] values = kv.Value.IsFaulted ? null : kv.Value.Result;
+                if (values == null) continue;
+                int bi, bj;
+                BlockOfKey(kv.Key, out bi, out bj);
+                full.PutValues(bi, bj, values);
+                lows.FromFull(bi, bj, values);
+                Node block = new Node(1, bi, bj);
+                Redraw(n => n.L >= 0 && (n.Equals(block) || n.Inside(block) || block.Inside(n)));
+                GroundVersion++;
+            }
+        }
+
+        private void Redraw(Func<Node, bool> which)
+        {
+            foreach (Node n in shown.Keys)
+                if (which(n)) rebuild.Add(n);
+            foreach (Node n in preparing.Keys.Concat(ready.Select(r => r.Key)))
+                if (which(n)) again.Add(n);
+        }
+
         private void StartPrepares()
         {
             int max = Mathf.Max(1, TdConfig.MaxParallelPrepares.Value);
@@ -710,6 +767,7 @@ namespace SP2TerrainDiffusion.Ground
                 }
                 Stopwatch clock = Stopwatch.StartNew();
                 Apply(r);
+                if (again.Remove(r.Key)) rebuild.Add(r.Key);
                 Recycle(r);
                 double ms = clock.Elapsed.TotalMilliseconds;
                 applyMs += ms;

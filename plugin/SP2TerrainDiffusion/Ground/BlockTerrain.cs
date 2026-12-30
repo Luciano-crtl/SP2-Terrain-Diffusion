@@ -179,6 +179,21 @@ namespace SP2TerrainDiffusion.Ground
             return values.Length > 0 ? values : null;
         }
 
+        // Worker threads: the block as the disk has it now, whatever is in memory. Null when it can't be read.
+        public float[] ReadDisk(int bi, int bj)
+        {
+            try
+            {
+                string path = PathOf(bi, bj);
+                return DiskOk() && File.Exists(path) ? Decode(File.ReadAllBytes(path)) : null;
+            }
+            catch (Exception e)
+            {
+                Log.Warn("[GROUND] reading block (" + bi + "," + bj + ") again: " + e.Message);
+                return null;
+            }
+        }
+
         // Memory only (main thread safe): null when not loaded.
         public float[] Peek(int bi, int bj)
         {

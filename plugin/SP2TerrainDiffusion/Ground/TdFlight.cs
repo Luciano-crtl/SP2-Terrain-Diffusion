@@ -130,7 +130,11 @@ namespace SP2TerrainDiffusion.Ground
 
             Vector2 camera;
             bool haveCamera = CameraPosition(out camera);
-            if (streamer != null && haveCamera) streamer.Tick(camera, CameraHeight(), AircraftPosition());
+            if (streamer != null && haveCamera)
+            {
+                Civil.Airfields.Tick(world, streamer, camera, AircraftPosition());
+                streamer.Tick(camera, CameraHeight(), AircraftPosition());
+            }
             if (water != null && haveCamera)
             {
                 try
@@ -571,6 +575,7 @@ namespace SP2TerrainDiffusion.Ground
                 testLake = false;
             }
             if (streamer != null) n += streamer.Dispose();
+            Civil.Airfields.Clear();
             GameTerrainRegistry.Clear();
             foreach (TerrainData td in testDatas)
                 if (td != null)

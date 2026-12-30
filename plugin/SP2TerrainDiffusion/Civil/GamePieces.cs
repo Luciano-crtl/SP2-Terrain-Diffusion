@@ -44,6 +44,7 @@ namespace SP2TerrainDiffusion.Civil
             new Piece("Barracks", Things + "RunwayTarpley", "Barracks"),
 
             new Piece("Small hangar", Spn + "Daland/HangarA"),
+            new Piece("Old hangar (WW2)", "Flight/Locations/Krakabloa/WW2Base", "WW2_Hangar2"),
             new Piece("Museum hangar", Spn + "NewYoke/SP1 Museum", "HangarTarpley2"),
             new Piece("Aircraft shelter", Spn + "TPE/AircraftShelter", "", 2f),
             new Piece("Rescue hangar", Spn + "TPE/Bannock", "Bannock HeliSAR/SARHangar"),
