@@ -7,7 +7,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from .. import drainage as D
-from . import airfields, links, names, settle, store
+from . import airfields, links, names, roads, settle, store
 
 TILE = 256
 PLAN_LEVELS = 3  # regions are planned for the map up to this level (as its rivers are)
@@ -106,7 +106,7 @@ def layer(server, w, level: int, tx: int, ty: int, img: np.ndarray) -> tuple[np.
         for k in plans:
             if k in air.plans:
                 fields.update({tuple(f["town"]): f for f in air.plans[k]["fields"]})
-            elif k not in air.failed and not airfields.missing(w.plans, *k):
+            elif k not in air.failed and not airfields.missing(w.plans, *k) and not roads.surveyed(w.plans, plans[k], *k):
                 air.want(*k)  # no GPU needed
                 done = False
     places = []
@@ -144,10 +144,19 @@ def layer(server, w, level: int, tx: int, ty: int, img: np.ndarray) -> tuple[np.
         if kind == "local" and level > VILLAGE_LEVELS:
             continue
         width = {"main": 3 if level <= 3 else 2, "local": 2 if level <= 2 else 1}[kind]
-        for q in plans.values():
-            for r in q["roads"]:
-                if r["kind"] == kind:
-                    line = [at(*c) for c in r["cells"]]
+        for k, q in plans.items():
+            laid = air.roads.get(k) if air is not None and k in air.plans else None
+            for r in laid or q["roads"]:
+                if r["kind"] in (kind, roads.CODE[kind]):
+                    if laid:  # as it is on the ground
+                        s = r["p"][::max(1, int(p * 3 // 4))]
+                        s = np.concatenate([s, r["p"][-1:]])
+                        x, y = at(-s[:, 1] / (D.CELL * w.spacing) - 0.5, s[:, 0] / (D.CELL * w.spacing) - 0.5)
+                        if x.max() < -8 or y.max() < -8 or x.min() > TILE + 8 or y.min() > TILE + 8:
+                            continue
+                        line = list(zip(x.tolist(), y.tolist()))
+                    else:
+                        line = [at(*c) for c in r["cells"]]
                     if level <= 3:
                         d.line([z for c in line for z in c], fill=(40, 34, 30), width=width + 2, joint="curve")
                     d.line([z for c in line for z in c], fill=ROAD[kind], width=width, joint="curve")
@@ -203,6 +212,10 @@ def probe(w, x: float, z: float, reach: float) -> dict | None:
     if here is None:
         return None
     near = max(reach / m, 1.5)
+    laid = air.roads.get((u, v)) if air is not None and (u, v) in air.plans else None
+    if laid:
+        best = min(((float(np.hypot(r["p"][:, 0] - x, r["p"][:, 1] - z).min()), -r["kind"]) for r in laid), default=(np.inf, 0))
+        return {"roadHere": roads.KINDS[-best[1]].name} if best[0] <= max(reach, 100.0) else {}
     for kind in ("main", "local"):
         for road in here["roads"]:
             if road["kind"] == kind and (np.hypot(*(np.array(road["cells"], dtype=np.float64) - (r, c)).T) <= near).any():

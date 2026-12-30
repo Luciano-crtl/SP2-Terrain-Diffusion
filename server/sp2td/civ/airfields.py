@@ -8,6 +8,7 @@ shape() depends on the place alone, so blocks, fine units and their neighbours a
 from __future__ import annotations
 
 import json
+import struct
 import threading
 import uuid
 from collections import namedtuple
@@ -19,6 +20,7 @@ from scipy import ndimage
 from .. import drainage as D
 from ..blocks import BLOCK as SIDE
 from ..fastnoise import njit
+from . import roads as roads_
 
 VERSION = 1  # goes up when a rule changes: the airfields are chosen again and only their blocks change
 
@@ -49,6 +51,7 @@ GROW = 1.5  # native samples around the strip and the apron that are level too: 
 BANK = 4.0  # 1:4 ...
 STEEPER = (80.0, 220.0)  # ... until 80 m out, then steeper; whatever is left ends 220 m further
 REACH = 300.0
+CHUNK = 32  # native px: what is looked at together for the fine units over changed ground
 
 
 @njit(cache=True, nogil=True)
@@ -362,34 +365,42 @@ def shape(fields: list, h: np.ndarray, i0: float, j0: float, step: float, spacin
     return out
 
 
-# --- a world's airfields ---------------------------------------------------------------------------------------------------------------------
+# --- a world's airfields and roads -----------------------------------------------------------------------------------------------------------
 
 class Store:
-    """The airfields of a world's regions: a_<VERSION>_<u>_<v>.json beside the civil plans, and what they changed since the world was opened.
-    known() is what the ground follows: from publish() on, new blocks and fine units get the airfields when they are written, and apply()
-    levels those that are there already."""
+    """The airfields and roads of a world's regions: a_<VERSION>_<u>_<v>.json and t_<roads.VERSION>_<u>_<v>.bin beside the civil plans, and what
+    they changed since the world was opened. A region's come together: from publish() on, new blocks and fine units get them when they are
+    written, and apply() levels those that are there already."""
 
     def __init__(self, folder, blocks, spacing: float, digest: str, on: bool):
         self.folder, self.blocks, self.spacing, self.on = Path(folder), blocks, spacing, on
         self.lock = threading.Lock()
         self.plans: dict = {}  # region -> choose()'s result
+        self.roads: dict = {}  # region -> its roads and the stubs at its borders; before plans has the region
+        self.sites: dict = {}  # region -> choose()'s result, without roads yet
         self.wanted: set = set()  # regions the airfields' thread still has work in
         self.failed: dict = {}
         self.trouble: dict = {}  # region -> steps that met a locked file
         self.lost: dict = {}  # ground tile -> surveys that failed
         self.changes: list = []  # ("block" or "fine", a, b), in order
         self.run = uuid.uuid4().hex[:8]  # versions count from the opening of the world
-        self.returned = blocks.keep_airfields(f"{digest}|{VERSION}" if on else "none")
+        self.returned = blocks.keep_airfields(f"{digest}|{VERSION}|{roads_.VERSION}" if on else "none")
         if on:
             for p in self.folder.glob(f"a_{VERSION}_*.json"):
                 try:
                     q = json.loads(p.read_text(encoding="utf-8"))
                     for f in q["fields"]:
                         bounds(f), f["height"], f["grade"]
-                    self.plans[q["u"], q["v"]] = q
+                    k = q["u"], q["v"]
                 except (OSError, ValueError, KeyError, TypeError):
                     continue  # damaged: chosen again
-                self.wanted.add((q["u"], q["v"]))  # the last run may have ended before all its blocks were levelled
+                try:
+                    laid = roads_.unpack(self.roads_path(*k).read_bytes())
+                    self.roads[k] = laid["roads"] + laid["stubs"]
+                    self.plans[k] = q
+                except (OSError, ValueError, struct.error):
+                    self.sites[k] = q
+                self.wanted.add(k)  # the last run may have ended before all its blocks were levelled
 
     def want(self, u: int, v: int) -> None:
         if self.on and (u, v) not in self.plans and (u, v) not in self.failed:
@@ -404,55 +415,96 @@ class Store:
         with self.lock:
             return sorted(self.wanted)
 
-    def known(self, bi: int, bj: int) -> list:
-        """The airfields of the region block (bi, bj) is in: no other can touch it."""
-        p = self.plans.get((D.region_of(bi), D.region_of(bj)))
-        return p["fields"] if p else []
+    def roads_path(self, u: int, v: int) -> Path:
+        return self.folder / f"t_{roads_.VERSION}_{u}_{v}.bin"
 
-    def save(self, plan: dict) -> None:
-        path = self.folder / f"a_{VERSION}_{plan['u']}_{plan['v']}.json"
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(plan, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
-        tmp.replace(path)
+    def known(self, bi: int, bj: int) -> tuple[list, list]:
+        """The airfields and the roads of the region block (bi, bj) is in: no other's touch it, but where a road crosses its border, and there
+        both regions have the same stub."""
+        k = D.region_of(bi), D.region_of(bj)
+        p = self.plans.get(k)
+        return (p["fields"], self.roads.get(k, [])) if p else ([], [])
 
-    def shape_block(self, h: np.ndarray, bi: int, bj: int) -> np.ndarray:
-        return shape(self.known(bi, bj), h, bi * SIDE - SIDE // 2, bj * SIDE - SIDE // 2, 1.0, self.spacing)
+    def save(self, plan: dict, laid: dict | None = None) -> None:
+        """laid: roads.plan()'s result (None: no roads)."""
+        def write(path, data):
+            tmp = path.with_suffix(".tmp")
+            tmp.write_bytes(data)
+            tmp.replace(path)
+        write(self.roads_path(plan["u"], plan["v"]), roads_.pack(laid or {"u": plan["u"], "v": plan["v"], "roads": [], "stubs": []}))
+        write(self.folder / f"a_{VERSION}_{plan['u']}_{plan['v']}.json", json.dumps(plan, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
 
-    def shape_fine(self, h: np.ndarray, u: int, v: int, i0: int, j0: int, step: float) -> np.ndarray:
-        fields = self.known((i0 + SIDE // 2) // SIDE, (j0 + SIDE // 2) // SIDE)
-        return shape(fields, h, i0, j0, step, self.spacing)
+    def publish(self, plan: dict, laid: dict | None = None) -> None:
+        """Saved, and followed by everything written from now on."""
+        self.save(plan, laid)
+        k = plan["u"], plan["v"]
+        self.roads[k] = roads_.unpack(self.roads_path(*k).read_bytes()) if laid else []  # as the file has them: whoever reads it agrees
+        if laid:
+            self.roads[k] = self.roads[k]["roads"] + self.roads[k]["stubs"]
+        self.plans[k] = plan
+        self.sites.pop(k, None)
+
+    def shape_block(self, h: np.ndarray, bi: int, bj: int, levels: np.ndarray | None = None) -> np.ndarray:
+        """levels: of the block's water, with every river (None: the sea only)."""
+        fields, roads = self.known(bi, bj)
+        i0, j0 = bi * SIDE - SIDE // 2, bj * SIDE - SIDE // 2
+        h = shape(fields, h, i0, j0, 1.0, self.spacing)
+        return roads_.shape(roads, h, np.zeros_like(h) if levels is None else levels, i0, j0, 1.0, self.spacing) if roads else h
+
+    def shape_fine(self, h: np.ndarray, u: int, v: int, i0: int, j0: int, step: float, levels: np.ndarray | None = None) -> np.ndarray:
+        """levels: the unit's water levels every half px."""
+        fields, roads = self.known((i0 + SIDE // 2) // SIDE, (j0 + SIDE // 2) // SIDE)
+        h = shape(fields, h, i0, j0, step, self.spacing)
+        if not roads:
+            return h
+        if levels is None:
+            levels = np.zeros_like(h)
+        elif len(levels) != len(h):  # between two samples: the higher one
+            full = np.repeat(np.repeat(levels, 2, 0), 2, 1)[:-1, :-1]
+            full[1:-1:2] = np.maximum(full[:-2:2], full[2::2])
+            full[:, 1:-1:2] = np.maximum(full[:, :-2:2], full[:, 2::2])
+            levels = full
+        return roads_.shape(roads, h, levels, i0, j0, step, self.spacing)
+
+    def places(self, u: int, v: int) -> list:
+        """The blocks of region (u, v) its airfields and roads lie in."""
+        out = {(bi, bj) for f in self.plans[u, v]["fields"] for x0, z0, x1, z1 in [[k / self.spacing for k in bounds(f)]]
+               for bi in range(int((-z1 + SIDE // 2) // SIDE), int((-z0 + SIDE // 2) // SIDE) + 1)
+               for bj in range(int((x0 + SIDE // 2) // SIDE), int((x1 + SIDE // 2) // SIDE) + 1)}
+        return sorted(k for k in out | roads_.places(self.roads.get((u, v), []), self.spacing) if (D.region_of(k[0]), D.region_of(k[1])) == (u, v))
 
     def apply(self, u: int, v: int) -> list:
         """Levels the blocks that were there before the plan; returns them. The caller keeps others from writing blocks and fine units."""
-        out = []
-        fields = self.plans[u, v]["fields"]
-        places = {(bi, bj) for f in fields for x0, z0, x1, z1 in [[k / self.spacing for k in bounds(f)]]
-                  for bi in range(int((-z1 + SIDE // 2) // SIDE), int((-z0 + SIDE // 2) // SIDE) + 1)
-                  for bj in range(int((x0 + SIDE // 2) // SIDE), int((x1 + SIDE // 2) // SIDE) + 1)}
-        for bi, bj in sorted(places):
-            h = self.blocks.read(bi, bj)
-            if h is None:
-                continue
-            o = self.blocks.read_original(bi, bj)  # there already, but the block not levelled: the last run ended between the two
-            s = self.shape_block(h if o is None else o, bi, bj)
-            if np.array_equal(s, h):
-                continue
-            # the fine units first: a run that ends here leaves the block to the next one
-            gone = []
-            for f in fields:
-                if touches(f, bi * SIDE - SIDE // 2, bj * SIDE - SIDE // 2, SIDE, self.spacing):
-                    x0, z0, x1, z1 = (k / self.spacing for k in bounds(f))
-                    i, j = int(-z1) - 1, int(x0) - 1
-                    gone += self.blocks.drop_fine(i, j, int(-z0) + 1 - i, int(x1) + 1 - j)
-            self.changes += [("fine", *k) for k in gone]
-            self.blocks.write_shaped(bi, bj, h if o is None else o, s)
-            self.changes.append(("block", bi, bj))
-            out.append((bi, bj))
-        return out
+        return [k for k in self.places(u, v) if self.apply_block(*k)]
+
+    def apply_block(self, bi: int, bj: int) -> bool:
+        h = self.blocks.read(bi, bj)
+        if h is None:
+            return False
+        o = self.blocks.read_original(bi, bj)  # there already, but the block not levelled: the last run ended between the two
+        s = self.shape_block(h if o is None else o, bi, bj, self.blocks.read_levels(bi, bj))
+        if np.array_equal(s, h):
+            return False
+        # the fine units first: a run that ends here leaves the block to the next one
+        i0, j0 = bi * SIDE - SIDE // 2, bj * SIDE - SIDE // 2
+        gone = []
+        for f in self.known(bi, bj)[0]:
+            if touches(f, i0, j0, SIDE, self.spacing):
+                x0, z0, x1, z1 = (k / self.spacing for k in bounds(f))
+                i, j = int(-z1) - 1, int(x0) - 1
+                gone += self.blocks.drop_fine(i, j, int(-z0) + 1 - i, int(x1) + 1 - j)
+        i, j = np.nonzero(s != h)
+        for a, b in sorted(set(zip((i // CHUNK).tolist(), (j // CHUNK).tolist()))):
+            gone += self.blocks.drop_fine(i0 + a * CHUNK, j0 + b * CHUNK, CHUNK, CHUNK)
+        self.changes += [("fine", *k) for k in gone]
+        self.blocks.write_shaped(bi, bj, h if o is None else o, s)
+        self.changes.append(("block", bi, bj))
+        return True
 
     def news(self, since: int) -> dict:
         n = len(self.changes)
         new = self.changes[max(min(since, n), 0):n]
         plans = sorted(list(self.plans.items()))  # copied: the airfields' thread adds to it
         return {"run": self.run, "version": n, "regions": len(plans), "blocks": sorted({k[1:] for k in new if k[0] == "block"}),
-                "fine": sorted({k[1:] for k in new if k[0] == "fine"}), "fields": [f for _, p in plans for f in p["fields"]]}
+                "fine": sorted({k[1:] for k in new if k[0] == "fine"}), "fields": [f for _, p in plans for f in p["fields"]],
+                "folder": self.folder.name, "roads": [[*k, self.roads_path(*k).name] for k, _ in plans if self.roads.get(k)]}

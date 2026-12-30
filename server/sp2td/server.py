@@ -41,7 +41,7 @@ from urllib.parse import parse_qs, urlparse
 import numpy as np
 
 from . import autoencoder, backend_onnx, backend_torch, blocks, civ, cpu, drainage, gpu, hydrology, maptiles, migraphx, models, profiles, terrainsr, valleys
-from .civ import airfields, draw as civ_draw
+from .civ import airfields, draw as civ_draw, roads
 from .pipeline import Layout, make_pipeline_class
 from .settings import WorldSettings
 
@@ -116,7 +116,7 @@ class World:
         self.gates = hydrology.GateStore(self.hydro.folder) if self.hydro is not None else None
         self.plans = drainage.PlanStore(self.hydro.folder) if self.hydro is not None else None
         self.civ = civ.Store(Path(folder), self.digest, civil)  # settlements, roads, airport requests: not part of the key
-        self.air = airfields.Store(self.civ.folder, self.store, self.spacing, self.civ.folder.name, self.plans is not None and civil.airports > 0.0)
+        self.air = airfields.Store(self.civ.folder, self.store, self.spacing, self.civ.folder.name, self.plans is not None and (civil.airports > 0.0 or civil.roads > 0.0))
 
 
 class Server:
@@ -408,7 +408,7 @@ class Server:
                 w.store.write_water(job.bi, job.bj, levels)
                 w.store.write_all_water(job.bi, job.bj, every)
                 w.store.write_rivers(job.bi, job.bj, lines)
-            shaped = w.air.shape_block(elev, job.bi, job.bj)
+            shaped = w.air.shape_block(elev, job.bi, job.bj, levels if every is None else every)
             if shaped is elev:
                 w.store.write(job.bi, job.bj, elev)
             else:
@@ -490,7 +490,7 @@ class Server:
             raise RuntimeError("finishing the fine unit gave non-finite heights; nothing saved")
         with self.fine_lock:  # the airfields' thread holds it while it publishes them
             i0, j0 = terrainsr.origin(job.bi, job.bj)
-            h, h15 = (w.air.shape_fine(a, job.bi, job.bj, i0, j0, step) for a, step in ((h, 0.25), (h15, 0.5)))
+            h, h15 = (w.air.shape_fine(a, job.bi, job.bj, i0, j0, step, levels) for a, step in ((h, 0.25), (h15, 0.5)))
             near = {(a, b): w.store.read_fine(a, b) for a in range(job.bi - 1, job.bi + 2) for b in range(job.bj - 1, job.bj + 2)}
             worst = max(terrainsr.lean(x, lambda a, b: near[a, b] and near[a, b][k], job.bi, job.bj) for k, x in enumerate((h, h15)))
             with self.cond:
@@ -730,7 +730,8 @@ class Server:
                     raise RuntimeError("its settlements could not be planned")
                 civ_draw.request(self, w, u, v)
                 return False
-            missing = airfields.missing(w.plans, u, v) if any(p["airport"] for p in civil["settlements"]) else []
+            airports = any(p["airport"] for p in civil["settlements"])
+            missing = sorted({*(airfields.missing(w.plans, u, v) if airports else ()), *roads.surveyed(w.plans, civil, u, v)})
             if missing:
                 if any(w.air.lost.get(k, 0) >= 5 for k in missing):
                     raise RuntimeError("its ground could not be surveyed")
@@ -738,22 +739,30 @@ class Server:
                     self.block_job(w, a, b, PRIO_MAP, order=1e12, kind="survey", ttl=60.0)  # behind the map and the flight
                 return False
             t = time.perf_counter()
-            if any(p["airport"] for p in civil["settlements"]) and airfields.survey(w.plans, u, v, 1.0) is None:
+            if airports and airfields.survey(w.plans, u, v, 1.0) is None or roads.survey(w.plans, u, v, 1.0, roads.tiles(civil, u, v))[0] is None:
                 return False  # a damaged file: surveyed again
-            plan = self._choose_airfields(w, u, v, civil)
+            plan = w.air.sites.get((u, v)) or self._choose_airfields(w, u, v, civil)
+            t1 = time.perf_counter()
+            laid = roads.plan(w.layout, w.plans, civil, plan["fields"], u, v)
+            t2 = time.perf_counter()
             with self.fine_lock, self.cond:  # nothing is written meanwhile: whatever comes later follows the plan
                 if self.world is not w:
                     return True
-                w.air.save(plan)
-                w.air.plans[u, v] = plan
+                w.air.publish(plan, laid)
             f = plan["fields"]
             log.info("[AIR] region (%d,%d) of %s in %.1fs: %d airfield(s) (%s), %d without a place; cut or filled up to %.0f m, %d with one way in",
-                     u, v, w.id, time.perf_counter() - t, len(f), ", ".join(f"{sum(k['kind'] == n for k in f)} {n}" for n in airfields.TRIES),
+                     u, v, w.id, t1 - t, len(f), ", ".join(f"{sum(k['kind'] == n for k in f)} {n}" for n in airfields.TRIES),
                      len(plan["none"]), max((k["cut"] for k in f), default=0.0), sum(k["free"] != 3 for k in f))
-        with self.fine_lock, self.cond:
-            if self.world is not w:
-                return True
-            done = w.air.apply(u, v)
+            i = laid["info"]
+            log.info("[ROADS] region (%d,%d) of %s in %.1fs: %.0f km of roads (%d), %d crossing(s) of its borders; cut or filled up to %.0f m, %d steep, "
+                     "%d not on the ground's way", u, v, w.id, t2 - t1, i["km"], len(laid["roads"]), len(laid["stubs"]), i["cut"], i["steep"], i["straight"])
+        done = []
+        for k in w.air.places(u, v):  # one at a time: the flight's blocks go on in between
+            with self.fine_lock, self.cond:
+                if self.world is not w:
+                    return True
+                if w.air.apply_block(*k):
+                    done.append(k)
         if done:
             log.info("[AIR] region (%d,%d) of %s: %d block(s) made before were levelled: %s", u, v, w.id, len(done), done)
         w.map.bump()
