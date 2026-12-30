@@ -553,6 +553,21 @@ namespace SP2TerrainDiffusion.Diagnostics
             }
             foreach (object o in FrameTime("in " + v.Name)) yield return o;
             UnityEngine.Object.Destroy(boxes);
+            if (visit == 1 || visit == 5)    // what it goes to
+            {
+                yield return 1f;
+                foreach (object o in FrameTime("in " + v.Name + " without the test's boxes")) yield return o;
+                TdConfig.RoadsEnabled.Value = false;
+                yield return 3f;
+                foreach (object o in FrameTime("in " + v.Name + " without boxes and roads")) yield return o;
+                TdConfig.RoadsEnabled.Value = true;
+                yield return For(60f, () => Roads.Standing().Count > 0 && !Roads.Busy);
+                bool trees = TdConfig.TreesEnabled.Value;
+                TdConfig.TreesEnabled.Value = false;
+                yield return 3f;
+                foreach (object o in FrameTime("in " + v.Name + " without boxes and trees")) yield return o;
+                TdConfig.TreesEnabled.Value = trees;
+            }
             UnityEngine.Object.Destroy(stage.gameObject);
             stage = null;
         }

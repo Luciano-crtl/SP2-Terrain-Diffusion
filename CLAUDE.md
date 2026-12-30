@@ -842,6 +842,18 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   - Capim, flores e pedrinhas (`TreeKind.Pebble`) na área plana, fora de pavimento e prédios (`Field.Built`). `[Airports] TreeClearance` (0–3, 1).
   - Medido: 0 árvores acima das superfícies (antes 61–1225 por aeroporto); pista visível a 1500, 800 e 300 m numa rampa de 6 %; 66–69 FPS com 300 árvores por hectare.
   - Autoteste: fotos `*-in-<m>-screen.png` pela câmera do jogo e a linha `[AUTO] trees:`.
+- C6a traçado das vilas e cidades (30/12/2026): **testado no jogo pelo autoteste, sem e com TerrainSR** (Skogaset e 4 vilas; os prédios são só caixas do teste, os de verdade vêm na C6b). Servidor 0.29.0, API 19,
+  `GENERATOR` igual; `roads.VERSION` 6, `villages.VERSION` 4 (= `Villages.cs` `Version`: mudar juntos). Testes: `tests/test_villages.py` (15).
+  - `sp2td/civ/villages.py`: `lay` depois das estradas, da cidade maior à vila menor. `_Site` (onde se pode construir), `_Village` (rua, ruelas, lotes pela função, `ground` = superfície suave sob os lotes), `shape` nos
+    blocos e unidades finas. Arquivo `civ/<digest>/v_<versão>_<u>_<v>.bin`. Tipos: House, Barn, Hall, Work, Block, Depot.
+  - `cityplan.py` (`City`): ruas longas paralelas à principal, curtas a ligá-las (tipo de estrada `avenue` = 3, asfalto), pontes de até 260 m numa a cada três; prédios até ~14 andares no centro, fileiras, casas, galpões
+    na borda. Compara até 5 lugares a 500 m um do outro.
+  - `Waters`: o plano dos rios só vale nas bordas dos blocos; dentro, o rio real passa a até 1 km das células. `valleys.carve` roda no chão de 60 m e acha quase o mesmo curso (mediana 0–30 m). Prédios a mais de
+    3 m do chão planejado: 89 -> 6 de ~4400.
+  - Medido: 5 cidades com 647, 1088, 1505, 1300 e 87 prédios (Moorheim, em montanha); 26–49 s por região (antes ~20 s), na thread de menor prioridade. Ruas: 0 pontos sob o chão, degraus <= 7 cm; blocos vizinhos iguais.
+  - Sobra: em alguns blocos 10–17 % do rio real fica a mais de 150 m do previsto; Nimitinga tem um prédio à beira de um canal (62973, −19541); Langaldal tem 21 casas com o chão até 2,5 m acima do planejado (a
+    C6b deve usar o chão real e tirar as impossíveis); com TerrainSR um vão de 3,3 m sob uma rua de Skogaset; ruas de até 26 % em trechos curtos.
+  - Autoteste: `tools/autotest.sh c2-test -td-villages`.
 - Autoteste no jogo (`Diagnostics/AutoTest`, só com `-td-autotest`; desligado de outro modo): `tools/autotest.sh [mundo]` abre o SP2_ALT, voa, teleporta ao início do mundo, monta o mostruário,
   fotografa, mede (`[AUTO]`) e fecha o jogo em ~3 min; liga `LoadOnStart` do ScriptEngine só durante o teste e devolve tudo. Usa o mundo `c2-test` (cópia do New World 1). Abre na tela do usuário:
   pedir antes. Etapas novas: acrescentar passos em `Steps`.
