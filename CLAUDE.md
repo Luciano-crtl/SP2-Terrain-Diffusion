@@ -805,8 +805,8 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   - Medido no jogo (30/12, 2 rodadas): raios em todo o pavimento sem furo; a 20 m/s a altura não muda; sair pela borda, 11 cm; 64–68 FPS nos aeroportos contra 70 no início do mundo; construir um regional
     custa ~35 ms na 1ª vez, em quadros separados. Visíveis a 5 km. Não vistos: montanha, lista de locais de um mundo "Procedural only", F6 e troca de mundo, decolar e pousar, PAPI em voo, menu do mapa.
   - Autoteste: `tools/autotest.sh c2-test -td-airports` pula o mostruário e visita um aeroporto de cada tipo (raios, peças, fotos, rolagem, noite, aproximação, lista do jogo).
-- C5a/b estradas (30/12/2026): **testado no jogo pelo autoteste** (principal, vicinal e trechos altos). Servidor 0.27.0, API 17, `GENERATOR` igual. Faltam pontes, cruzamentos e
-  acesso aos aeroportos (C5c).
+- C5a/b estradas (30/12/2026): **testado no jogo pelo autoteste** (principal, vicinal e trechos altos). Servidor 0.27.0, API 17, `GENERATOR` igual. Pontes, cruzamentos e
+  acesso aos aeroportos (feitos na C5c, abaixo).
   - `sp2td/civ/roads.py`: rota da C1 refeita no chão de 60 m (`Laying`: Dijkstra num corredor, curvas, subida até 8 % na principal e 12 % na vicinal, mais onde o corte seria fundo).
     Na divisa de regiões: `stub` reto de ±300 m na altura do chão. `shape` = leito nos blocos e unidades finas (`DEEP` 0,25 m abaixo da pista). `VERSION` refaz só estradas e leitos.
     Arquivo `civ/<digest>/t_<versão>_<u>_<v>.bin`. `Store` do `airfields.py` guarda aeroportos e estradas; `/airfields` diz a pasta e os arquivos.
@@ -819,7 +819,21 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   - Sobra: 2,2 % das principais e 0,7 % das vicinais ficam > 10 m acima do chão (até ~110 m sobre ravinas), porque o bloco cava o rio mais fundo do que o plano sabe; pode ser um viaduto de 800 m sem
     pilar (New World 1, X 13, Z −49,5 km). Divisa com região ainda sem plano: degrau até ela ser planejada. Raras vicinais com até 30 % de subida.
   - Logs: servidor `[ROADS] region ...`; jogo `[ROADS] n road(s), ...`, `[ROADS] n stretch(es) built ...`.
-  - Autoteste: `tools/autotest.sh c2-test -td-roads` (ou `-td-road=<estrada>/<trecho>`, repetível). TerrainSR com estradas: não visto no jogo.
+  - Autoteste: `tools/autotest.sh c2-test -td-roads` (ou `-td-road=<estrada>/<trecho>`, repetível).
+- C5c pontes, cruzamentos e acesso aos aeroportos (30/12/2026): **testado no jogo pelo autoteste, sem e com TerrainSR** (4 trechos, também com o preset Low e com chão de 30 m só até 2 km). Servidor 0.28.0,
+  API 18, `GENERATOR` igual; `roads.VERSION` 4 (estradas e leitos refeitos, blocos não).
+  - Servidor (`roads.py`): estrada do pátio de cada aeroporto até a rede (`_access`); quem chega perto da ponta de outra termina nela (`TO_END`); trecho que corre ao lado da estrada em que entra é cortado
+    (`_beside`); rio se atravessa, não se segue (`IN_RIVER`, `BY_RIVER`). Aterro de no máximo `FILL` 18 m: mais fundo vira ponte (antes havia paredões de até 141 m). `airfields.keep`: estrada não muda o plano do aeroporto.
+  - `RoadNet`: `Joint` (T numa estrada, ou nó de pontas) e `Mouth` (a boca na outra). `RoadMesh`: alturas igualadas em 24 m, guarda-corpo de 0,8 m com colisão, pilares a cada 30 ou 60 m, muros nas cabeceiras.
+    `Foot` = chão mais baixo sob as laterais. `Build(..., settled)`: depois de 4 recusas o trecho é feito mesmo com o chão muito acima do plano.
+  - `RiverDetail.Flat`: a menos de 8 m de uma estrada o chão de 3,75/1,9 m usa os triângulos do chão de 7,5 m (a curva suave passava até 2,5 m por cima da pista). `StreamField.Lowest/Highest` incluem os 15 m.
+  - `Roads.StandNow`: o teleporte do mapa sobre uma ponte põe o avião no tabuleiro (antes caía no rio). Um trecho novo só aparece depois de conferido que o chão à vista é de 30 m ou mais fino.
+  - No jogo: 9 medições por mundo, nenhum ponto da pista sob o chão, nenhum trecho sobre chão grosso; ~11 mil raios, todos na pista; rolagem a 15 m/s sobre as pontes sem salto; FPS igual com e sem estradas
+    (diferença até 5). O único aviso `PROBLEM` (vão de 3,24 m, limite 3,2, à beira de um penhasco) é do limite do autoteste: o muro desce até o chão.
+  - Fora do jogo (escalas 0,5, 1, 2, 3, relevo ×2, chão fino simulado): chão acima da pista até 15 cm em 44 de 9,6 milhões de pontos; vãos até 0,5 m (1,5 m com relevo ×2); emendas <= 1,2 cm.
+  - Sobra: degrau de 11–16 cm entre estrada e pátio em 4 de 7 aeroportos; 5–6 cm em 3 cruzamentos (22 cm num da escala 0,5); guarda-corpo dentro de outra estrada em 1 lugar nas escalas 0,5 e 2; Dagvoll sem estrada;
+    viadutos longos ao longo de vales (6/8); `RoadsEnabled` desligado com o avião numa ponte = ele cai.
+  - Autoteste: `-td-coarse` repete tudo com Low e com chão de 30 m só até 2 km; `c2-test-sr` = cópia com TerrainSR.
 - Autoteste no jogo (`Diagnostics/AutoTest`, só com `-td-autotest`; desligado de outro modo): `tools/autotest.sh [mundo]` abre o SP2_ALT, voa, teleporta ao início do mundo, monta o mostruário,
   fotografa, mede (`[AUTO]`) e fecha o jogo em ~3 min; liga `LoadOnStart` do ScriptEngine só durante o teste e devolve tudo. Usa o mundo `c2-test` (cópia do New World 1). Abre na tela do usuário:
   pedir antes. Etapas novas: acrescentar passos em `Steps`.

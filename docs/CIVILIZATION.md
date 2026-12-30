@@ -195,7 +195,8 @@ Pista, prédios, luzes, locais de decolagem, mapa e teleporte.
   alternativa é um corte fundo; longe dos aeroportos. Na divisa entre regiões a estrada cruza em linha reta, na altura do chão, então os dois lados batem.
 - **C5b, leito e estrada no jogo:** o chão é aplainado como nos aeroportos (mundos salvos também); principal de 8 m em asfalto pintado, vicinal de 5 m em terra. Onde a margem de um
   rio fica mais alta que o plano, a estrada passa por cima dela; onde o chão some embaixo, vira um tabuleiro simples.
-- **C5c, a fazer:** pontes de verdade (guarda-corpo, pilares), cruzamentos, acesso aos aeroportos. Rios muito largos ficam sem ponte.
+- **C5c, feita em 30/12/2026:** pontes com guarda-corpo e pilares, cruzamentos, estrada até o pátio dos aeroportos. Onde o aterro passaria de 18 m a estrada vira ponte. Testada no jogo sem e com
+  TerrainSR e com o chão grosseiro do preset Low. Rios muito largos ficam sem ponte.
 
 ### C6. Vilas, cidades e campos · C7. Portos
 Planejadas em detalhe depois da C5. O controle "Villages" fica escondido até lá.
