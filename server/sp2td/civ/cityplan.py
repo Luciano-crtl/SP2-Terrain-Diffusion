@@ -16,6 +16,7 @@ LONG, SHORT = 105.0, 140.0  # m between the streets beside the main road, and be
 FLAT = 0.85  # of the city's width to its length along the main road
 BRIDGE = 260.0  # m of river and valley a street may cross
 APART = 45.0  # m between two roads that do not meet
+LEVEL = 3.0  # m the ground may fall under a depot's lot
 CORE, ROWS, DEPOTS = 0.28, 0.6, 0.68  # of the city's radius: high buildings, lower ones up to there; depots from there on
 
 
@@ -25,12 +26,13 @@ def radius(people: int) -> float:
 
 def buildings(people: int) -> int:
     """What a city with room on every side comes to, about."""
-    return int(7.0 * np.pi * FLAT * radius(people) ** 2 / (LONG * SHORT))
+    return int(13.0 * np.pi * FLAT * radius(people) ** 2 / (LONG * SHORT))
 
 
 class City(V._Village):
     def __init__(self, L, place, site, nearest, tried):
         super().__init__(L, place, site, nearest, tried)
+        self.apart = 500.0
         self.radius = radius(place["people"])
         self.want = buildings(place["people"])
         main = [k for k in self.kept if L.roads[k]["kind"] == 1]
@@ -253,25 +255,25 @@ class City(V._Village):
         special(0.0, 70.0, 62.0, None)  # a square
         for k in range(3 + int(people / 4e4)):
             special(R * (0.08 + 0.8 * k / (3 + people / 4e4)), 36.0, 44.0, (V.HALL, 18.0, 26.0, 8.0, 2 + (k == 0)))
-        # Depots on the roads out, those towards the airfield first.
+        # Depots on the roads out, those towards the airfield first; then in the outer streets, near those.
         air = [np.array([f["x"], f["z"]]) for f in self.L.fields if list(f["town"]) == list(self.p["square"])]
         old = {k for k in self.kept if k not in self.own}
-        ways = []
-        for r, n, m, side in spots:
-            k, q, s = lines[n][:3]
-            if k in old and r > DEPOTS * R:
-                p = np.array([np.interp(m, s, q[:, 0]), np.interp(m, s, q[:, 1])]) - self.at
-                ways.append((-float(p @ (air[0] - self.at)) / R / max(np.hypot(*(air[0] - self.at)), 1.0) if air else 0.0, r, n, m, side))
+        out = [(np.array([np.interp(m, lines[n][2], lines[n][1][:, 0]), np.interp(m, lines[n][2], lines[n][1][:, 1])]), lines[n][0] in old, r, n, m, side)
+               for r, n, m, side in spots if r > DEPOTS * R]
+        first = air[0] if air else next((p for p, road, *_ in out if road), out[-1][0] if out else self.at)
+        first = (first - self.at) / max(np.hypot(*(first - self.at)), 1.0)
+        ways = sorted((not road, -float((p - self.at) @ first) / R if air or not road else 0.0, r, n, m, side) for p, road, r, n, m, side in out)
         left = 5 + int(people / 1.5e4)
-        for _, r, n, m, side in sorted(ways):
-            if not left:
-                break
-            k, q, s = lines[n][:3]
-            lot = self._lot(k, q, s, m, side, 52.0, 58.0)
-            if self._free(lot, 1.2):
-                self._put(lot, V.DEPOT, self._u(34.0, 46.0), self._u(20.0, 30.0), 16.0, 1)
-                self._take(lot)
-                left -= 1
+        for wide, deep in ((52.0, 58.0), (38.0, 42.0)):
+            for *_, n, m, side in ways:
+                if not left:
+                    break
+                k, q, s = lines[n][:3]
+                lot = self._lot(k, q, s, m, side, wide, deep)
+                if self._free(lot, 1.2) and np.ptp(self.L.height(lot["corners"])) < LEVEL:
+                    self._put(lot, V.DEPOT, self._u(0.66, 0.88) * wide, self._u(0.35, 0.52) * deep, 0.27 * deep, 1)
+                    self._take(lot)
+                    left -= 1
         high = 6.0 + 8.0 * min(people / 2e5, 1.0) ** 0.5
         n = 0
         for k, q, s, a, b in lines:

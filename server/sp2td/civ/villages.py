@@ -17,7 +17,7 @@ from .. import drainage as D, valleys
 from ..blocks import BLOCK as SIDE
 from . import airfields, settle
 
-VERSION = 3  # goes up when a rule changes: the villages are laid again and only the ground under them changes
+VERSION = 4  # goes up when a rule changes: the villages are laid again and only the ground under them changes
 
 HOUSE, BARN, HALL, WORK, BLOCK, DEPOT = range(6)  # kinds of buildings; HALL: church, school or market, in the middle; WORK: what the place lives
 # on; BLOCK, DEPOT: flats, offices and warehouses of cities
@@ -224,6 +224,7 @@ class _Site:
 
 class _Village:
     def __init__(self, L, place, site, nearest, tried):
+        self.apart = ELSEWHERE
         self.L, self.p, self.nearest = L, place, nearest
         self.form = FORM[place["function"]]
         self.rng = np.random.default_rng([L.seed & 0xffffffff, 950, place["square"][0] & 0xffffffff, place["square"][1] & 0xffffffff])
@@ -274,7 +275,7 @@ class _Village:
             d = np.hypot(q[:, 0] - here[0], q[:, 1] - here[1])
             ends = np.minimum(_along(q), _along(q)[-1] - _along(q))
             for t in self.tried:
-                d = np.where(np.hypot(q[:, 0] - t[0], q[:, 1] - t[1]) < ELSEWHERE, np.inf, d)
+                d = np.where(np.hypot(q[:, 0] - t[0], q[:, 1] - t[1]) < self.apart, np.inf, d)
             ok = (d < NEAR * self.L.big) & s.good(q[:, :2]) & (np.abs(q[:, 2] - s.at(s.g, q[:, :2])) < 3.0)
             if not ok.any():
                 continue
@@ -295,7 +296,7 @@ class _Village:
             d = np.hypot(s.x0 + j * CELL - here[0], s.z0 - i * CELL - here[1])
             x = np.column_stack([(s.x0 + j * CELL).ravel(), (s.z0 - i * CELL).ravel()])
             for t in self.tried:
-                d = np.where(np.hypot(s.x0 + j * CELL - t[0], s.z0 - i * CELL - t[1]) < ELSEWHERE, np.inf, d)
+                d = np.where(np.hypot(s.x0 + j * CELL - t[0], s.z0 - i * CELL - t[1]) < self.apart, np.inf, d)
             score = np.where((d < NEAR * self.L.big) & ~s.bad & (s.open > 0.3), s.open - d / 1500.0, -np.inf)
             if look is not None:
                 score = score - np.minimum(look[0], 900.0) / 1200.0

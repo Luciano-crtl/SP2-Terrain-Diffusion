@@ -203,7 +203,9 @@ Pista, prédios, luzes, locais de decolagem, mapa e teleporte.
   estrada, as casas ficam dos dois lados. A função dá a forma: fazendas soltas com celeiro, pesca com uma rua até a água, mina com fileiras iguais perto da encosta, parada de estrada numa fila só. Cidade
   pequena ganha mais ruas, ligadas por trás. Nada em encosta forte, várzea, beira de rio encaixado, divisa de região ou perto de aeroporto.
 - O chão da vila vira uma superfície suave só debaixo dos lotes; cada casa fica sobre uma base. As ruas são estradas do tipo "street".
-- As cidades grandes ainda não têm traçado; usarão o mesmo sistema.
+- **C6a, traçado das cidades grandes:** malha de ruas largas que segue a estrada principal e o relevo, com pontes sobre rios estreitos. Centro com prédios altos, depois fileiras de 2 a 5 andares, casas na
+  borda, galpões na saída (do lado do aeroporto, quando há). Só entram ruas ligadas à malha. Onde não cabe, a cidade fica pequena: Moorheim, num fiorde, tem 94 prédios.
+- Os rios são previstos como os blocos vão desenhá-los (a escavação dos blocos roda no chão de 60 m), porque dentro do bloco o curso real se afasta até 1 km das células do plano.
 - **C6b:** casas e prédios no jogo. **C6c:** campos em volta das vilas. **C6d:** luzes à noite, peças de cada função, controle "Villages" liberado, predefinições.
 - Limites da primeira versão: sem carros nem pessoas, sem interiores, cidades menores que a população delas.
 

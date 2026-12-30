@@ -41,7 +41,7 @@ namespace SP2TerrainDiffusion.Civil
         }
 
         private static readonly string[] Functions = { "farming", "logging", "fishing", "mining", "quarrying", "trade", "roadside" };
-        private const int Version = 3, Columns = 12;
+        private const int Version = 4, Columns = 12;
         private const float Cell = 64f, Margin = 40f;    // m: Distance() looks that far
         public const float Far = Margin;
 
