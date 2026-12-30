@@ -1128,6 +1128,11 @@ namespace SP2TerrainDiffusion.Ground
             Vector3[] v = arrays.Vertices;
             Color[] col = arrays.Colors;
             Color ground = TdConfig.SkirtColor.Value, snowColour = new Color(0.9f, 0.92f, 0.95f, 1f);
+            if (QualitySettings.activeColorSpace == ColorSpace.Linear)   // unlike a material's colour, vertex colours are not converted
+            {
+                ground = ground.linear;
+                snowColour = snowColour.linear;
+            }
             float baseY = t.Go.transform.localPosition.y, snowLine = t.SnowLine;
             int vi = 0;
             for (int s = 0; s < 4; s++)

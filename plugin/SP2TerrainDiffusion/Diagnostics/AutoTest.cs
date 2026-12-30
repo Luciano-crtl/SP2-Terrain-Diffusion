@@ -436,7 +436,7 @@ namespace SP2TerrainDiffusion.Diagnostics
             yield return null;
             Shoot("96-airfield-along", new Vector3(-half - 150f, 40f, 0f), Vector3.zero);
             yield return null;
-            Shoot("97-airfield-ground", new Vector3(-half + 20f, 2f, 0f), new Vector3(0f, 1f, 0f));
+            Shoot("97-airfield-ground", new Vector3(-half + 20f, 2f + f.Grade * (20f - half), 0f), new Vector3(0f, 1f, 0f));
             yield return null;
             foreach (object o in FrameTime("over the airfield")) yield return o;
 

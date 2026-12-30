@@ -8,4 +8,5 @@ trap 'cp "$K/engine" "$C"; cp "$K/state" "$W"' EXIT
 sed -i 's/^LoadOnStart = false/LoadOnStart = true/' "$C"
 printf '{\n  "currentWorld": "%s"\n}' "${1:-c2-test}" > "$W"
 cd "$G" && timeout 1000 "./SimplePlanes 2.exe" -td-autotest > /dev/null 2>&1
-grep -a '\[AUTO\] end' "$B/LogOutput.log" || echo "the self-test did not finish"
+# LogOutput.log can lose its last lines when the game closes; the game's own log has them
+grep -a '\[AUTO\] end' "/c/Users/$USERNAME/AppData/LocalLow/Jundroo/SimplePlanes 2/Player.log" || echo "the self-test did not finish"

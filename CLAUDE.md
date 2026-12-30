@@ -769,8 +769,9 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
     de voo; "Put me on the runway" = `Teleport.PutDown`. As árvores somem enquanto está aberto. Os prefabs das ilhas ficam na memória até a cena mudar.
   - Pisos do jogo: `AsphaltTarmac`, `ConcreteBare` (DalandBase), `Asphalt`, `ConcreteBareLight` (KunimitsuBase); 9 m por repetição.
   - Logs: `[SHOW] loaded <prefab> in n ms`, uma linha por peça (`PROBLEM:` = falhou), `[SHOW] pieces: n tried, n fine`.
-  - `WW2_Hangar2` saiu quase preto numa foto de sol baixo; voltou à lista em 30/12 porque o usuário o vê normal (conferir de dia no próximo autoteste). `Hangar_2` fica sobre um bloco de 4,9 m, enterrado por `Sink`. `Facade_A_01` traz dois andares por módulo. Casas sem porta: resolver na C6.
-- C3 sítio e terreno dos aeroportos (30/12/2026): **servidor testado com o modelo e na CPU; plugin só compilado, nada visto no jogo**. Servidor 0.26.0, API 16, `GENERATOR` igual. 102 testes
+  - `WW2_Hangar2` saiu quase preto numa foto de sol baixo; voltou à lista em 30/12 a pedido do usuário; de dia está normal. `Hangar_2` fica sobre um bloco de 4,9 m, enterrado por `Sink`. `Facade_A_01` traz dois andares por módulo. Casas sem porta: resolver na C6.
+- C3 sítio e terreno dos aeroportos (30/12/2026): **servidor testado com o modelo; no jogo pelo autoteste** (Skogaset, regional: 755 raios na pista, erro médio 1,1 cm, máx. 3,2 cm; empurrado a 20 m/s,
+  altura 2,48–2,52 m; 68 FPS). Sem ver: vegetação fora da pista (a câmera do teste não desenha o instanciador), chão de 7,5 m no jogo, o mapa, decolar e pousar. Servidor 0.26.0, API 16, `GENERATOR` igual. 102 testes
   (`tests/test_airfields.py`). Não há construção nem pavimento ainda (C4): só o chão plano.
   - `sp2td/civ/airfields.py`: `choose` (até 15 km do lugar que pediu; regional 1500/1200 m, local 900, terra 600, montanha 450; cai para o tipo menor se não cabe), `shape` (o terreno: plano inclinado só
     ao longo da pista; taludes 1:4 que terminam a 300 m), `Store`. `VERSION` refaz a escolha. Arquivos: `hydro/<digest>/s_a_b.npz` (chão de 60 m), `civ/<digest>/a_1_u_v.json`,
@@ -786,7 +787,8 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
     logo depois. Custo extra num mundo novo estimado em ~2 s (0,06 s por ladrilho de chão); não comparado com uma rodada sem aeroportos.
   - Visto de passagem: no New World 1, 13 emendas entre blocos salvos com horas de diferença divergem até 2,3 m, sem aeroporto; causa não investigada.
   - Logs: servidor `[AIR] region (u,v) ...`; jogo `[AIR] n airfield(s): ...`, `[AIR] ground levelled for airfields read again ...`.
-  - O autoteste vai ao aeroporto mais próximo, mede a pista por raios e empurra o avião a 20 m/s (essa parte ainda não rodou).
+  - O autoteste vai ao aeroporto mais próximo, mede a pista por raios e empurra o avião a 20 m/s. O fim do teste está no Player.log: o LogOutput.log perde as últimas linhas.
+  - Riscas claras nas divisas dos tiles (fotos de 30/12): a cor por vértice das saias ia sem converter para linear (0,33 aparecia como 0,61). Corrigido, **só compilado**.
 - Autoteste no jogo (`Diagnostics/AutoTest`, só com `-td-autotest`; desligado de outro modo): `tools/autotest.sh [mundo]` abre o SP2_ALT, voa, teleporta ao início do mundo, monta o mostruário,
   fotografa, mede (`[AUTO]`) e fecha o jogo em ~3 min; liga `LoadOnStart` do ScriptEngine só durante o teste e devolve tudo. Usa o mundo `c2-test` (cópia do New World 1). Abre na tela do usuário:
   pedir antes. Etapas novas: acrescentar passos em `Steps`.

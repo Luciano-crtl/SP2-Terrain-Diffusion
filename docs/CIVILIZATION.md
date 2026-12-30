@@ -182,7 +182,7 @@ Botão no painel de voo, como o das plantas: pista de teste, prédios de aeropor
 ### C3. Sítio e terreno do aeroporto
 Avaliação de pistas, escolha final, terreno aplainado nos blocos e no chão fino, mundos salvos.
 - Pronto quando: a pista não passa de 5 cm do perfil planejado em 30 e 7,5 m; emendas entre blocos iguais; blocos sem aeroporto idênticos byte a byte.
-- Feita em 30/12/2026 (servidor com o modelo; no jogo ainda não vista). Código: `civ/airfields.py`, `Civil/Airfields.cs`. Diferenças do plano: em vez de notas, cada região
+- Feita em 30/12/2026 (servidor com o modelo; no jogo pelo autoteste, sem decolar nem pousar). Código: `civ/airfields.py`, `Civil/Airfields.cs`. Diferenças do plano: em vez de notas, cada região
   guarda o chão de 30 m em média de 60 m (~5 MB); os blocos nunca esperam o aeroporto, são aplainados depois, e o chão gerado fica guardado em `o_bi_bj.f32`.
 
 ### C4. Aeroporto completo
