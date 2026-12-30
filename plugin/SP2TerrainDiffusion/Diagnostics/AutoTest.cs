@@ -424,6 +424,11 @@ namespace SP2TerrainDiffusion.Diagnostics
             List<RoadNet.Chunk> near = net.Chunks.Where(disk).OrderBy(c => (c.X - here.x) * (c.X - here.x) + (c.Z - here.z) * (c.Z - here.z)).ToList();
             Log.Info("[AUTO] roads: " + Roads.Status + "; " + near.Count + " stretches with their ground on the disk");
             int visit = 0;
+            string[] asked = Environment.GetCommandLineArgs().Where(a => a.StartsWith("-td-road=", StringComparison.Ordinal)).Select(a => a.Substring(9)).ToArray();   // way/stretch
+            foreach (string a in asked)
+                foreach (RoadNet.Chunk c in net.Chunks.Where(c => c.Way + "/" + c.Index == a).ToList())
+                    foreach (object o in Drive(c, ++visit)) yield return o;
+            if (asked.Length > 0) yield break;
             foreach (bool main in new[] { true, false })
             {
                 List<RoadNet.Chunk> some = near.Where(c => net.Ways[c.Way].Main == main && c.To - c.From > 300f).ToList();

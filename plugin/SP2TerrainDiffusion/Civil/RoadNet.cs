@@ -130,8 +130,10 @@ namespace SP2TerrainDiffusion.Civil
                     w.X[k] = x0 + BitConverter.ToSingle(data, at);
                     w.Z[k] = z0 + BitConverter.ToSingle(data, at + 4);
                     w.Y[k] = BitConverter.ToSingle(data, at + 8);
+                    if (!(Math.Abs(w.X[k]) < 1e9 && Math.Abs(w.Z[k]) < 1e9 && Math.Abs(w.Y[k]) < 1e6)) throw new FormatException("a damaged file of roads");
                     if (k > 0) s += Math.Sqrt((w.X[k] - w.X[k - 1]) * (w.X[k] - w.X[k - 1]) + (w.Z[k] - w.Z[k - 1]) * (w.Z[k] - w.Z[k - 1]));
                     w.S[k] = (float)s;
+                    if (k > 0 && !(w.S[k] - w.S[k - 1] < 1e4f)) throw new FormatException("a damaged file of roads");
                 }
                 ways.Add(w);
             }

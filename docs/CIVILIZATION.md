@@ -190,8 +190,15 @@ Pista, prédios, luzes, locais de decolagem, mapa e teleporte.
 - Pronto quando: decolar, pousar e taxiar sem salto; custo por aeroporto medido em FPS; F6 e troca de mundo sem sobras.
 - **Primeira versão para os testers.**
 
-### C5. Estradas e pontes · C6. Vilas, cidades e campos · C7. Portos
-Planejadas em detalhe depois da C4. Os controles "Roads" e "Villages" ficam escondidos até lá; "Airports" aparece na C4.
+### C5. Estradas e pontes
+- **C5a, traçado:** a rota de 240 m é refeita no chão de 60 m/30 m dentro de um corredor, em curvas; até 8 % (principal) e 12 % (vicinal) de subida, um pouco mais onde a
+  alternativa é um corte fundo; longe dos aeroportos. Na divisa entre regiões a estrada cruza em linha reta, na altura do chão, então os dois lados batem.
+- **C5b, leito e estrada no jogo:** o chão é aplainado como nos aeroportos (mundos salvos também); principal de 8 m em asfalto pintado, vicinal de 5 m em terra. Onde a margem de um
+  rio fica mais alta que o plano, a estrada passa por cima dela; onde o chão some embaixo, vira um tabuleiro simples.
+- **C5c, a fazer:** pontes de verdade (guarda-corpo, pilares), cruzamentos, acesso aos aeroportos. Rios muito largos ficam sem ponte.
+
+### C6. Vilas, cidades e campos · C7. Portos
+Planejadas em detalhe depois da C5. O controle "Villages" fica escondido até lá.
 
 ## 8. Bateria de testes (subagente Sonnet 5.6)
 

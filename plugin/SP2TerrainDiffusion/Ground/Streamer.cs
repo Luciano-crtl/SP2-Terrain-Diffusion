@@ -699,6 +699,16 @@ namespace SP2TerrainDiffusion.Ground
             }
         }
 
+        // Roads came: the finest river ground made without them is rough where they lie.
+        public void RoadsChanged()
+        {
+            List<Node> old = details.Keys.Where(n => Civil.Roads.Touches(n.XMin, n.ZMin, n.Size)).ToList();
+            if (old.Count == 0) return;
+            foreach (Node n in old) details.TryRemove(n, out _);   // not recycled: a worker may read it
+            HashSet<Node> which = new HashSet<Node>(old);
+            Redraw(which.Contains);
+        }
+
         private void CollectReadAgain()
         {
             if (readAgain.Count == 0) return;

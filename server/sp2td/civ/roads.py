@@ -20,7 +20,7 @@ from ..blocks import BLOCK as SIDE
 from ..fastnoise import njit
 from . import airfields
 
-VERSION = 1  # goes up when a rule changes: the roads are laid again and only the ground under them changes
+VERSION = 2  # goes up when a rule changes: the roads are laid again and only the ground under them changes
 
 # half: of the pavement, m; grade: wanted at most; steep: where it saves deep cuts (more only where the two ends leave no choice); smooth: m,
 # of the curves; bend: radius at least, m
@@ -43,6 +43,7 @@ MEET = 700.0  # m around the place where a road should meet another: anywhere th
 AIRFIELD = 160.0  # m from an airfield's level ground
 OVER_WATER = 2.5  # m over a river's 240 m floor
 LOWEST = 2.5  # m over the sea: low land behind the coast may lie under it
+NEXT = 3  # samples along a block's edge in which its water is looked for
 BESIDE, DRY = 3.0, 1.0  # m over the water: ground up to BESIDE is never filled, and none is cut lower than DRY
 
 # what is tried for a road: m to each side of its 240 m way; what each metre over 80 % of its grade costs; the smoothing of its curves. The rest only
@@ -612,11 +613,12 @@ def _near(p, half, i0, j0, step, spacing, reach, far, lev, turn):
 @njit(cache=True, nogil=True)
 def _bed(h, level, far, lev, turn, m, banks, steeper):
     changed = False
+    before = h.copy()
     for i in range(h.shape[0]):
         for j in range(h.shape[1]):
             if far[i, j] == np.inf:
                 continue
-            old, water = float(h[i, j]), max(float(level[i, j]), 0.0)
+            old, water, painted = float(h[i, j]), max(float(level[i, j]), 0.0), level[i, j] > 0.0
             if old <= water:
                 continue
             out = far[i, j] - m * turn[i, j]  # every corner of a cell the pavement touches lies on the bed
@@ -627,8 +629,19 @@ def _bed(h, level, far, lev, turn, m, banks, steeper):
                     continue
                 most = out / BANK / (1.0 - max(over, 0.0))
                 new = min(max(old, new - most), new + most)
+            rows, columns = i == 0 or i == h.shape[0] - 1, j == 0 or j == h.shape[1] - 1
+            if rows or columns:
+                # On its edge the next block must come to the same: they agree on the water, but not on the levels painted under the banks.
+                water, painted = 0.0, False
+                reach = 0 if rows and columns else NEXT
+                for k in range(-reach, reach + 1):
+                    for a, b in ((i, j + k), (i + k, j)):
+                        if (a == i and not rows and k != 0) or (b == j and not columns and k != 0):
+                            continue
+                        if 0 <= a < h.shape[0] and 0 <= b < h.shape[1] and before[a, b] < level[a, b] and level[a, b] > water:
+                            water, painted = float(level[a, b]), True
             new = max(new, min(old, water + DRY))
-            if new > old and level[i, j] > 0.0 and old < water + BESIDE:
+            if new > old and painted and old < water + BESIDE:
                 continue
             new = np.float32(new)
             if new != h[i, j]:

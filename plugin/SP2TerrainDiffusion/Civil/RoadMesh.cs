@@ -9,9 +9,9 @@ namespace SP2TerrainDiffusion.Civil
     internal sealed class RoadMesh
     {
         public const int Dark = 0, White = 1, Yellow = 2, Dirt = 3, Concrete = 4, Parts = 5;
-        public const float Over = 0.12f;           // m over the ground at least
+        public const float Over = 0.12f, OverWater = 2.5f;   // m over the ground and over water at least
         private const float Bin = 5f, Beside = 240f, Climb = 0.08f;   // the ground is looked at every Bin m, so far past the ends that neighbours agree
-        private const float Ramp = 0.9f, Drop = 0.4f, Deck = 2.5f, Thick = 1.1f, Tile = 9f;
+        private const float Ramp = 0.9f, Drop = 0.4f, Deck = 2.5f, Thick = 1.1f;
 
         public readonly List<float> Vertices = new List<float>(), Uvs = new List<float>();
         public readonly List<int>[] Triangles = Enumerable.Range(0, Parts).Select(k => new List<int>()).ToArray();
@@ -25,16 +25,16 @@ namespace SP2TerrainDiffusion.Civil
         private float[] lift, low;                 // per bin: how much over the plan; the lowest ground at its edges
         private float first;                       // m along the way of bin 0
 
-        // lowest, highest: of the grounds in memory there (30 m, 7.5 m), NaN where it is not in memory. Null when ground under the stretch is not there, or not levelled for it yet.
-        public static RoadMesh Build(RoadNet net, RoadNet.Chunk c, Func<double, double, float> lowest, Func<double, double, float> highest)
+        // water: its level, -infinity where there is none. lowest, highest: of the grounds in memory there (30 m, 7.5 m), NaN where it is not in memory. Null when ground under the stretch is not there, or not levelled for it yet.
+        public static RoadMesh Build(RoadNet net, RoadNet.Chunk c, Func<double, double, float> lowest, Func<double, double, float> highest, Func<double, double, float> water)
         {
             RoadMesh m = new RoadMesh { way = net.Ways[c.Way], chunk = c };
-            if (!m.Look(lowest, highest)) return null;
+            if (!m.Look(lowest, highest, water)) return null;
             m.Surface();
             return m;
         }
 
-        private bool Look(Func<double, double, float> lowest, Func<double, double, float> highest)
+        private bool Look(Func<double, double, float> lowest, Func<double, double, float> highest, Func<double, double, float> water)
         {
             first = Math.Max(0f, chunk.From - Beside);
             float last = Math.Min(way.Length, chunk.To + Beside);
@@ -57,7 +57,8 @@ namespace SP2TerrainDiffusion.Civil
                         Incomplete = true;
                         continue;
                     }
-                    top = Math.Max(top, g);
+                    float w = water(x + off * dz, z - off * dx);
+                    top = Math.Max(top, w > g - 0.05f ? w + OverWater - Over : g);
                     bottom = Math.Min(bottom, lowest(x + off * dz, z - off * dx));
                 }
                 lift[k] = Math.Max(0f, top + Over - y);
@@ -187,8 +188,9 @@ namespace SP2TerrainDiffusion.Civil
             Vertices.Add(x);
             Vertices.Add(y);
             Vertices.Add(z);
-            Uvs.Add(u / Tile);
-            Uvs.Add((v - chunk.From) / Tile);
+            float tile = way.Main ? 9f : 3f;   // m the picture covers; smaller, the stones of the country roads are gravel
+            Uvs.Add(u / tile);
+            Uvs.Add((v - chunk.From) / tile);
         }
 
         private static void Quad(List<int> to, int a, int b, int c, int d)

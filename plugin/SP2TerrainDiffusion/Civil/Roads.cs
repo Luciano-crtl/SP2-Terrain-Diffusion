@@ -26,12 +26,12 @@ namespace SP2TerrainDiffusion.Civil
             public RoadMesh Made;
             public Task<RoadMesh> Making;
             public double Ground = double.NaN, MakingFrom;   // what the ground was like that it is made for
-            public float Distance;
+            public float Distance, NotBefore;
         }
 
         public static volatile RoadNet Net = RoadNet.Empty;    // replaced as a whole: read by the workers
         public static int Version { get; private set; }
-        public static bool Reading => reading != null;
+        public static bool Reading => reading != null && !stopped;
 
         private static readonly Dictionary<int, Stretch> stretches = new Dictionary<int, Stretch>();
         private static readonly List<int> gone = new List<int>();
@@ -60,7 +60,7 @@ namespace SP2TerrainDiffusion.Civil
         {
             files.Sort(StringComparer.Ordinal);
             string now = folder + "|" + string.Join("|", files);
-            if (now == known || reading != null) return;
+            if (now == known || reading != null || stopped) return;
             known = now;
             string dir = Path.Combine(WorldStore.FolderOf(world), "civ", folder);
             reading = Task.Run(() => new RoadNet(files.SelectMany(f => RoadNet.Read(File.ReadAllBytes(Path.Combine(dir, f)))).ToList()));
@@ -77,11 +77,33 @@ namespace SP2TerrainDiffusion.Civil
                 known = "";   // the next answer of the server asks again
                 return;
             }
+            RoadNet old = Net;
             Net = job.Result;
             Version++;
-            Drop();
+            Keep(old);
             Log.Info("[ROADS] " + Net.Ways.Count + " road(s), " + N(Net.Km) + " km, " + Net.Chunks.Count + " stretches");
         }
+
+        // Another region's roads came: the stretches that stand go on standing, under their new numbers.
+        private static void Keep(RoadNet old)
+        {
+            Dictionary<Vector4, int> now = new Dictionary<Vector4, int>();
+            for (int k = 0; k < Net.Chunks.Count; k++) now[Place(Net.Chunks[k])] = k;
+            List<Stretch> all = stretches.Values.ToList();
+            stretches.Clear();
+            foreach (Stretch s in all)
+            {
+                if (now.TryGetValue(Place(old.Chunks[s.Chunk]), out int k) && !stretches.ContainsKey(k) && Net.Ways[Net.Chunks[k].Way].Main == old.Ways[old.Chunks[s.Chunk].Way].Main)
+                {
+                    s.Chunk = k;
+                    stretches[k] = s;
+                }
+                else Free(s);
+            }
+            nextLook = 0f;
+        }
+
+        private static Vector4 Place(RoadNet.Chunk c) => new Vector4(c.X, c.Y, c.Z, c.To - c.From);
 
         // The road at the place or less than `beside` m from its edge.
         public static bool On(float x, float z, float beside) => Net.Near(x, z, beside);
@@ -111,6 +133,7 @@ namespace SP2TerrainDiffusion.Civil
                 {
                     seen = Version;
                     ground.Sharpen();
+                    ground.RoadsChanged();
                 }
                 if (Time.unscaledTime >= nextLook)
                 {
@@ -152,7 +175,7 @@ namespace SP2TerrainDiffusion.Civil
                 bool drawn = s.Root != null && Drawn(ground, net, c);
                 if (s.Root != null && s.Root.activeSelf != drawn) s.Root.SetActive(drawn);
                 if (s.Root != null) Tyres(s);
-                if (s.Making != null || making >= Workers) continue;
+                if (s.Making != null || making >= Workers || Time.unscaledTime < s.NotBefore) continue;
                 double like = Like(field, net, c);
                 if (like.Equals(s.Ground)) continue;       // NaN too: no ground there yet
                 if (double.IsNaN(like)) continue;
@@ -160,7 +183,8 @@ namespace SP2TerrainDiffusion.Civil
                 if (s.Root != null && aircraft.HasValue && new Vector2(aircraft.Value.x - c.X, aircraft.Value.z - c.Z).magnitude < RoadNet.ChunkLength &&
                     aircraft.Value.y - field.Height(aircraft.Value.x, aircraft.Value.z) < 30f) continue;
                 s.MakingFrom = like;
-                s.Making = Task.Run(() => RoadMesh.Build(net, c, field.Lowest, field.Highest));
+                RoadWater water = Water(ground);
+                s.Making = Task.Run(() => RoadMesh.Build(net, c, field.Lowest, field.Highest, water.Level));
                 making++;
             }
         }
@@ -180,12 +204,31 @@ namespace SP2TerrainDiffusion.Civil
         private static double Like(StreamField field, RoadNet net, RoadNet.Chunk c)
         {
             double sum = 0.0;
+            RoadNet.Way way = net.Ways[c.Way];
             for (int k = 0; k <= 8; k++)
             {
-                net.Ways[c.Way].At(Mathf.Lerp(c.From, c.To, k / 8f), out double x, out double z, out float y, out float dx, out float dz);
+                way.At(Mathf.Lerp(c.From, c.To, k / 8f), out double x, out double z, out float y, out float dx, out float dz);
                 sum = 1.7 * sum + field.Lowest(x, z) + 3.1 * field.Highest(x, z);
             }
+            // The ground past its ends counts too (the next stretch must agree), but may be missing.
+            for (int k = -2; k <= 2; k++)
+            {
+                float s = k < 0 ? c.From + 115f * k : c.To + 115f * k;
+                if (k == 0 || s < 0f || s > way.Length) continue;
+                way.At(s, out double x, out double z, out float y, out float dx, out float dz);
+                float h = field.Highest(x, z);
+                sum = 1.7 * sum + (float.IsNaN(h) ? -1.0 : h);
+            }
             return sum;
+        }
+
+        private static RoadWater waters;
+
+        private static RoadWater Water(Streamer ground)
+        {
+            string folder = Path.Combine(WorldStore.FolderOf(TdFlight.World.Id), "blocks");
+            if (waters == null || waters.Folder != folder) waters = new RoadWater(folder);
+            return waters;
         }
 
         // One finished stretch a frame.
@@ -199,8 +242,10 @@ namespace SP2TerrainDiffusion.Civil
                 s.Ground = s.MakingFrom;
                 if (job.IsFaulted) throw job.Exception.GetBaseException();
                 RoadMesh m = job.Result;
-                if (m == null)       // its ground is not levelled yet
+                if (m == null)       // its ground is not levelled yet, or not all there
                 {
+                    s.Ground = double.NaN;
+                    s.NotBefore = Time.unscaledTime + 3f;
                     Free(s);
                     continue;
                 }
@@ -343,6 +388,7 @@ namespace SP2TerrainDiffusion.Civil
             seen = -1;
             built = 0;
             worstMs = 0.0;
+            waters = null;
         }
 
         private static string N(float v) => v.ToString("0.#", CultureInfo.InvariantCulture);

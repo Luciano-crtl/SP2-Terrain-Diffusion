@@ -225,7 +225,7 @@ namespace SP2TerrainDiffusion.Ui
         private void BuildCivilization()
         {
             builder.Header("Civilization");
-            builder.Note("", "So far these are only a plan on the map (key M, Civilization). Nothing is built in the world yet, and changing them does not generate the terrain again.");
+            builder.Note("", "Airports and roads stand in the world; towns and villages are only names on the map so far (key M, Civilization). Changing these does not generate the terrain again: the ground under runways and roads is levelled again.");
             Slide("Airports", "How many places ask for an airport: regional and local ones for cities and towns, dirt and mountain strips for villages. 0 = none.",
                 WorldLimits.AirportDensity, draft.AirportDensity, DensityText, x => draft.AirportDensity = x);
             Slide("Roads", "Roads between the cities and to the villages. Less = remote villages stay without one. 0 = none.",
