@@ -4,6 +4,7 @@ using System.Linq;
 using System.Reflection;
 using Assets.Scripts.Environment;
 using Assets.Scripts.Flight.WorldObjects.Structures;
+using SP2TerrainDiffusion.Ground;
 using UnityEngine;
 
 namespace SP2TerrainDiffusion.Civil
@@ -249,6 +250,24 @@ namespace SP2TerrainDiffusion.Civil
             foreach (Material m in mended.Values)
                 if (m != null) UnityEngine.Object.Destroy(m);
             mended.Clear();
+        }
+
+        // The game's ground picture on a plain material (no mirror in it); the caller's to destroy.
+        public static Material Earth(Material from, string layer)
+        {
+            TerrainLayer l = TerrainLook.Layers?.FirstOrDefault(t => t.name.IndexOf(layer, StringComparison.OrdinalIgnoreCase) >= 0);
+            if (from == null || l == null || l.diffuseTexture == null)
+            {
+                Log.Info("[SHOW] no ground picture " + layer + "; there are: " + (TerrainLook.Layers != null ? string.Join(", ", TerrainLook.Layers.Select(t => t.name)) : "none"));
+                return null;
+            }
+            Material m = new Material(from) { name = "SP2TD " + layer };
+            m.SetTexture("_BaseMap", l.diffuseTexture);
+            if (l.normalMapTexture != null) m.SetTexture("_BumpMap", l.normalMapTexture);
+            m.SetTexture("_OcclusionMap", null);
+            m.SetColor("_BaseColor", Color.white);
+            m.SetFloat("_Smoothness", 0f);
+            return m;
         }
 
         // The first material of that name in a prefab.

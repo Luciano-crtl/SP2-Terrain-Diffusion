@@ -1,7 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Assets.Scripts.Flight.StartLocations;
 using Assets.Scripts.Settings;
+using SP2TerrainDiffusion.Civil;
+using SP2TerrainDiffusion.Ground;
+using SP2TerrainDiffusion.Worlds;
 using UnityEngine;
 
 namespace SP2TerrainDiffusion.Maps
@@ -64,6 +68,59 @@ namespace SP2TerrainDiffusion.Maps
             Log.Info("[MAP] procedural-only: " + mapId + " registered " + count + " start location(s) (" + added + " new, " + updated +
                      " updated) at (" + (ground.x / 1000f).ToString("0.0") + ", " + (ground.z / 1000f).ToString("0.0") + ") km, " +
                      ground.y.ToString("0") + " m, heading " + heading.ToString("0") + "; selected: " + (map != null && map.SelectedLocationId != null ? map.SelectedLocationId : "first"));
+        }
+
+        // ---- airports (after a flight that knew them) ------------------------------------------------------------------------------------
+
+        private const string AirportPrefix = "td-airport-";
+
+        // The runways of the airfields nearest to the world's start whose ground is on the disk. In memory only, straight into the map's list: the
+        // game's way to register a location keeps a second list that nothing can be taken out of.
+        public static void Airports(string mapId, WorldDefinition world, Airfields.Field[] fields, Vector3 start)
+        {
+            MapStartingLocations map = Assets.Scripts.Game.Instance.Settings.Cloud.Locations.GetAvailableLocations(mapId);
+            if (map == null) return;
+            int gone = map.StartingLocations.RemoveAll(l => l.Id != null && l.Id.StartsWith(AirportPrefix, System.StringComparison.Ordinal));
+            int most = TdConfig.AirportsEnabled.Value ? TdConfig.AirportStartLocations.Value : 0, places = 0, n = 0;
+            foreach (Airfields.Field f in fields.OrderBy(a => a.Distance(start.x, start.z)))
+            {
+                if (n >= most) break;
+                if (!OnDisk(world, f)) continue;
+                n++;
+                int one, other;
+                AirportPlan.Numbers(f.Heading, out one, out other);
+                foreach (bool along in new[] { true, false })
+                {
+                    if ((f.Free & (along ? 1 : 2)) == 0) continue;   // no way out over that end
+                    Vector2 at = f.At((along ? 1f : -1f) * (WorldMap.Teleport.StartIn - 0.5f * f.Length), 0f);
+                    map.StartingLocations.Add(new StartLocationData(AirportPrefix + f.Id + (along ? "-a" : "-b"), f.Name + ", runway " + (along ? one : other).ToString("00"),
+                        f.Kind == "dirt" || f.Kind == "mountain" ? "Dirt strip, " + f.Length.ToString("0") + " m" : "Airport, " + f.Length.ToString("0") + " m", StartLocationType.Default,
+                        new Vector3(at.x, f.HeightAt(at.x, at.y) + 2f, at.y), new Vector3(0f, f.Heading + (along ? 0f : 180f), 0f), Vector3.zero, true)
+                    {
+                        DistributionAxis = Vector3.forward,   // several aircraft: one behind the other
+                        MaxDistributionAmount = 30f,
+                    });
+                    places++;
+                }
+            }
+            if (places > 0 || gone > 0) Log.Info("[MAP] " + places + " runway(s) of " + n + " airport(s) among the start locations");
+        }
+
+        public static bool OnDisk(WorldDefinition world, Airfields.Field f)
+        {
+            string blocks = System.IO.Path.Combine(WorldStore.FolderOf(world.Id), "blocks");
+            foreach (float along in new[] { -0.5f * f.Length, 0.5f * f.Length })
+            {
+                int bi, bj;
+                Vector2 p = f.At(along, 0f);
+                for (int dx = -1; dx <= 1; dx += 2)
+                for (int dz = -1; dz <= 1; dz += 2)
+                {
+                    BlockTerrain.BlockOf(p.x + dx * 400f, p.y + dz * 400f, out bi, out bj);
+                    if (!System.IO.File.Exists(System.IO.Path.Combine(blocks, "b_" + bi + "_" + bj + ".f32"))) return false;
+                }
+            }
+            return true;
         }
 
         private static StartLocationData Find(MapStartingLocations map, string id)

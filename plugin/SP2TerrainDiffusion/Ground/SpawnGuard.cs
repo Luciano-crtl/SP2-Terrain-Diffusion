@@ -2,6 +2,7 @@ using System;
 using Assets.Scripts.Flight;
 using Assets.Scripts.Flight.StartLocations;
 using HarmonyLib;
+using UnityEngine;
 
 namespace SP2TerrainDiffusion.Ground
 {
@@ -11,12 +12,14 @@ namespace SP2TerrainDiffusion.Ground
     [HarmonyPatch(typeof(PositionUtility), "PositionAtLocationInternal")]
     internal static class SpawnGuard
     {
-        private static void Prefix(StartLocation startLocation)
+        // floatOriginToLocation: the world is centred there, so this is the player (not another aircraft).
+        private static void Prefix(StartLocation startLocation, bool floatOriginToLocation)
         {
             try
             {
                 if (startLocation == null || !TdFlight.IsActive) return;
-                TdFlight.EnsureAround(startLocation.Position, TdConfig.SpawnGuardRadius.Value);
+                bool onGround = startLocation.StartOnGround ?? (startLocation.Flags.HasFlag(StartLocationFlags.IsRunwayTakeoff) || startLocation.Velocity == Vector3.zero);
+                TdFlight.EnsureAround(startLocation.Position, TdConfig.SpawnGuardRadius.Value, onGround && floatOriginToLocation);
                 Log.Debug("[SPAWN] terrain ensured around " + startLocation.Position);
             }
             catch (Exception e)

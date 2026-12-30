@@ -60,6 +60,8 @@ namespace SP2TerrainDiffusion.Flow
                     // The start locations must exist before the flight scene asks for the map's list.
                     TdMap map = new TdMap(world);
                     StartLocations.Register(map.MapId, world.Name, map.StartPoint, map.StartHeading);
+                    BlockTerrain.UseScale(world.HorizontalScale);
+                    StartLocations.Airports(map.MapId, world, map.Spawn != null ? Civil.Airfields.Remembered(world) : new Civil.Airfields.Field[0], map.StartPoint);
                     if (map.Spawn != null) Log.Info("[FLOW] '" + world.Name + "' starts at " + map.Spawn.Text + " (" + map.Spawn.Kind + ")");
                     else Log.Info("[FLOW] '" + world.Name + "': " + map.NoSpawnReason + " - flying on the test island (let the pre-generation find a start first)");
                     // The game puts the default map back when it finds no level (first flight of a session): give it the same

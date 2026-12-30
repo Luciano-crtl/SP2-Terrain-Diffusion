@@ -84,6 +84,7 @@ namespace SP2TerrainDiffusion.Ui
                     BuildGenerator();
                     BuildDistances();
                     BuildTrees();
+                    BuildAirports();
                     BuildPieces();
                 }
             }
@@ -363,6 +364,14 @@ namespace SP2TerrainDiffusion.Ui
             {
                 new KeyValuePair<string, Action>("Show / hide the game's plant models", TreeShow.Toggle),
             });
+        }
+
+        private void BuildAirports()
+        {
+            builder.Header("Airports");
+            builder.Toggle("Airports", "Runways, buildings and lights on the ground levelled for them. On the map (Civilization) a right click on one takes you there.",
+                           TdConfig.AirportsEnabled.Value, x => TdConfig.AirportsEnabled.Value = x);
+            Live("Airports", () => Civil.Airports.Status);
         }
 
         private void BuildPieces()

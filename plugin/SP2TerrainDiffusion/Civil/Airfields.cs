@@ -26,6 +26,16 @@ namespace SP2TerrainDiffusion.Civil
 
             public float HeightAt(float x, float z) => Height + Grade * ((x - X) * Along.x + (z - Z) * Along.y);
 
+            // The place `along` m up the heading from the runway's middle and `right` m to its right.
+            public Vector2 At(float along, float right) => new Vector2(X + along * Along.x + right * Along.y, Z + along * Along.y - right * Along.x);
+
+            // To the runway's middle line.
+            public float Distance(float x, float z)
+            {
+                float dx = x - X, dz = z - Z, u = dx * Along.x + dz * Along.y;
+                return (new Vector2(dx, dz) - Mathf.Clamp(u, -0.5f * Length, 0.5f * Length) * Along).magnitude;
+            }
+
             public bool On(float x, float z)
             {
                 float dx = x - X, dz = z - Z;
@@ -49,12 +59,14 @@ namespace SP2TerrainDiffusion.Civil
         private static int seen;
         private static readonly HashSet<Vector2Int> blocks = new HashSet<Vector2Int>(), units = new HashSet<Vector2Int>();   // changed on the disk, old in memory
 
-        public static bool Level(float x, float z)
+        public static Field At(float x, float z)
         {
             foreach (Field f in All)
-                if (f.On(x, z)) return true;
-            return false;
+                if (f.On(x, z)) return f;
+            return null;
         }
+
+        public static bool Level(float x, float z) => At(x, z) != null;
 
         // Whether level ground lies in the square.
         public static bool Touches(float xMin, float zMin, float size)
@@ -80,13 +92,73 @@ namespace SP2TerrainDiffusion.Civil
             units.Clear();
         }
 
+        // The world's airfields as the last flight knew them, before the server answers.
+        public static void Open(WorldDefinition w)
+        {
+            if (w.Id == world) return;
+            Clear();
+            world = w.Id;
+            Field[] known = w.AirportDensity > 0f ? Remembered(w) : None;
+            if (known.Length == 0) return;
+            All = known;
+            Version++;
+            Log.Info("[AIR] " + known.Length + " airfield(s) remembered from the last flight");
+        }
+
+        // ---- the list on the disk: which airfields a flight may start from is asked before the server runs ----
+
+        private static string FileOf(string id) => System.IO.Path.Combine(WorldStore.FolderOf(id), "airfields.json");
+
+        // Which plan the blocks on the disk are levelled for (server/sp2td/blocks.py); another one: other airfields.
+        private static string PlanOf(string id)
+        {
+            string path = System.IO.Path.Combine(WorldStore.FolderOf(id), "blocks", "air.txt");
+            return System.IO.File.Exists(path) ? System.IO.File.ReadAllText(path).Trim() : "";
+        }
+
+        public static Field[] Remembered(WorldDefinition w)
+        {
+            try
+            {
+                string path = FileOf(w.Id);
+                if (!System.IO.File.Exists(path)) return None;
+                object json = MiniJson.Parse(System.IO.File.ReadAllText(path));
+                string plan = PlanOf(w.Id);
+                if (plan.Length == 0 || MiniJson.Str(json, "plan") != plan) return None;
+                return MiniJson.Arr(json, "fields").Select(One).ToArray();
+            }
+            catch (Exception e)
+            {
+                Log.Warn("[AIR] reading the airfields of the last flight: " + e.Message);
+                return None;
+            }
+        }
+
+        private static void Remember(string id, List<object> fields)
+        {
+            try
+            {
+                string path = FileOf(id), plan = PlanOf(id);
+                if (plan.Length == 0) return;
+                string text = Json.Write(new Dictionary<string, object> { { "plan", plan }, { "fields", fields } });
+                System.IO.File.WriteAllText(path + ".tmp", text);
+                if (System.IO.File.Exists(path)) System.IO.File.Delete(path);
+                System.IO.File.Move(path + ".tmp", path);
+            }
+            catch (Exception e)
+            {
+                Log.Warn("[AIR] keeping the airfields for the next flight: " + e.Message);
+            }
+        }
+
+        private static bool Same(Field a, Field b)
+        {
+            return a.Id == b.Id && a.Kind == b.Kind && a.X == b.X && a.Z == b.Z && a.Height == b.Height && a.Heading == b.Heading && a.Side == b.Side && a.Free == b.Free;
+        }
+
         public static void Tick(WorldDefinition w, Streamer ground, Vector2 camera, Vector3? aircraft)
         {
-            if (w.Id != world)
-            {
-                Clear();
-                world = w.Id;
-            }
+            Open(w);
             float now = Time.unscaledTime;
             if (asking != null && asking.IsCompleted)
             {
@@ -142,7 +214,8 @@ namespace SP2TerrainDiffusion.Civil
             List<object> list = MiniJson.Arr(json, "fields");
             if (list == null) return;
             Field[] now = list.Select(One).ToArray();
-            if (now.Select(f => f.Id).SequenceEqual(All.Select(f => f.Id))) return;
+            Remember(world, list);
+            if (now.Length == All.Length && now.Zip(All, Same).All(s => s)) return;
             All = now;
             Version++;
             CultureInfo inv = CultureInfo.InvariantCulture;

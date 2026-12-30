@@ -110,7 +110,7 @@ namespace SP2TerrainDiffusion.Ground
             public float SnowLine;   // where the snow starts here (m), for the strips at its edges
             public bool Registered;
             public int[] Stitch;
-            public float BaseY, SizeY;
+            public float BaseY, SizeY, PixelError;
             public Mesh Skirt;
             public RiverDetail.Result Detail;
         }
@@ -273,6 +273,32 @@ namespace SP2TerrainDiffusion.Ground
         }
 
         public int Shown => shown.Count;
+
+        // Height of the ground as drawn at (x, z), NaN where it is coarser than 30 m.
+        public float DrawnHeight(float x, float z)
+        {
+            float q = Q / BlockTerrain.Spacing;
+            for (int l = finest; l <= 0; l++)
+            {
+                int nq = new Node(l, 0, 0).NQ;
+                Node n = new Node(l, Mathf.FloorToInt((-z * q + HalfQ) / nq), Mathf.FloorToInt((x * q + HalfQ) / nq));
+                if (shown.TryGetValue(n, out Tile t)) return t.BaseY + t.Data.GetInterpolatedHeight((x - n.XMin) / n.Size, (z - n.ZMin) / n.Size);
+            }
+            return float.NaN;
+        }
+
+        // Tiles with an airfield are drawn closer to their heights, or the ground would stand through the pavement far away.
+        public void Sharpen()
+        {
+            foreach (Tile t in shown.Values) Sharpen(t);
+        }
+
+        private void Sharpen(Tile t)
+        {
+            if (t.Key.L > 0) return;
+            float error = Civil.Airfields.Touches(t.Key.XMin, t.Key.ZMin, t.Key.Size) ? Mathf.Min(TdConfig.AirportPixelError.Value, t.PixelError) : t.PixelError;
+            if (t.Terrain.heightmapPixelError != error) t.Terrain.heightmapPixelError = error;
+        }
 
         // The ground of the 30 m tile (i, j) (block (i / 2, j / 2)'s quadrant) is on screen at 30 m or finer.
         public bool IsFinestShown(int i, int j) => Covered(new Node(0, i, j));
@@ -979,6 +1005,7 @@ namespace SP2TerrainDiffusion.Ground
             t.Stitch = r.Stitch;
             t.BaseY = r.BaseY;
             t.SizeY = r.SizeY;
+            Sharpen(t);
             if (!t.Go.activeSelf) t.Go.SetActive(true);
             // The game's terrain list: the tiles with collision and the next ring (the AI looks ahead several km). Not over the vanilla
             // islands, whose own terrain must answer "height above ground" there.
@@ -1020,7 +1047,7 @@ namespace SP2TerrainDiffusion.Ground
                 if (collider != null) collider.enabled = false;
             }
             created++;
-            return new Tile { Go = go, Terrain = terrain, Data = td };
+            return new Tile { Go = go, Terrain = terrain, Data = td, PixelError = terrain.heightmapPixelError };
         }
 
         private void Hide(Tile t)

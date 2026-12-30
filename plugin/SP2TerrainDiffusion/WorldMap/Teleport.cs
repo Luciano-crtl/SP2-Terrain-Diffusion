@@ -20,7 +20,7 @@ namespace SP2TerrainDiffusion.WorldMap
     // The wait goes on with the map closed; a new request replaces it.
     internal static class Teleport
     {
-        public enum Kind { Ground, Air }
+        public enum Kind { Ground, Air, Runway, Approach }   // the last two: an airfield, on its runway or on the way in to it
 
         private const float GroundRadius = 1500f;   // the 30 m tiles this close are in place before the aircraft is
         private const float FineWait = 30f;         // seconds for the 7.5 m ground there (worlds with TerrainSR)
@@ -28,6 +28,8 @@ namespace SP2TerrainDiffusion.WorldMap
 
         private static bool pending;
         private static Kind kind;
+        private static Civil.Airfields.Field field;   // Runway and Approach: the airfield, and whether along its heading (or against it)
+        private static bool along;
         private static float x, z, since, nextLook, retryAt, waterSince, fineSince;
         private static int failures;
         private static string status = "";
@@ -60,6 +62,19 @@ namespace SP2TerrainDiffusion.WorldMap
             }
         }
 
+        // Onto the start of a runway, or 5 km (3 km at the small ones) before it in the air. alongHeading: the way the aircraft looks.
+        public static void Request(Civil.Airfields.Field f, bool alongHeading, Kind how)
+        {
+            float way = alongHeading ? 1f : -1f, half = 0.5f * f.Length;
+            Vector2 at = how == Kind.Runway ? f.At(way * (StartIn - half), 0f) : f.At(-way * (half + (f.Kind == "regional" ? 5000f : 3000f)), 0f);
+            Request(at.x, at.y, how);
+            if (!pending) return;
+            field = f;
+            along = alongHeading;
+        }
+
+        public const float StartIn = 35f;   // m from the runway's end to where an aircraft is put
+
         public static void Request(float toX, float toZ, Kind how)
         {
             Cancel(null);
@@ -70,7 +85,7 @@ namespace SP2TerrainDiffusion.WorldMap
                 return;
             }
             HybridMask mask = TdFlight.Mask;
-            if (how == Kind.Ground && mask != null && mask.Distance(toX, toZ) <= 0f)
+            if ((how == Kind.Ground || how == Kind.Runway) && mask != null && mask.Distance(toX, toZ) <= 0f)
             {
                 status = "Over the game's own islands only \"in the air\" works";
                 return;
@@ -84,7 +99,7 @@ namespace SP2TerrainDiffusion.WorldMap
             waterSince = fineSince = -1f;
             failures = 0;
             status = "Teleport: looking at the destination";
-            Log.Info("[MAP] teleport " + (how == Kind.Air ? "in the air" : "to the ground") + " at (" + Text(x / 1000f) + ", " + Text(z / 1000f) + ") km");
+            Log.Info("[MAP] teleport " + (how == Kind.Air ? "in the air" : how == Kind.Runway ? "to a runway" : how == Kind.Approach ? "to an approach" : "to the ground") + " at (" + Text(x / 1000f) + ", " + Text(z / 1000f) + ") km");
         }
 
         public static void Cancel(string why)
@@ -110,7 +125,7 @@ namespace SP2TerrainDiffusion.WorldMap
                     Cancel("Can't teleport: " + no);
                     return;
                 }
-                if (kind == Kind.Air) TickAir();
+                if (kind == Kind.Air || kind == Kind.Approach) TickAir();
                 else TickGround();
             }
             catch (Exception e)
@@ -180,6 +195,12 @@ namespace SP2TerrainDiffusion.WorldMap
             }
 
             FlightScenePlayer player = FlightSceneScript.Instance.LocalPlayer;
+            if (kind == Kind.Runway)
+            {
+                bool paved = Civil.Airports.PaveNow(streamer, x, z);
+                Go(player, field.HeightAt(x, z) + 2f, Vector3.zero, player.Aircraft != null, "on " + field.Name + "'s runway" + (paved ? "" : " (not built yet)"), Heading());
+                return;
+            }
             float y;
             bool drop = false;   // the game sets the aircraft down on the ground by itself
             if (afloat)
@@ -203,6 +224,8 @@ namespace SP2TerrainDiffusion.WorldMap
         }
 
         // ---- air ----------------------------------------------------------------------------------------------------------------------
+
+        private static float Heading() => Mathf.Repeat(field.Heading + (along ? 0f : 180f), 360f);
 
         private static void TickAir()
         {
@@ -254,6 +277,15 @@ namespace SP2TerrainDiffusion.WorldMap
                 }
             }
             FlightScenePlayer player = FlightSceneScript.Instance.LocalPlayer;
+            if (kind == Kind.Approach)
+            {
+                // On a slope of 1:17 to the runway's end; the ground there may be higher than the approach the airfield was chosen for.
+                Vector2 end = field.At((along ? -0.5f : 0.5f) * field.Length, 0f);
+                float away = Vector2.Distance(end, Target), high = Mathf.Max(field.HeightAt(end.x, end.y) + away * 0.06f, TdFlight.Field.Height(x, z) + 150f);
+                Go(player, high, Quaternion.Euler(0f, Heading(), 0f) * Vector3.forward * TdConfig.AirStartSpeed.Value, false,
+                   "on the approach to " + field.Name + ", " + Text(high) + " m", Heading());
+                return;
+            }
             Vector3 forward = Quaternion.Euler(0f, player.Rotation.y, 0f) * Vector3.forward;
             Vector3 v = player.Velocity;
             float speed = Mathf.Max(TdConfig.AirStartSpeed.Value, new Vector2(v.x, v.z).magnitude);

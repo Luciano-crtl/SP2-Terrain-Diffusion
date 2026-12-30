@@ -324,7 +324,8 @@ namespace SP2TerrainDiffusion.Civil
                     runwayStart = start + right * (-RunwayLength / 2f + 25f) + forward * middle.z + Vector3.up * 0.1f;
                 },
             };
-            Material dirt = Earth(concrete, "Rocky_Dirt_6", Color.white), grass = Earth(concrete, "Grass_Dry_7", Color.white);
+            Material dirt = GamePieces.Earth(concrete, "Rocky_Dirt_6"), grass = GamePieces.Earth(concrete, "Grass_Dry_7");
+            made.AddRange(new[] { dirt, grass }.Where(m => m != null));
             KeyValuePair<string, Material>[] kinds =
             {
                 new KeyValuePair<string, Material>("Light asphalt", light), new KeyValuePair<string, Material>("Dark asphalt", asphalt), new KeyValuePair<string, Material>("Concrete", pale),
@@ -345,25 +346,6 @@ namespace SP2TerrainDiffusion.Civil
             foreach (Item i in items) placing.Add(() => Place(i));
             next = 0;
             step = Step.Place;
-        }
-
-        // The game's ground picture on a plain material (no mirror in it).
-        private static Material Earth(Material from, string layer, Color tint)
-        {
-            TerrainLayer l = TerrainLook.Layers?.FirstOrDefault(t => t.name.IndexOf(layer, StringComparison.OrdinalIgnoreCase) >= 0);
-            if (from == null || l == null || l.diffuseTexture == null)
-            {
-                Log.Info("[SHOW] no ground picture " + layer + " for a sample; there are: " + (TerrainLook.Layers != null ? string.Join(", ", TerrainLook.Layers.Select(t => t.name)) : "none"));
-                return null;
-            }
-            Material m = new Material(from) { name = "SP2TD " + layer };
-            m.SetTexture("_BaseMap", l.diffuseTexture);
-            if (l.normalMapTexture != null) m.SetTexture("_BumpMap", l.normalMapTexture);
-            m.SetTexture("_OcclusionMap", null);
-            m.SetColor("_BaseColor", tint);
-            m.SetFloat("_Smoothness", 0f);
-            made.Add(m);
-            return m;
         }
 
         private static GameObject Slab(string name, Vector3 at, float turn, float width, float length, float lift, Material material, List<RunwayMesh.Mark> marks, float tile, float skirt)
@@ -495,7 +477,7 @@ namespace SP2TerrainDiffusion.Civil
             foreach (UnityEngine.Object o in made)
                 if (o != null) UnityEngine.Object.Destroy(o);
             made.Clear();
-            GamePieces.Forget();
+            if (!Airports.Standing) GamePieces.Forget();
             items.Clear();
             prefabs.Clear();
             placing = null;

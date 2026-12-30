@@ -110,10 +110,20 @@ namespace SP2TerrainDiffusion.Ground
         }
 
         // Called by the spawn guard before the aircraft is placed, and by Tick: builds what is missing near the position.
-        public static void EnsureAround(Vector3 absolutePosition, float radius)
+        public static void EnsureAround(Vector3 absolutePosition, float radius, bool onGround)
         {
-            if (!IsActive || built || kind == Kind.Hybrid) return;   // hybrid: the aircraft starts on a vanilla island
-            Build();
+            if (!IsActive) return;
+            if (!built)
+            {
+                if (kind == Kind.Hybrid) return;   // the aircraft starts on a vanilla island
+                Build();
+            }
+            // Far from what is drawn: an airport as the start, or the game's list of locations used in flight.
+            if (!onGround || streamer == null || root == null || mask != null && mask.Distance(absolutePosition.x, absolutePosition.z) <= 0f) return;
+            Vector2 at = new Vector2(absolutePosition.x, absolutePosition.z);
+            Civil.Airfields.Open(world);
+            if (float.IsNaN(streamer.DrawnHeight(at.x, at.y))) streamer.BuildAround(at, radius);
+            Civil.Airports.PaveNow(streamer, at.x, at.y);
         }
 
         public static void Tick()
@@ -134,6 +144,7 @@ namespace SP2TerrainDiffusion.Ground
             {
                 Civil.Airfields.Tick(world, streamer, camera, AircraftPosition());
                 streamer.Tick(camera, CameraHeight(), AircraftPosition());
+                Civil.Airports.Tick(streamer, camera);
             }
             if (water != null && haveCamera)
             {
@@ -252,6 +263,12 @@ namespace SP2TerrainDiffusion.Ground
             {
                 Log.Warn("[TREES] taking the trees away: " + e.Message);
             }
+        }
+
+        // New airfields are places to start from at once: the game's list of locations reads them when it opens.
+        public static void OfferAirports()
+        {
+            if (kind == Kind.Generated && map != null) StartLocations.Airports(map.MapId, world, Civil.Airfields.All, map.StartPoint);
         }
 
         private static float CameraHeight()
@@ -575,6 +592,7 @@ namespace SP2TerrainDiffusion.Ground
                 testLake = false;
             }
             if (streamer != null) n += streamer.Dispose();
+            Civil.Airports.Clear();
             Civil.Airfields.Clear();
             GameTerrainRegistry.Clear();
             foreach (TerrainData td in testDatas)

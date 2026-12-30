@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Threading.Tasks;
 using Assets.Scripts.Flight;
 using SP2TerrainDiffusion.Backend;
@@ -894,7 +895,7 @@ namespace SP2TerrainDiffusion.WorldMap
             BuildGeologyLegend(ui);
             biomeLegend = ClassLegend(ui, "biome legend", "Biomes: what grows by the temperature (which falls with the height), the seasons and the rain. " +
                                       "Point at a place to read its climate.", BiomeNames, BiomeColours);
-            civilLegend = ClassLegend(ui, "civilization legend", "Civilization: where people settled and what they live on. Of the airports, the ground is levelled; the rest is a plan. " +
+            civilLegend = ClassLegend(ui, "civilization legend", "Civilization: where people settled and what they live on. The airports are built; the rest is a plan. Right-click an airport to go there. " +
                                       "Point at a place to read about it.", CivilNames, CivilColours);
             BuildWaterLegend(ui);
             BuildBasinLegend(ui);
@@ -931,6 +932,22 @@ namespace SP2TerrainDiffusion.WorldMap
             if (no == null)
             {
                 float fx = (float)x, fz = (float)z;
+                Civil.Airfields.Field f = TdConfig.AirportsEnabled.Value ? Civil.Airfields.All.OrderBy(a => a.Distance(fx, fz)).FirstOrDefault() : null;
+                if (f != null && f.Distance(fx, fz) < Math.Max(150.0, 14.0 * uiScale * metresPerPixel))
+                {
+                    int one, other;
+                    Civil.AirportPlan.Numbers(f.Heading, out one, out other);
+                    foreach (bool along in new[] { true, false })
+                    {
+                        bool way = along;
+                        string number = (along ? one : other).ToString("00");
+                        // free: 1 = clear past the end the heading points to (take off along it), 2 = past the other (land along it)
+                        if ((f.Free & (along ? 1 : 2)) != 0)
+                            items.Add(new KeyValuePair<string, Action>(f.Name + ": on runway " + number, () => Teleport.Request(f, way, Teleport.Kind.Runway)));
+                        if ((f.Free & (along ? 2 : 1)) != 0 && !Teleport.OnFoot)
+                            items.Add(new KeyValuePair<string, Action>(f.Name + ": landing on " + number, () => Teleport.Request(f, way, Teleport.Kind.Approach)));
+                    }
+                }
                 items.Add(new KeyValuePair<string, Action>("Teleport here", () => Teleport.Request(fx, fz, Teleport.Kind.Ground)));
                 if (!Teleport.OnFoot)
                     items.Add(new KeyValuePair<string, Action>("Teleport here, in the air", () => Teleport.Request(fx, fz, Teleport.Kind.Air)));
