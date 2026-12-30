@@ -611,6 +611,8 @@ namespace SP2TerrainDiffusion.Diagnostics
             eye.farClipPlane = 30000f;
             Vector3 p = root.TransformPoint(from), t = root.TransformPoint(to);
             eye.transform.SetPositionAndRotation(p, Quaternion.LookRotation(t - p));
+            Vector3 absolute = p + GameWorld.Instance.FloatingOriginOffset;
+            Airports.Lift(eye, new Vector2(absolute.x, absolute.z));
             eye.Render();
             RenderTexture before = RenderTexture.active;
             RenderTexture.active = picture;

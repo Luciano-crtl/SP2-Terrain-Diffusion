@@ -357,13 +357,17 @@ namespace SP2TerrainDiffusion.Civil
         // what the wheels touch) rises by as much.
         private static void Lift(Vector2 camera)
         {
-            Camera eye = Camera.main;
-            if (eye == null) return;
+            if (Camera.main != null) Lift(Camera.main, camera);
+        }
+
+        // For what this camera sees; `at` = where it is.
+        public static void Lift(Camera eye, Vector2 at)
+        {
             float pixel = 2f * Mathf.Tan(eye.fieldOfView * 0.5f * Mathf.Deg2Rad) / Mathf.Max(1, Screen.height);
             foreach (Port p in ports.Values)
             {
                 if (p.Seen == null) continue;
-                float high = eye.transform.position.y - p.Root.transform.position.y, d = p.Field.Distance(camera.x, camera.y);
+                float high = eye.transform.position.y - p.Root.transform.position.y, d = p.Field.Distance(at.x, at.y);
                 float up = Mathf.Max(0f, Mathf.Sqrt(d * d + high * high) - 200f) * pixel * TdConfig.AirportPixelError.Value;
                 if (Mathf.Abs(p.Seen.transform.localPosition.y - up) > 0.02f) p.Seen.transform.localPosition = new Vector3(0f, up, 0f);
             }

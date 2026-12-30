@@ -414,9 +414,9 @@ namespace SP2TerrainDiffusion
                     new AcceptableValueRange<float>(1f, 25f)));
             AirportLightsKm = config.Bind("Airports", "LightsKm", 15f,
                 new ConfigDescription("Runway lights and beacons are seen from this far after dark (km).", new AcceptableValueRange<float>(1f, 50f)));
-            AirportPixelError = config.Bind("Airports", "GroundPixelError", 1.5f,
-                new ConfigDescription("How far off (screen pixels) the ground around an airport may be drawn. Smaller = heavier, larger = the far runway moves " +
-                    "over the ground a little.", new AcceptableValueRange<float>(0.5f, 10f)));
+            AirportPixelError = config.Bind("Airports", "GroundError", 0.1f,
+                new ConfigDescription("How far off (screen pixels) the ground around an airport may be drawn. Larger = a little lighter, but grass may cover " +
+                    "parts of a runway.", new AcceptableValueRange<float>(0.02f, 5f)));
             AirportStartLocations = config.Bind("Airports", "StartLocations", 12,
                 new ConfigDescription("Procedural-only worlds: this many airports nearest to the start are in the game's list of locations.", new AcceptableValueRange<int>(0, 60)));
 

@@ -279,7 +279,8 @@ namespace SP2TerrainDiffusion.WorldMap
             FlightScenePlayer player = FlightSceneScript.Instance.LocalPlayer;
             if (kind == Kind.Approach)
             {
-                // On a slope of 1:17 to the runway's end, or steeper where hills stand in the way: the airfield was chosen for its last 3 km only.
+                // On a slope of 1:17 to the runway's end; where hills stand in the way (the airfield was chosen for its last 3 km only) up to 1:12 and
+                // from closer by.
                 Vector2 end = field.At((along ? -0.5f : 0.5f) * field.Length, 0f);
                 float away = Vector2.Distance(end, Target), sill = field.HeightAt(end.x, end.y), slope = 0.06f;
                 Vector2 back = (Target - end) / away, across = new Vector2(back.y, -back.x);
@@ -296,8 +297,17 @@ namespace SP2TerrainDiffusion.WorldMap
                             if (!lowTop.TryGetValue(Key(new Vector2Int(bi, bj)), out h)) continue;
                         }
                         else h = TdFlight.Field.Height(at.x, at.y);
-                        slope = Mathf.Max(slope, (h + 100f - sill) / s);
+                        float need = (h + 100f - sill) / s;
+                        if (need > 0.08f && s > 3000f)
+                        {
+                            away = Mathf.Min(away, s - 300f);
+                            break;
+                        }
+                        slope = Mathf.Max(slope, need);
                     }
+                Vector2 begin = end + away * back;
+                x = begin.x;
+                z = begin.y;
                 float high = sill + away * slope;
                 Go(player, high, Quaternion.Euler(0f, Heading(), 0f) * Vector3.forward * TdConfig.AirStartSpeed.Value, false,
                    "on the approach to " + field.Name + ", " + Text(high) + " m", Heading());
