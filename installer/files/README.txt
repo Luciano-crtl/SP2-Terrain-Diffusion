@@ -1,14 +1,14 @@
 SP2 TERRAIN DIFFUSION (beta)
 ============================
 Endless worlds for SimplePlanes 2, made while you fly by a neural network (Terrain Diffusion): plate tectonics, climate and
-biomes, rivers and lakes you can land on, trees, and a world map. Single player only.
+biomes, rivers and lakes you can land on, trees, airports, roads, and a world map. Single player only.
 
 
 WHAT YOU NEED
 - Windows 10 (1903 or newer) or 11, 64-bit. Not Linux, Proton or the Steam Deck.
 - A DirectX 12 graphics card. 8 GB of video memory recommended; with 4 to 6 GB lighter settings are picked by themselves.
   Below that the processor does the work, too slowly to be useful.
-  Measured only on an AMD RX 7600 (8 GB). NVIDIA and Intel cards should work, but nobody has tried them yet: tell us!
+  Measured on an AMD RX 7600 (8 GB); testers also run it on NVIDIA cards. Intel cards should work: tell us!
 - 16 GB of RAM.
 - 9 GB free on the game's drive while installing (about 2.5 GB stay), and an internet connection for a 2.8 GB download.
 
@@ -36,7 +36,8 @@ PLAY
 1. Main menu > FLY > WORLDS > New world. The defaults are fine; press save, then Select.
 2. The area around the start is made in the background: one to three minutes for a new world. "Enter now" also works
    at once, but then the ground appears little by little.
-3. FLY. The key M opens the world map; click it with the right button to teleport.
+3. FLY. The key M opens the world map; click it with the right button to teleport. Near a runway the same menu puts you on it, or
+   on the approach to it. The map's Civilization layer shows cities, villages, roads and airports.
 
 For boats, seaplanes and good-looking rivers, turn on the game's "Rivers and waves" water setting.
 
@@ -64,7 +65,8 @@ the internet; only the installer downloads.
 
 
 KNOWN LIMITS
-- Trees have no collisions. No cities, airports or weather yet.
+- Trees have no collisions. Cities and villages are only names on the map so far, and there is no weather yet.
+- Some long roads run on high viaducts, a few airports have no road, and there can be a small step where a road meets an apron or another road.
 - Multiplayer always uses the normal map.
 - Lakes and rivers far away are drawn without water until you get closer.
 - Other mods for terrain or water may not get along with it.

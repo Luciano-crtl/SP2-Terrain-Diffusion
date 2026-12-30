@@ -60,7 +60,7 @@ Work in progress. Done so far:
   cache, so the flight is not slowed down. Offline preview: `server\tools\preview_map.py`.
 
 Also done: rivers and lakes in the game's water, biomes, trees and grass, finer ground (TerrainSR), performance presets (Low, Medium, High,
-Ultra: `Presets.cs`, in the worlds dialog and the flight panel). Not yet: weather, airports, cities.
+Ultra: `Presets.cs`, in the worlds dialog and the flight panel). airports and roads with bridges (`docs/CIVILIZATION.md`). Not yet: weather, buildings in cities and villages.
 
 ## Package for players
 `powershell -File installer\pack.ps1` makes `dist\SP2TerrainDiffusion-Setup-<version>.exe` (the version is in `Plugin.cs`). It is `installer\app`, a .NET 10 (LTS)
