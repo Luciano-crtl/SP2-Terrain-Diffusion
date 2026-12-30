@@ -418,10 +418,10 @@ namespace SP2TerrainDiffusion.Diagnostics
 
             // The game's own list of locations, to a runway that is not on screen.
             Airfields.Field back = near.FirstOrDefault();
-            Assets.Scripts.Flight.StartLocations.StartLocationData to = back != null ? places.FirstOrDefault(l => l.Id.StartsWith("td-airport-" + back.Id, StringComparison.Ordinal)) : null;
+            Assets.Scripts.Flight.StartLocations.StartLocationData to = back != null ? places.FirstOrDefault(l => l.Id.StartsWith("td-airport-" + back.Id, StringComparison.Ordinal)) ?? StartLocations.RunwaysOf(back).FirstOrDefault() : null;   // a hybrid world lists none
             if (to == null)
             {
-                Log.Warn("[AUTO] NO runway among the start locations");
+                Log.Warn("[AUTO] NO runway to start from");
                 yield break;
             }
             Teleport.Request(back, true, Teleport.Kind.Approach);
@@ -440,7 +440,7 @@ namespace SP2TerrainDiffusion.Diagnostics
             yield return For(60f, Ready);
             yield return 5f;
             Vector3 p = Player.GlobalPosition;
-            Log.Info("[AUTO] by the game's list to " + to.DisplayName + ": " + N2(p.y - back.HeightAt(p.x, p.z)) + " m over its plane, " + N(back.Distance(p.x, p.z)) + " m off its middle line, pavement " +
+            Log.Info("[AUTO] by the game's own start " + (places.Contains(to) ? "(listed) " : "(not listed, hybrid world) ") + "to " + to.DisplayName + ": " + N2(p.y - back.HeightAt(p.x, p.z)) + " m over its plane, " + N(back.Distance(p.x, p.z)) + " m off its middle line, pavement " +
                      (Airports.RootOf(back) != null && Airports.RootOf(back).transform.Find("Pavement") != null ? "there" : "MISSING"));
         }
 

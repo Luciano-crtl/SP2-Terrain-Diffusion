@@ -98,7 +98,8 @@ namespace SP2TerrainDiffusion.Civil
             if (w.Id == world) return;
             Clear();
             world = w.Id;
-            Field[] known = w.AirportDensity > 0f ? Remembered(w) : None;
+            kept = null;
+            Field[] known = Remembered(w);
             if (known.Length == 0) return;
             All = known;
             Version++;
@@ -106,6 +107,8 @@ namespace SP2TerrainDiffusion.Civil
         }
 
         // ---- the list on the disk: which airfields a flight may start from is asked before the server runs ----
+
+        private static string kept;   // the plan the file on the disk is of
 
         private static string FileOf(string id) => System.IO.Path.Combine(WorldStore.FolderOf(id), "airfields.json");
 
@@ -118,6 +121,7 @@ namespace SP2TerrainDiffusion.Civil
 
         public static Field[] Remembered(WorldDefinition w)
         {
+            if (w.AirportDensity <= 0f) return None;
             try
             {
                 string path = FileOf(w.Id);
@@ -153,7 +157,8 @@ namespace SP2TerrainDiffusion.Civil
 
         private static bool Same(Field a, Field b)
         {
-            return a.Id == b.Id && a.Kind == b.Kind && a.X == b.X && a.Z == b.Z && a.Height == b.Height && a.Heading == b.Heading && a.Side == b.Side && a.Free == b.Free;
+            return a.Id == b.Id && a.Kind == b.Kind && a.X == b.X && a.Z == b.Z && a.Height == b.Height && a.Heading == b.Heading && a.Side == b.Side && a.Free == b.Free &&
+                   a.Grade == b.Grade && a.Length == b.Length && a.Width == b.Width;
         }
 
         public static void Tick(WorldDefinition w, Streamer ground, Vector2 camera, Vector3? aircraft)
@@ -213,9 +218,16 @@ namespace SP2TerrainDiffusion.Civil
             Pairs(MiniJson.Arr(json, "fine"), units);
             List<object> list = MiniJson.Arr(json, "fields");
             if (list == null) return;
-            Field[] now = list.Select(One).ToArray();
+            // One that did not change stays the same object: what is built on it stands.
+            Field[] now = list.Select(One).Select(f => All.FirstOrDefault(a => Same(a, f)) ?? f).ToArray();
+            string plan = PlanOf(world);
+            if (plan != kept)
+            {
+                Remember(world, list);
+                kept = plan;
+            }
+            if (now.SequenceEqual(All)) return;
             Remember(world, list);
-            if (now.Length == All.Length && now.Zip(All, Same).All(s => s)) return;
             All = now;
             Version++;
             CultureInfo inv = CultureInfo.InvariantCulture;

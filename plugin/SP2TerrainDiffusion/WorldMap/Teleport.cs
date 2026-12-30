@@ -279,9 +279,26 @@ namespace SP2TerrainDiffusion.WorldMap
             FlightScenePlayer player = FlightSceneScript.Instance.LocalPlayer;
             if (kind == Kind.Approach)
             {
-                // On a slope of 1:17 to the runway's end; the ground there may be higher than the approach the airfield was chosen for.
+                // On a slope of 1:17 to the runway's end, or steeper where hills stand in the way: the airfield was chosen for its last 3 km only.
                 Vector2 end = field.At((along ? -0.5f : 0.5f) * field.Length, 0f);
-                float away = Vector2.Distance(end, Target), high = Mathf.Max(field.HeightAt(end.x, end.y) + away * 0.06f, TdFlight.Field.Height(x, z) + 150f);
+                float away = Vector2.Distance(end, Target), sill = field.HeightAt(end.x, end.y), slope = 0.06f;
+                Vector2 back = (Target - end) / away, across = new Vector2(back.y, -back.x);
+                for (float s = 1200f; s <= away + 300f; s += 60f)
+                    for (int k = -2; k <= 2; k++)
+                    {
+                        Vector2 at = end + s * back + 100f * k * across;
+                        int bi, bj;
+                        BlockTerrain.BlockOf(at.x, at.y, out bi, out bj);
+                        float h;
+                        // Where the 30 m ground is not on the disk only the block's highest point is known.
+                        if (streamer != null && streamer.Full.GetIfOnDisk(bi, bj) == null)
+                        {
+                            if (!lowTop.TryGetValue(Key(new Vector2Int(bi, bj)), out h)) continue;
+                        }
+                        else h = TdFlight.Field.Height(at.x, at.y);
+                        slope = Mathf.Max(slope, (h + 100f - sill) / s);
+                    }
+                float high = sill + away * slope;
                 Go(player, high, Quaternion.Euler(0f, Heading(), 0f) * Vector3.forward * TdConfig.AirStartSpeed.Value, false,
                    "on the approach to " + field.Name + ", " + Text(high) + " m", Heading());
                 return;

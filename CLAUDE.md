@@ -59,7 +59,7 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   `GroundData` (`LowGridStore` 65²/bloco, `HybridMask`, `StreamField`), `Splat` (altura/declive -> layers), `BlockTerrain`
   (blocos 513² float32) + `SpawnInfo`, `TestTerrain`, `TerrainLook` (MicroSplat do `SPNIsland`), `GameTerrainRegistry`
   (`ProximityLoader.Terrains` + eventos Loaded/Unloaded por reflection), `SpawnGuard`.
-- `Civil/` `GamePieces`, `HangarDoor`, `RunwayMesh`, `PieceShow` (mostruário), `Airfields` (aeroportos do servidor, C3).
+- `Civil/` `GamePieces`, `HangarDoor`, `RunwayMesh`, `PieceShow` (mostruário), `Airfields` (aeroportos do servidor, C3), `AirportPlan`, `PavementMesh`, `Airports` (C4).
 - `Ground/` (P15) `Biomes`, `TreeModels`, `TreePlanter`, `TreeStreamer`; `Buffers` (vetores reaproveitados), `DetailDistances`, `TilePicture`.
 - `Wind/` `WindHeightmapFeeder` (janela móvel do slope wind, troca por reflection, libera 3 frames depois; `OursInstalled`),
   `ThermalSpawner`, `WindProbe`.
@@ -789,6 +789,20 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   - Logs: servidor `[AIR] region (u,v) ...`; jogo `[AIR] n airfield(s): ...`, `[AIR] ground levelled for airfields read again ...`.
   - O autoteste vai ao aeroporto mais próximo, mede a pista por raios e empurra o avião a 20 m/s. O fim do teste está no Player.log: o LogOutput.log perde as últimas linhas.
   - Riscas claras nas divisas dos tiles (fotos de 30/12): a cor por vértice das saias ia sem converter para linear (0,33 aparecia como 0,61). Corrigido, **só compilado**.
+- C4 aeroportos construídos (30/12/2026): **só plugin; compilado e traçado conferido fora do jogo; nada visto no jogo**. Servidor igual (API 16).
+  - `Civil/AirportPlan.cs` (só números: pavimento, pinturas, peças, luzes por tipo e lado, espelhado pelo Id) e `Civil/PavementMesh.cs` (uma malha no plano exato, topo 8 cm acima do chão, rampas de
+    1 m em toda borda externa, pintura recortada; malha mais simples para as rodas, camada 12, terra com a tag `dirt`).
+  - `Civil/Airports.cs`: pavimento aparece quando o chão desenhado (`Streamer.DrawnHeight`, 30 m ou mais fino) é o aplainado; prédios um por quadro até `[Airports] BuildingsKm`; luzes à noite até
+    `LightsKm` (partículas com o material `RunwayLightsParticles` do jogo) e farol branco/verde. Prefabs carregados em segundo plano. Longe, o pavimento visto sobe com a distância (a colisão não) e os
+    tiles com aeroporto usam `GroundPixelError`.
+  - Partida: `airfields.json` do mundo (vale só enquanto `blocks/air.txt` for o mesmo) -> até 12 aeroportos (`StartLocations`) com chão no disco, uma cabeceira por saída livre, ids `td-airport-*`, direto na lista
+    do mapa (nada é gravado pelo jogo). Vale para mundos "Procedural only".
+  - Mapa: botão direito perto de uma pista = "on runway NN" e "landing on NN" (5 km ou 3 km antes, rampa 6 %). `SpawnGuard` agora constrói o chão também ao escolher um local distante na lista do jogo.
+  - Sem taxiway paralela: a faixa aplainada não tem largura; os regionais têm alargamentos nas cabeceiras para dar meia-volta.
+  - Logs: `[AIR] airport materials: ...`, `[AIR] <nome> (<tipo>): pavement of ...`, `[AIR] <nome> is up: ...`, `[MAP] n runway(s) of n airport(s) among the start locations`.
+  - Bateria fora do jogo (336 traçados): sem sobreposição, malha fechada, números, luzes e sentidos certos; em 4 aeroportos reais o chão fica a 1 mm do plano. O PAPI passa da faixa aplainada
+    (até 0,3 m na escala 1; mais em mundos menores): é posto sobre o ponto mais alto. A aproximação sobe a rampa se houver morro no caminho.
+  - Autoteste: `tools/autotest.sh c2-test -td-airports` pula o mostruário e visita um aeroporto de cada tipo (raios, peças, fotos, rolagem, noite, aproximação, lista do jogo).
 - Autoteste no jogo (`Diagnostics/AutoTest`, só com `-td-autotest`; desligado de outro modo): `tools/autotest.sh [mundo]` abre o SP2_ALT, voa, teleporta ao início do mundo, monta o mostruário,
   fotografa, mede (`[AUTO]`) e fecha o jogo em ~3 min; liga `LoadOnStart` do ScriptEngine só durante o teste e devolve tudo. Usa o mundo `c2-test` (cópia do New World 1). Abre na tela do usuário:
   pedir antes. Etapas novas: acrescentar passos em `Steps`.

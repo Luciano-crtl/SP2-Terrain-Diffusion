@@ -84,7 +84,7 @@ namespace SP2TerrainDiffusion.Civil
                 }
                 if (ports.Count == 0) return;
                 Load();
-                BuildNext();
+                BuildNext(ground);
                 Lift(camera);
                 Blink();
             }
@@ -127,11 +127,17 @@ namespace SP2TerrainDiffusion.Civil
             {
                 bool level = OnLevelGround(ground, p.Field);
                 if (level && p.Pavement == null && materials != null) Pave(p);
-                if (p.Pavement != null && p.Pavement.activeSelf != level) p.Pavement.SetActive(level);
+                if (p.Pavement != null && p.Pavement.activeSelf != level)      // coarse ground may be metres off: no buildings on it either
+                    foreach (Transform child in p.Root.transform)
+                        if (p.Lights == null || child.gameObject != p.Lights) child.gameObject.SetActive(level);
                 if (p.Next > 0 && p.Distance > buildings * Leave) Demolish(p);
                 bool shine = dark && p.Distance < lights && lamp != null && p.Plan.Lamps.Count > 0;
                 if (shine && p.Lights == null) Light(p);
-                if (p.Lights != null && p.Lights.activeSelf != shine) p.Lights.SetActive(shine);
+                if (p.Lights != null && !shine)      // made anew each time: particles don't outlive being switched off
+                {
+                    UnityEngine.Object.Destroy(p.Lights);
+                    p.Lights = p.Beacon = null;
+                }
             }
         }
 
@@ -366,7 +372,7 @@ namespace SP2TerrainDiffusion.Civil
         // ---- buildings -----------------------------------------------------------------------------------------------------------------------
 
         // One a frame, the nearest airport first.
-        private static void BuildNext()
+        private static void BuildNext(Streamer ground)
         {
             Port p = null;
             foreach (Port q in ports.Values)
@@ -378,12 +384,12 @@ namespace SP2TerrainDiffusion.Civil
             if (!prefabs.TryGetValue(path, out GameObject prefab)) return;   // still loading
             p.Next++;
             Stopwatch clock = Stopwatch.StartNew();
-            if (prefab != null) Put(p, item, prefab);
+            if (prefab != null) Put(p, item, prefab, ground);
             p.Ms += clock.Elapsed.TotalMilliseconds;
             if (p.Next == p.Plan.Items.Count) Log.Info("[AIR] " + p.Field.Name + " is up: " + p.Next + " pieces, " + N(p.Ms) + " ms in all");
         }
 
-        private static void Put(Port p, AirportPlan.Item item, GameObject prefab)
+        private static void Put(Port p, AirportPlan.Item item, GameObject prefab, Streamer ground)
         {
             if (staging == null)
             {
@@ -416,6 +422,14 @@ namespace SP2TerrainDiffusion.Civil
                 }
                 float slope = Mathf.Atan(p.Field.Grade) * Mathf.Rad2Deg, y = p.Field.Grade * item.Z + PavementMesh.Top + 0.01f;
                 if (!item.Tilted) y -= Mathf.Abs(p.Field.Grade) * item.SizeZ / 2f;      // no gap under its low side
+                // The levelled strip may end under the outer lights of the PAPI: they stand on the highest ground there.
+                if (item.X * p.Field.Side < 0f)
+                    for (int k = -2; k <= 2; k++)
+                    {
+                        Vector2 at = p.Field.At(item.Z, item.X + 0.25f * k * item.SizeX);
+                        float h = ground.DrawnHeight(at.x, at.y) - p.Field.Height;
+                        if (h > y) y = Mathf.Min(h, y + 2f);
+                    }
                 holder.transform.SetParent(p.Root.transform, false);
                 holder.transform.localPosition = new Vector3(item.X, y, item.Z);
                 holder.transform.localRotation = (item.Tilted ? Quaternion.Euler(-slope, 0f, 0f) : Quaternion.identity) * Quaternion.Euler(0f, item.Turn, 0f);

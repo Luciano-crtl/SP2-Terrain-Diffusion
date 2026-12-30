@@ -87,23 +87,31 @@ namespace SP2TerrainDiffusion.Maps
                 if (n >= most) break;
                 if (!OnDisk(world, f)) continue;
                 n++;
-                int one, other;
-                AirportPlan.Numbers(f.Heading, out one, out other);
-                foreach (bool along in new[] { true, false })
+                foreach (StartLocationData l in RunwaysOf(f))
                 {
-                    if ((f.Free & (along ? 1 : 2)) == 0) continue;   // no way out over that end
-                    Vector2 at = f.At((along ? 1f : -1f) * (WorldMap.Teleport.StartIn - 0.5f * f.Length), 0f);
-                    map.StartingLocations.Add(new StartLocationData(AirportPrefix + f.Id + (along ? "-a" : "-b"), f.Name + ", runway " + (along ? one : other).ToString("00"),
+                    map.StartingLocations.Add(l);
+                    places++;
+                }
+            }
+            if (places > 0 || gone > 0) Log.Info("[MAP] " + places + " runway(s) of " + n + " airport(s) among the start locations");
+        }
+
+        public static IEnumerable<StartLocationData> RunwaysOf(Airfields.Field f)
+        {
+            int one, other;
+            AirportPlan.Numbers(f.Heading, out one, out other);
+            foreach (bool along in new[] { true, false })
+            {
+                if ((f.Free & (along ? 1 : 2)) == 0) continue;   // no way out over that end
+                Vector2 at = f.At((along ? 1f : -1f) * (WorldMap.Teleport.StartIn - 0.5f * f.Length), 0f);
+                yield return new StartLocationData(AirportPrefix + f.Id + (along ? "-a" : "-b"), f.Name + ", runway " + (along ? one : other).ToString("00"),
                         f.Kind == "dirt" || f.Kind == "mountain" ? "Dirt strip, " + f.Length.ToString("0") + " m" : "Airport, " + f.Length.ToString("0") + " m", StartLocationType.Default,
                         new Vector3(at.x, f.HeightAt(at.x, at.y) + 2f, at.y), new Vector3(0f, f.Heading + (along ? 0f : 180f), 0f), Vector3.zero, true)
                     {
                         DistributionAxis = Vector3.forward,   // several aircraft: one behind the other
                         MaxDistributionAmount = 30f,
-                    });
-                    places++;
-                }
+                    };
             }
-            if (places > 0 || gone > 0) Log.Info("[MAP] " + places + " runway(s) of " + n + " airport(s) among the start locations");
         }
 
         public static bool OnDisk(WorldDefinition world, Airfields.Field f)

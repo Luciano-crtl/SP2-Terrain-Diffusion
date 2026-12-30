@@ -181,7 +181,7 @@ namespace SP2TerrainDiffusion.Civil
                 foreach (int way in new[] { 1, -1 })     // landing along the heading, or against it
                 {
                     if ((free & (way > 0 ? 2 : 1)) == 0) continue;
-                    p.Items.Add(new Item { Piece = "Approach lights (PAPI)", X = -side * (w + 5f + 15.5f), Z = way * (aim - l), Turn = way > 0 ? 0f : 180f, SizeX = 31f, SizeZ = 5f });
+                    p.Items.Add(new Item { Piece = "Approach lights (PAPI)", X = -side * (w + 3f + 15.5f), Z = way * (aim - l), Turn = way > 0 ? 0f : 180f, SizeX = 31f, SizeZ = 5f });
                 }
                 int steps = (int)Math.Round(length / 60f);
                 for (int k = 0; k <= steps; k++)
