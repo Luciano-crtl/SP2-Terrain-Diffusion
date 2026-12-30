@@ -103,6 +103,16 @@ namespace SP2TerrainDiffusion.Compat
                 MethodNamed(Find(game, "GPUInstancerPro.GPUITransformBufferUtility"), "ApplyMatrixOffsetToTransforms");
                 MethodNamed(Find(game, "GPUInstancerPro.TerrainModule.GPUITreeManager"), "GetPrototype");
 
+                // Civilization (C2): the game's buildings away from their islands, their doors, and its building maker.
+                Type trigger = Find(game, "Assets.Scripts.Flight.WorldObjects.Structures.NetworkTriggerStateScript");
+                FieldAny(trigger, "_targets");
+                Field(trigger, "_closeDelay", "System.Single");
+                Type building = Find(game, "Assets.Scripts.Environment.BuildingScript");
+                Field(building, "_buildingStyle", "Assets.Scripts.Environment.BuildingStyle");
+                Field(building, "_root", "UnityEngine.Transform");
+                foreach (string f in new[] { "_numFloors", "_numColumnsX", "_numColumnsZ" }) Field(building, f, "System.Int32");
+                foreach (string f in new[] { "_windowsFront", "_windowsRight", "_windowsBack", "_windowsLeft" }) Field(building, f, "System.Boolean");
+
                 // Wind: the slope-wind heightmap we replace, thermals, and the query used by the probes.
                 Type heightmap = Find(game, "Assets.Scripts.Environment.Wind.WindHeightmapSource");
                 FieldAny(heightmap, "<HeightmapData>k__BackingField");

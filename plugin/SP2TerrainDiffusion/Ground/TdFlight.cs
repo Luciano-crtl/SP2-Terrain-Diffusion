@@ -205,8 +205,9 @@ namespace SP2TerrainDiffusion.Ground
         private static void TickTrees(bool haveCamera, Vector2 camera)
         {
             if (TreeShow.IsOpen) TreeShow.Tick();
+            if (Civil.PieceShow.IsOpen) Civil.PieceShow.Tick();
             if (streamer == null || treesFailed) return;
-            if (!TdConfig.TreesEnabled.Value)
+            if (!TdConfig.TreesEnabled.Value || Civil.PieceShow.IsOpen)   // they would stand in the way of the pieces
             {
                 if (trees != null) StopTrees();
                 return;
@@ -550,6 +551,7 @@ namespace SP2TerrainDiffusion.Ground
             try
             {
                 if (TreeShow.IsOpen) TreeShow.Close();
+                if (Civil.PieceShow.IsOpen) Civil.PieceShow.Close();
             }
             catch (Exception e)
             {

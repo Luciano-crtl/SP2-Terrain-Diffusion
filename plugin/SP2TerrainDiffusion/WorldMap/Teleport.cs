@@ -269,12 +269,29 @@ namespace SP2TerrainDiffusion.WorldMap
             return top;
         }
 
+        // On something built (a runway), whose colliders are there: the game sets the aircraft down on it. `at` = on its surface, absolute.
+        public static void PutDown(Vector3 at, float heading)
+        {
+            Cancel(null);
+            string no = Refusal();
+            if (no != null)
+            {
+                Log.Info("[MAP] can't teleport: " + no);
+                return;
+            }
+            x = at.x;
+            z = at.z;
+            since = Time.unscaledTime;
+            FlightScenePlayer player = FlightSceneScript.Instance.LocalPlayer;
+            Go(player, at.y + 2f, Vector3.zero, player.Aircraft != null, "on a runway", heading);
+        }
+
         // ---- shared -------------------------------------------------------------------------------------------------------------------
 
-        private static void Go(FlightScenePlayer player, float y, Vector3 velocity, bool drop, string what)
+        private static void Go(FlightScenePlayer player, float y, Vector3 velocity, bool drop, string what, float? heading = null)
         {
             pending = false;
-            StartLocation to = new StartLocation(new Vector3(x, y, z), new Vector3(0f, player.Rotation.y, 0f), velocity, drop);
+            StartLocation to = new StartLocation(new Vector3(x, y, z), new Vector3(0f, heading ?? player.Rotation.y, 0f), velocity, drop);
             PositionUtility.TeleportPlayer(to);
             Vector3 at = player.GlobalPosition;
             bool there = Mathf.Abs(at.x - x) < 1000f && Mathf.Abs(at.z - z) < 1000f;

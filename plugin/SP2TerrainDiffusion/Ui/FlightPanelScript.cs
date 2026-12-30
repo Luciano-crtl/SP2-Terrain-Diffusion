@@ -84,6 +84,7 @@ namespace SP2TerrainDiffusion.Ui
                     BuildGenerator();
                     BuildDistances();
                     BuildTrees();
+                    BuildPieces();
                 }
             }
             catch (Exception e)
@@ -361,6 +362,19 @@ namespace SP2TerrainDiffusion.Ui
             builder.Buttons(new List<KeyValuePair<string, Action>>
             {
                 new KeyValuePair<string, Action>("Show / hide the game's plant models", TreeShow.Toggle),
+            });
+        }
+
+        private void BuildPieces()
+        {
+            builder.Header("Trial: airport pieces");
+            builder.Note("", "A test runway and the game's airport buildings on a slab in front of you, to see which work away from their islands. Look towards open, " +
+                             "flat ground first. Trees are hidden meanwhile.");
+            Live("Pieces", () => Civil.PieceShow.Status);
+            builder.Buttons(new List<KeyValuePair<string, Action>>
+            {
+                new KeyValuePair<string, Action>("Show / hide", Civil.PieceShow.Toggle),
+                new KeyValuePair<string, Action>("Put me on the runway", Civil.PieceShow.GoToRunway),
             });
         }
 
