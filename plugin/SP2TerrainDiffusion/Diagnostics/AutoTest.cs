@@ -680,8 +680,12 @@ namespace SP2TerrainDiffusion.Diagnostics
             yield return 5f;
             FlightSceneScript.Instance.Environment.TimeOfDay = 10.5f;
             yield return 3f;
+            ScreenCapture.CaptureScreenshot(System.IO.Path.Combine(folder, tag + "0-screen.png"));
+            yield return 1f;
             Vector3 p = Player.GlobalPosition;
             Log.Info("[AUTO] set down: " + N2(p.y - f.HeightAt(p.x, p.z) - PavementMesh.Top) + " m over the pavement, " + N(f.Distance(p.x, p.z)) + " m off its middle line, speed " + N2(Player.Velocity.magnitude) + " m/s");
+            yield return For(60f, () => TdFlight.Trees != null && TdFlight.Trees.Waiting == 0);
+            if (TdFlight.Trees != null) Log.Info("[AUTO] trees: " + TdFlight.Trees.Check(f));
             stage = new GameObject("SP2TD test axes").transform;   // x along the runway, z away from the apron's other side
             stage.SetParent(TdFlight.Root.transform, false);
             stage.localPosition = new Vector3(f.X, f.Height, f.Z);
@@ -742,6 +746,24 @@ namespace SP2TerrainDiffusion.Diagnostics
             yield return null;
             ScreenCapture.CaptureScreenshot(System.IO.Path.Combine(folder, tag + "9-screen.png"));
             yield return 1f;
+            // The way in, by the game's own camera (ours does not draw the trees): on a slope of 6 % to the runway's near end, and from high above.
+            float end = (f.Free & 2) != 0 ? -1f : 1f;
+            foreach (float far in new[] { 1500f, 800f, 300f, -1f })
+            {
+                Vector3 from = far > 0f ? spot(end * (half + far), 0f, 12f + 0.06f * far) : spot(end * (half + 500f), 500f, 450f), to = far > 0f ? spot(end * half * 0.8f, 0f, 0f) : Vector3.zero;
+                UnityEngine.Events.UnityAction hold = () =>
+                {
+                    Camera main = Camera.main;
+                    if (main == null || stage == null) return;
+                    Vector3 a = stage.TransformPoint(from);
+                    main.transform.SetPositionAndRotation(a, Quaternion.LookRotation(stage.TransformPoint(to) - a));
+                };
+                Application.onBeforeRender += hold;
+                yield return 1.5f;
+                ScreenCapture.CaptureScreenshot(System.IO.Path.Combine(folder, tag + (far > 0f ? "in-" + N(far) : "high") + "-screen.png"));
+                yield return 0.5f;
+                Application.onBeforeRender -= hold;
+            }
             foreach (object o in FrameTime("at " + f.Name)) yield return o;
 
             AircraftScript craft = Player.Aircraft;

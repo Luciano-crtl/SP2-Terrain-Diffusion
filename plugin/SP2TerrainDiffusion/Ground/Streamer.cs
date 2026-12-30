@@ -700,6 +700,16 @@ namespace SP2TerrainDiffusion.Ground
         }
 
         // Roads came: the finest river ground made without them is rough where they lie.
+        // The ground's colours where other airfields hold the woods low now.
+        public void Repaint(Civil.Airfields.Field[] fields)
+        {
+            Redraw(n => n.L <= 1 && fields.Any(f =>
+            {
+                float dx = Mathf.Max(0f, Mathf.Max(n.XMin - f.X, f.X - n.XMin - n.Size)), dz = Mathf.Max(0f, Mathf.Max(n.ZMin - f.Z, f.Z - n.ZMin - n.Size));
+                return dx * dx + dz * dz < f.Clear * f.Clear;
+            }));
+        }
+
         public void RoadsChanged()
         {
             List<Node> old = details.Keys.Where(n => Civil.Roads.Touches(n.XMin, n.ZMin, n.Size)).ToList();

@@ -93,7 +93,7 @@ namespace SP2TerrainDiffusion
 
         // ---- Airports ----
         public static ConfigEntry<bool> AirportsEnabled;
-        public static ConfigEntry<float> AirportBuildingsKm, AirportLightsKm, AirportPixelError;
+        public static ConfigEntry<float> AirportBuildingsKm, AirportLightsKm, AirportPixelError, TreeClearance;
         public static ConfigEntry<int> AirportStartLocations;
 
         // ---- Roads ----
@@ -418,6 +418,8 @@ namespace SP2TerrainDiffusion
                     new AcceptableValueRange<float>(1f, 25f)));
             AirportLightsKm = config.Bind("Airports", "LightsKm", 15f,
                 new ConfigDescription("Runway lights and beacons are seen from this far after dark (km).", new AcceptableValueRange<float>(1f, 50f)));
+            TreeClearance = config.Bind("Airports", "TreeClearance", 1f,
+                "Trees near an airfield stay under the surfaces real ones keep free (approach, take-off and sides, by the kind of airfield). 1 = as real ones; more = lower trees; 0 = only its level ground is free. 0..3. Read as the trees are planted.");
             AirportPixelError = config.Bind("Airports", "GroundError", 0.1f,
                 new ConfigDescription("How far off (screen pixels) the ground around an airport may be drawn. Larger = a little lighter, but grass may cover " +
                     "parts of a runway.", new AcceptableValueRange<float>(0.02f, 5f)));

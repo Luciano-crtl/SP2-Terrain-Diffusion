@@ -9,7 +9,7 @@ using UnityEngine;
 
 namespace SP2TerrainDiffusion.Ground
 {
-    internal enum TreeKind { Broadleaf, Conifer, Palm, Bush, Dead, Umbrella, Cactus, Jungle, Cypress, DesertPlant, Gnarled, Banana, Fern, Rock, Tuft, Reed, Flower, Shrub }
+    internal enum TreeKind { Broadleaf, Conifer, Palm, Bush, Dead, Umbrella, Cactus, Jungle, Cypress, DesertPlant, Gnarled, Banana, Fern, Rock, Tuft, Reed, Flower, Shrub, Pebble }
 
     // The game's own trees, from the island prefab TerrainLook also uses: each model with the settings its GPU Instancer manager draws it with
     // (distant billboards included) and the sizes it is planted in there. Kept for the whole session.
@@ -121,7 +121,11 @@ namespace SP2TerrainDiffusion.Ground
             Resources.Load("ERSideObjectsLog");
             GameObject rock = Resources.FindObjectsOfTypeAll<GameObject>().FirstOrDefault(x => x.name == "rocks_prefab");
             if (rock != null)
-Add(rock, TreeKind.Rock, 0.5f, 2.6f, 0.25f, 700f);
+            {
+                Add(rock, TreeKind.Rock, 0.5f, 2.6f, 0.25f, 700f);
+                Add(rock, TreeKind.Pebble, 0.12f, 0.45f, 0.25f, TdConfig.CoverKm.Value * 1000f);
+                Models[Models.Count - 1].Cover = true;
+            }
             else Log.Info("[TREES] the small rock (rocks_prefab) is not loaded: no rocks");
             // Grass, reeds and flowers near the ground: crossed cards with the pictures of the game's terrain grass.
             float grass = TdConfig.CoverKm.Value * 1000f;

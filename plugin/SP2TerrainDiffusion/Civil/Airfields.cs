@@ -23,6 +23,8 @@ namespace SP2TerrainDiffusion.Civil
             public Vector2 Along;       // unit vector of the heading (x, z)
             public float[][] Level;     // the level ground: u0, u1, v0, v1 along the runway and to its right
             public float Reach;         // of the ground changed for it, from the middle
+            public float Clear;         // of the trees held low for it (Clearance)
+            public AirportPlan Plan;    // what stands on it
 
             public float HeightAt(float x, float z) => Height + Grade * ((x - X) * Along.x + (z - Z) * Along.y);
 
@@ -34,6 +36,29 @@ namespace SP2TerrainDiffusion.Civil
             {
                 float dx = x - X, dz = z - Z, u = dx * Along.x + dz * Along.y;
                 return (new Vector2(dx, dz) - Mathf.Clamp(u, -0.5f * Length, 0.5f * Length) * Along).magnitude;
+            }
+
+            // To its level ground; 0 on it.
+            public float Beside(float x, float z)
+            {
+                float dx = x - X, dz = z - Z, u = dx * Along.x + dz * Along.y, v = dx * Along.y - dz * Along.x, least = float.MaxValue;
+                foreach (float[] r in Level)
+                {
+                    float a = Mathf.Max(0f, Mathf.Max(r[0] - u, u - r[1])), b = Mathf.Max(0f, Mathf.Max(r[2] - v, v - r[3]));
+                    least = Mathf.Min(least, a * a + b * b);
+                }
+                return Mathf.Sqrt(least);
+            }
+
+            // On its pavement or under a building, or closer to one than `margin`.
+            public bool Built(float x, float z, float margin)
+            {
+                float dx = x - X, dz = z - Z, u = dx * Along.x + dz * Along.y, v = dx * Along.y - dz * Along.x;
+                foreach (AirportPlan.Slab s in Plan.Slabs)
+                    if (v > s.Area.X0 - margin && v < s.Area.X1 + margin && u > s.Area.Z0 - margin && u < s.Area.Z1 + margin) return true;
+                foreach (AirportPlan.Item i in Plan.Items)
+                    if (Mathf.Abs(v - i.X) < 0.5f * i.SizeX + margin && Mathf.Abs(u - i.Z) < 0.5f * i.SizeZ + margin) return true;
+                return false;
             }
 
             public bool On(float x, float z)
@@ -67,6 +92,18 @@ namespace SP2TerrainDiffusion.Civil
         }
 
         public static bool Level(float x, float z) => At(x, z) != null;
+
+        // Those that hold trees low somewhere in the square; null: none.
+        public static Field[] Near(float xMin, float zMin, float size)
+        {
+            List<Field> near = null;
+            foreach (Field f in All)
+            {
+                float dx = Mathf.Max(0f, Mathf.Max(xMin - f.X, f.X - xMin - size)), dz = Mathf.Max(0f, Mathf.Max(zMin - f.Z, f.Z - zMin - size));
+                if (dx * dx + dz * dz < f.Clear * f.Clear) (near ?? (near = new List<Field>())).Add(f);
+            }
+            return near?.ToArray();
+        }
 
         // Whether level ground lies in the square.
         public static bool Touches(float xMin, float zMin, float size)
@@ -171,7 +208,7 @@ namespace SP2TerrainDiffusion.Civil
                 asking = null;
                 try
                 {
-                    if (reply.Ok) Read(reply.Json());
+                    if (reply.Ok) Read(reply.Json(), ground);
                 }
                 catch (Exception e)
                 {
@@ -202,7 +239,7 @@ namespace SP2TerrainDiffusion.Civil
             units.Clear();
         }
 
-        private static void Read(object json)
+        private static void Read(object json, Streamer ground)
         {
             int version = (int)MiniJson.Num(json, "version");
             string from = MiniJson.Str(json, "run");
@@ -231,8 +268,10 @@ namespace SP2TerrainDiffusion.Civil
             }
             if (now.SequenceEqual(All)) return;
             Remember(world, list);
+            Field[] changed = now.Except(All).Concat(All.Except(now)).ToArray();
             All = now;
             Version++;
+            ground.Repaint(changed);
             CultureInfo inv = CultureInfo.InvariantCulture;
             Log.Info("[AIR] " + now.Length + " airfield(s): " + string.Join("; ", now.Select(f => f.Name + " (" + f.Kind + ", " + (f.X / 1000f).ToString("0.0", inv) + ", " +
                                                                                                       (f.Z / 1000f).ToString("0.0", inv) + " km)")));
@@ -256,6 +295,8 @@ namespace SP2TerrainDiffusion.Civil
                 Paved = MiniJson.Bool(o, "paved"), Along = new Vector2(Mathf.Sin(rad), Mathf.Cos(rad)),
                 Level = MiniJson.Arr(o, "rects").Select(r => ((List<object>)r).Select(v => (float)(double)v).ToArray()).ToArray(),
             };
+            f.Clear = Clearance.Reach(f);
+            f.Plan = AirportPlan.Of(f.Kind, f.Length, f.Width, f.Side, f.Free, f.Heading, Airports.Seed(f.Id));
             f.Reach = f.Level.Max(r => new Vector2(Mathf.Max(-r[0], r[1]), Mathf.Max(-r[2], r[3])).magnitude);
             return f;
         }

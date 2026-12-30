@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.2.1
+
+- Airports: trees no longer hide the runway. Every tree stays under the surfaces real airports keep free (approach, take-off and sides), by its own height, the ground under it and the kind of airport, with a safety margin.
+- Airports: the forest ends in smaller, scattered trees and bushes instead of a straight wall.
+- Airports: grass, flowers and small stones grow up to the edge of the pavement.
+- Small stones on the ground near the camera everywhere.
+- New option in the config file: [Airports] TreeClearance (1 = as real airports, more = lower trees, 0 = as in 0.9.2).
+
+Your worlds stay as they are: nothing is generated again.
+
 ## 0.9.2
 
 New

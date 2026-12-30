@@ -834,6 +834,14 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   - Sobra: degrau de 11–16 cm entre estrada e pátio em 4 de 7 aeroportos; 5–6 cm em 3 cruzamentos (22 cm num da escala 0,5); guarda-corpo dentro de outra estrada em 1 lugar nas escalas 0,5 e 2; Dagvoll sem estrada;
     viadutos longos ao longo de vales (6/8); `RoadsEnabled` desligado com o avião numa ponte = ele cai.
   - Autoteste: `-td-coarse` repete tudo com Low e com chão de 30 m só até 2 km; `c2-test-sr` = cópia com TerrainSR.
+- 0.9.2.1 árvores perto dos aeroportos (30/12/2026): **testado no jogo pelo autoteste** (regional, local e terra, sem TerrainSR); só plugin, nada é gerado de novo. Montanha não vista.
+  - `Civil/Clearance.cs` (só números): superfícies livres sobre o plano da pista. Regional = FAR Part 77 (faixa de 152 m, 1:34, lados 1:7, folga 6 m); local = ICAO código 2 (80 m, 1:25, 1:5, 4,5 m); terra e
+    montanha = código 1 (60 m, 1:20, 1:5, 3 m). Cabeceira sem saída só tem a superfície lateral. `Field.Clear` = alcance, `Airfields.Near` = quais valem num quadrado.
+  - `TreePlanter.Fits`: chão + altura da árvore como é desenhada (`TreeStreamer.Tall`) tem de caber; `Counts` aumenta a altura por manchas e acaso, daí a borda difusa; senão árvore menor, arbusto ou nada.
+    A mesma regra (`Wood`) abre o chão de mata na textura; `Streamer.Repaint` repinta quando a lista de aeroportos muda.
+  - Capim, flores e pedrinhas (`TreeKind.Pebble`) na área plana, fora de pavimento e prédios (`Field.Built`). `[Airports] TreeClearance` (0–3, 1).
+  - Medido: 0 árvores acima das superfícies (antes 61–1225 por aeroporto); pista visível a 1500, 800 e 300 m numa rampa de 6 %; 66–69 FPS com 300 árvores por hectare.
+  - Autoteste: fotos `*-in-<m>-screen.png` pela câmera do jogo e a linha `[AUTO] trees:`.
 - Autoteste no jogo (`Diagnostics/AutoTest`, só com `-td-autotest`; desligado de outro modo): `tools/autotest.sh [mundo]` abre o SP2_ALT, voa, teleporta ao início do mundo, monta o mostruário,
   fotografa, mede (`[AUTO]`) e fecha o jogo em ~3 min; liga `LoadOnStart` do ScriptEngine só durante o teste e devolve tudo. Usa o mundo `c2-test` (cópia do New World 1). Abre na tela do usuário:
   pedir antes. Etapas novas: acrescentar passos em `Steps`.

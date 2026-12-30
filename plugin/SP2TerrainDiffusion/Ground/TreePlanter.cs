@@ -30,10 +30,12 @@ namespace SP2TerrainDiffusion.Ground
         private readonly Biomes biomes;
         private readonly IHeightField ground;
         private readonly string blocks;
+        private readonly Func<Tree, float> tall;    // m of a tree over the ground, as it is drawn
         private readonly ConcurrentDictionary<long, float[]> levels = new ConcurrentDictionary<long, float[]>();   // water of the blocks; empty: only the sea
 
-        public TreePlanter(Biomes biomes, IHeightField ground, string worldFolder)
+        public TreePlanter(Biomes biomes, IHeightField ground, string worldFolder, Func<Tree, float> tall)
         {
+            this.tall = tall;
             this.biomes = biomes;
             this.ground = ground;
             blocks = Path.Combine(worldFolder, "blocks");
@@ -47,6 +49,9 @@ namespace SP2TerrainDiffusion.Ground
             List<Tree> trees = new List<Tree>();
             int n = Mathf.Clamp(Mathf.RoundToInt(CellSize / (100f / Mathf.Sqrt(Mathf.Max(perHectare, 1f)))), 2, 120);
             float step = CellSize / n;
+            Civil.Airfields.Field[] fields = Civil.Airfields.Near(a * CellSize, b * CellSize, CellSize);
+            float strict = Mathf.Clamp(TdConfig.TreeClearance.Value, 0f, 3f);
+            if (strict <= 0f) fields = null;
             for (int i = 0; i < n; i++)
             for (int j = 0; j < n; j++)
             {
@@ -81,11 +86,12 @@ namespace SP2TerrainDiffusion.Ground
                 // Rocks on steep and bare ground, a few anywhere.
                 if (RiverCurrent.Hash(gx, gz, 89) < (0.004f + 0.05f * Biomes.Smooth(0.3f, 0.9f, slope) + 0.02f * (1f - g.Grass)) * Mathf.Clamp(perHectare / 40f, 0.25f, 2f))
                 {
-                    trees.Add(new Tree
+                    Tree stone = new Tree
                     {
                         X = x, Y = h, Z = z, Turn = RiverCurrent.Hash(gx, gz, 90) * 6.2831853f, Size = RiverCurrent.Hash(gx, gz, 91), Kind = (byte)TreeKind.Rock,
                         Pick = (byte)(RiverCurrent.Hash(gx, gz, 87) * 255.99f),
-                    });
+                    };
+                    if (fields == null || tall(stone) * strict <= Civil.Clearance.Room(fields, x, z, h)) trees.Add(stone);
                     continue;
                 }
                 float chance = Mathf.Max(Biomes.Wooded(x, z, g.Trees) * (0.3f + 0.7f * Mathf.Min(g.Trees * 1.5f, 1f)), 0.035f * Mathf.Min(g.Trees * 4f, 1f));
@@ -100,14 +106,30 @@ namespace SP2TerrainDiffusion.Ground
                 if (kind == TreeKind.Bush) kind = ShrubAt(g, Biomes.Wooded(x, z, g.Trees), RiverCurrent.Hash(gx, gz, 92));
                 // Smaller towards the limits of where trees grow.
                 float size = RiverCurrent.Hash(gx, gz, 85) * (0.35f + 0.65f * Mathf.Min(g.Trees * 1.4f, 1f));
-                trees.Add(new Tree
+                Tree tree = new Tree
                 {
                     X = x, Y = h - 0.15f - 0.5f * Mathf.Min(slope, 1f), Z = z, Turn = RiverCurrent.Hash(gx, gz, 86) * 6.2831853f, Size = size, Kind = (byte)kind,
                     Pick = (byte)(RiverCurrent.Hash(gx, gz, 87) * 255.99f),
-                });
+                };
+                if (fields != null && !Fits(ref tree, Civil.Clearance.Room(fields, x, z, h), strict, RiverCurrent.Hash(gx, gz, 103), RiverCurrent.Hash(gx, gz, 104))) continue;
+                trees.Add(tree);
             }
             cell.Trees = trees.ToArray();
             return cell;
+        }
+
+        // Under the surfaces an airfield keeps free: the tree as it is, a young one, or a bush in its place. False: nothing.
+        private bool Fits(ref Tree t, float room, float strict, float luck, float other)
+        {
+            if (room >= Civil.Clearance.Free) return true;
+            float counts = Civil.Clearance.Counts(1f, t.X, t.Z, luck) * strict;
+            if (tall(t) * counts <= room) return true;
+            t.Size *= 0.6f * other;
+            if (other > 0.35f && tall(t) * counts <= room) return true;
+            if (other > 0.45f) return false;
+            t.Kind = (byte)TreeKind.Bush;
+            t.Size = other;
+            return tall(t) * counts <= room;
         }
 
         // What grows low between the trees: bananas in the hot rain forest, ferns under humid woods, agaves where it is dry and warm.
@@ -127,13 +149,17 @@ namespace SP2TerrainDiffusion.Ground
             List<Tree> cover = new List<Tree>();
             int n = Mathf.Clamp(Mathf.RoundToInt(CoverSize * Mathf.Sqrt(Mathf.Max(perSquareMetre, 0.01f))), 2, 400);
             float step = CoverSize / n;
+            Civil.Airfields.Field[] fields = Civil.Airfields.Near(a * CoverSize, b * CoverSize, CoverSize);
+            if (TdConfig.TreeClearance.Value <= 0f) fields = null;
             for (int i = 0; i < n; i++)
             for (int j = 0; j < n; j++)
             {
                 long gx = (long)a * n + i, gz = (long)b * n + j;
                 float x = a * CoverSize + (i + RiverCurrent.Hash(gx, gz, 93)) * step, z = b * CoverSize + (j + RiverCurrent.Hash(gx, gz, 94)) * step;
                 float h = ground.Height(x, z);
-                if (!(h > 0.6f) || Civil.Airfields.Level(x, z) || Civil.Roads.On(x, z, 0.8f)) continue;
+                if (!(h > 0.6f) || Civil.Roads.On(x, z, 0.8f)) continue;
+                Civil.Airfields.Field field = Civil.Airfields.At(x, z);   // mown grass there, up to the pavement
+                if (field != null && field.Built(x, z, 0.7f)) continue;
                 float sx = (ground.Height(x + 3f, z) - ground.Height(x - 3f, z)) / 6f, sz = (ground.Height(x, z + 3f) - ground.Height(x, z - 3f)) / 6f;
                 Biomes.Climate c;
                 if (!climate.At(x, z, sx, sz, out c))
@@ -145,17 +171,26 @@ namespace SP2TerrainDiffusion.Ground
                 Growth g = Biomes.Grow(c, h);
                 float above = h - WaterAt(x, z), luck = RiverCurrent.Hash(gx, gz, 95), kind = RiverCurrent.Hash(gx, gz, 96);
                 if (above < 0.15f) continue;
+                // Small stones, more of them on bare and steep ground.
+                if (RiverCurrent.Hash(gx, gz, 105) < 0.012f + 0.03f * (1f - g.Grass) + 0.03f * Biomes.Smooth(0.3f, 0.9f, Mathf.Sqrt(sx * sx + sz * sz)))
+                {
+                    if (field == null || !field.Built(x, z, 8f))
+                        cover.Add(new Tree { X = x, Y = h, Z = z, Turn = RiverCurrent.Hash(gx, gz, 99) * 6.2831853f, Size = Mathf.Pow(RiverCurrent.Hash(gx, gz, 100), 2f), Kind = (byte)TreeKind.Pebble });
+                    continue;
+                }
+                float wooded = Biomes.Wooded(x, z, g.Trees);
+                if (fields != null) wooded *= Civil.Clearance.Wood(Civil.Clearance.Room(fields, x, z, h), x, z);
                 // Reeds at the water's edge, thinning out up to 1.3 m above it.
                 bool shore = above < h - 0.01f && g.Temp > 3f && RiverCurrent.Hash(gx, gz, 102) < 1f - Biomes.Smooth(0.3f, 1.3f, above);
                 // Grass thins out under closed woods; patches of it, not an even lawn.
-                float chance = shore ? 0.8f : g.Grass * (1f - 0.75f * Biomes.Wooded(x, z, g.Trees)) * (0.35f + 0.65f * RiverCurrent.Noise(x / 23.0, z / 23.0, 97));
+                float chance = shore ? 0.8f : g.Grass * (1f - 0.75f * wooded) * (0.35f + 0.65f * RiverCurrent.Noise(x / 23.0, z / 23.0, 97));
                 if (luck >= chance) continue;
                 TreeKind what = shore ? TreeKind.Reed
                     : g.Temp > 4f && g.Temp < 24f && g.Dry < 1.5f && kind < 0.14f * RiverCurrent.Noise(x / 40.0, z / 40.0, 98) * 2f ? TreeKind.Flower
-                    : kind > 0.96f ? TreeKind.Shrub : TreeKind.Tuft;
+                    : kind > 0.96f && field == null ? TreeKind.Shrub : TreeKind.Tuft;
                 cover.Add(new Tree
                 {
-                    X = x, Y = h - 0.05f, Z = z, Turn = RiverCurrent.Hash(gx, gz, 99) * 6.2831853f, Size = RiverCurrent.Hash(gx, gz, 100) * (0.4f + 0.6f * Mathf.Min(g.Grass * 1.3f, 1f)),
+                    X = x, Y = h - (field == null ? 0.05f : 0.3f), Z = z, Turn = RiverCurrent.Hash(gx, gz, 99) * 6.2831853f, Size = RiverCurrent.Hash(gx, gz, 100) * (0.4f + 0.6f * Mathf.Min(g.Grass * 1.3f, 1f)),
                     Kind = (byte)what, Pick = (byte)(RiverCurrent.Hash(gx, gz, 101) * 255.99f),
                 });
             }

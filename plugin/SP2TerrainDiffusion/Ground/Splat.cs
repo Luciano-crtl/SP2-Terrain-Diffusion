@@ -70,6 +70,7 @@ namespace SP2TerrainDiffusion.Ground
             int res = heights.GetLength(0);
             float spacing = size / (res - 1);
             float[,,] a = Buffers.RentLayers(alphaRes, Layers);
+            Civil.Airfields.Field[] fields = Civil.Airfields.Near(x0, z0, size);
             float[] w = new float[Layers], soil = new float[Layers];
             for (int ay = 0; ay < alphaRes; ay++)
             for (int ax = 0; ax < alphaRes; ax++)
@@ -91,7 +92,8 @@ namespace SP2TerrainDiffusion.Ground
                 if (climate != null && climate.At(px, pz, gx, gz, out c))
                 {
                     Growth g = Biomes.Grow(c, h);
-                    Weights(h, slope, g, px, pz, w, soil);
+                    float wooded = fields == null ? 1f : Civil.Clearance.Wood(Civil.Clearance.Room(fields, px, pz, h), px, pz);
+                    Weights(h, slope, g, px, pz, wooded, w, soil);
                     if (g.Snow < 0.97f && slope < 0.87f) free.Add(h);
                     if (g.Snow > 0.5f) snowyTexels++;
                     middle += Biomes.SnowHeight(c);
@@ -146,8 +148,8 @@ namespace SP2TerrainDiffusion.Ground
         }
 
         // The layers by what grows there: forest floor under the woods, green or dry grass, bare earth, sand in the deserts, snow where it
-        // never melts; rock and cliff by the slope. soil: scratch, as long as w.
-        private void Weights(float h, float slope, Growth g, float x, float z, float[] w, float[] soil)
+        // never melts; rock and cliff by the slope. wooded: of the woods left beside an airfield. soil: scratch, as long as w.
+        private void Weights(float h, float slope, Growth g, float x, float z, float wooded, float[] w, float[] soil)
         {
             if (h < 0f)
             {
@@ -170,7 +172,7 @@ namespace SP2TerrainDiffusion.Ground
 
             // What each soil has going for it here, times a slow noise of its own, squared: one of them wins in each patch of a hundred or two
             // metres. The game's shader mixes only the three strongest layers of a place, so many weak ones came out as a grey average.
-            float wood = Biomes.Wooded(x, z, g.Trees), open = 1f - wood;
+            float wood = wooded * Biomes.Wooded(x, z, g.Trees), open = 1f - wood;
             float grassy = open * g.Grass * (1f - 0.6f * Smooth(2.5f, 5f, g.Dry)), bare = open - grassy;
             float lush = (1f - Smooth(0.7f, 1.5f, g.Dry)) * warmth, dunes = Smooth(2.5f, 8f, g.Dry) * Smooth(6f, 14f, g.Temp);
             Array.Clear(soil, 0, soil.Length);

@@ -66,7 +66,7 @@ namespace SP2TerrainDiffusion.Ground
         private Vector3 origin;
         private bool told;
         private float nextSelect, nextLog, distance, density, perSquareMetre;
-        private int uploads, airfields = -1, groundSeen = -1;
+        private int uploads, airfields = -1, fieldsSeen = -1, groundSeen = -1;
         private double uploadMs, uploadMax, plantMs;
         private int plantCount;
 
@@ -89,7 +89,7 @@ namespace SP2TerrainDiffusion.Ground
         {
             this.ground = ground;
             this.owner = owner;
-            planter = new TreePlanter(ground.Climate, ground.Field, worldFolder);
+            planter = new TreePlanter(ground.Climate, ground.Field, worldFolder, Tall);
             List<TreeModels.Model> models = TreeModels.Models;
             for (int k = 0; k < byKind.Length; k++) byKind[k] = new List<int>();
             for (int m = 0; m < models.Count; m++) byKind[(int)models[m].Kind].Add(m);
@@ -163,12 +163,14 @@ namespace SP2TerrainDiffusion.Ground
                 trees.Clear();
                 nextSelect = 0f;
             }
-            if (Civil.Airfields.Version + Civil.Roads.Version != airfields || ground.GroundVersion != groundSeen)
+            bool others = Civil.Airfields.Version != fieldsSeen;
+            if (others || Civil.Airfields.Version + Civil.Roads.Version != airfields || ground.GroundVersion != groundSeen)
             {
                 airfields = Civil.Airfields.Version + Civil.Roads.Version;
                 groundSeen = ground.GroundVersion;
-                PlantAgain(trees);
-                if (cover != null) PlantAgain(cover);
+                fieldsSeen = Civil.Airfields.Version;
+                PlantAgain(trees, others);
+                if (cover != null) PlantAgain(cover, others);
                 nextSelect = 0f;
             }
             Collect(trees, now);
@@ -185,10 +187,11 @@ namespace SP2TerrainDiffusion.Ground
         }
 
         // The squares an airfield or a road lies in: planted before it was there, or on the ground from before.
-        private static void PlantAgain(Layer l)
+        private static void PlantAgain(Layer l, bool airfields)
         {
             foreach (KeyValuePair<long, TreePlanter.Cell> kv in l.Cells)
-                if (Civil.Airfields.Touches((int)(kv.Key >> 32) * l.Size - 300f, (int)(uint)kv.Key * l.Size - 300f, l.Size + 600f) ||
+                if (airfields && Civil.Airfields.Near((int)(kv.Key >> 32) * l.Size, (int)(uint)kv.Key * l.Size, l.Size) != null ||
+                    Civil.Airfields.Touches((int)(kv.Key >> 32) * l.Size - 300f, (int)(uint)kv.Key * l.Size - 300f, l.Size + 600f) ||
                     Civil.Roads.Touches((int)(kv.Key >> 32) * l.Size - 60f, (int)(uint)kv.Key * l.Size - 60f, l.Size + 120f)) kv.Value.Climate = false;
             foreach (long key in l.Planting.Keys) l.Outdated.Add(key);
         }
@@ -418,6 +421,47 @@ namespace SP2TerrainDiffusion.Ground
                 if (of.Count == 0) return -1;
             }
             return of[t.Pick * of.Count / 256];
+        }
+
+        // How far a tree stands out of the ground as it is drawn, m. Called by the workers that plant.
+        private float Tall(TreePlanter.Tree t)
+        {
+            float ours = own != null && Ours(t, Mathf.Clamp01(TdConfig.OwnShare.Value)) ? 20f : 0f;
+            int m = ModelOf(t);
+            if (m < 0) return ours;
+            TreeModels.Model model = TreeModels.Models[m];
+            return Mathf.Max(ours, (model.Height0 + (model.Height1 - model.Height0) * t.Size) * (model.Height - model.Sink * model.PrefabScale.y));
+        }
+
+        // The trees standing where an airfield limits them: how many, and how many reach over the surface (for the self-test).
+        public string Check(Civil.Airfields.Field f)
+        {
+            int near = 0, over = 0, grass = 0, stones = 0, built = 0;
+            float worst = 0f, tallest = 0f;
+            foreach (TreePlanter.Cell c in trees.Cells.Values)
+                foreach (TreePlanter.Tree t in c.Trees)
+                {
+                    float top = Civil.Clearance.Surface(f, t.X, t.Z);
+                    if (top >= Civil.Clearance.Free) continue;
+                    float tall = Tall(t);
+                    near++;
+                    tallest = Mathf.Max(tallest, tall);
+                    if (t.Y + tall <= top) continue;
+                    over++;
+                    worst = Mathf.Max(worst, t.Y + tall - top);
+                }
+            if (cover != null)
+                foreach (TreePlanter.Cell c in cover.Cells.Values)
+                    foreach (TreePlanter.Tree t in c.Trees)
+                    {
+                        if (!f.On(t.X, t.Z)) continue;
+                        if (t.Kind == (byte)TreeKind.Pebble) stones++;
+                        else grass++;
+                        if (f.Built(t.X, t.Z, 0f)) built++;
+                    }
+            CultureInfo inv = CultureInfo.InvariantCulture;
+            return near + " trees and bushes up to " + tallest.ToString("0.0", inv) + " m under its surfaces, " + over + " over them (by up to " + worst.ToString("0.0", inv) + " m); on its level ground " + grass +
+                   " tufts and " + stones + " stones, " + built + " of them on pavement";
         }
 
         private void Upload(Layer l, Batch r)

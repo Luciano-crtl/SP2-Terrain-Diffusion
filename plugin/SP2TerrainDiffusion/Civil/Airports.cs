@@ -159,7 +159,7 @@ namespace SP2TerrainDiffusion.Civil
 
         private static Port Add(Airfields.Field f)
         {
-            Port p = new Port { Field = f, Plan = AirportPlan.Of(f.Kind, f.Length, f.Width, f.Side, f.Free, f.Heading, Seed(f.Id)) };
+            Port p = new Port { Field = f, Plan = f.Plan };
             p.Root = new GameObject("SP2TD airport " + f.Name);
             p.Root.transform.SetParent(TdFlight.Root.transform, false);
             p.Root.transform.localPosition = new Vector3(f.X, f.Height, f.Z);
@@ -170,7 +170,7 @@ namespace SP2TerrainDiffusion.Civil
         }
 
         // The same in every session (string.GetHashCode is not promised to be).
-        private static int Seed(string id)
+        internal static int Seed(string id)
         {
             uint h = 2166136261;
             foreach (char c in id) h = (h ^ c) * 16777619;
