@@ -805,6 +805,21 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   - Medido no jogo (30/12, 2 rodadas): raios em todo o pavimento sem furo; a 20 m/s a altura não muda; sair pela borda, 11 cm; 64–68 FPS nos aeroportos contra 70 no início do mundo; construir um regional
     custa ~35 ms na 1ª vez, em quadros separados. Visíveis a 5 km. Não vistos: montanha, lista de locais de um mundo "Procedural only", F6 e troca de mundo, decolar e pousar, PAPI em voo, menu do mapa.
   - Autoteste: `tools/autotest.sh c2-test -td-airports` pula o mostruário e visita um aeroporto de cada tipo (raios, peças, fotos, rolagem, noite, aproximação, lista do jogo).
+- C5a/b estradas (30/12/2026): **testado no jogo pelo autoteste** (principal, vicinal e trechos altos). Servidor 0.27.0, API 17, `GENERATOR` igual. Faltam pontes, cruzamentos e
+  acesso aos aeroportos (C5c).
+  - `sp2td/civ/roads.py`: rota da C1 refeita no chão de 60 m (`Laying`: Dijkstra num corredor, curvas, subida até 8 % na principal e 12 % na vicinal, mais onde o corte seria fundo).
+    Na divisa de regiões: `stub` reto de ±300 m na altura do chão. `shape` = leito nos blocos e unidades finas (`DEEP` 0,25 m abaixo da pista). `VERSION` refaz só estradas e leitos.
+    Arquivo `civ/<digest>/t_<versão>_<u>_<v>.bin`. `Store` do `airfields.py` guarda aeroportos e estradas; `/airfields` diz a pasta e os arquivos.
+  - Água nunca muda; chão a < 3 m acima do nível pintado não é aterrado. Na borda do bloco só valem amostras molhadas (`NEXT`): os níveis pintados sob as margens diferem entre vizinhos.
+  - Plugin `Civil/RoadNet` (arquivos, busca) e `RoadMesh` (só números): trechos de 480 m; a pista passa 0,12 m acima do chão desenhado e 2,5 m acima da água (`RoadWater`), com rampa de 8 %; onde
+    o chão fica > 2,5 m abaixo vira tabuleiro. `Civil/Roads`: trechos perto da câmera feitos em worker, refeitos quando muda o chão na memória; colisão até 1,5 km; o que se vê sobe com a distância.
+    Sem árvores, capim nem rugosidade do chão de rio na pista. Config `[Roads]` Enabled, RadiusKm, GroundError; painel de voo e presets.
+  - Medido (New World 1, região (0,0)): 552 km, 31 estradas, 3,5 s; 690 trechos com chão: ~1270 triângulos, 0,4 ms em worker, até ~4 ms ao criar; emendas exatas; chão acima da pista em 15 de 548 mil
+    pontos (máx. 18 cm). FPS igual com e sem estradas.
+  - Sobra: 2,2 % das principais e 0,7 % das vicinais ficam > 10 m acima do chão (até ~110 m sobre ravinas), porque o bloco cava o rio mais fundo do que o plano sabe; pode ser um viaduto de 800 m sem
+    pilar (New World 1, X 13, Z −49,5 km). Divisa com região ainda sem plano: degrau até ela ser planejada. Raras vicinais com até 30 % de subida.
+  - Logs: servidor `[ROADS] region ...`; jogo `[ROADS] n road(s), ...`, `[ROADS] n stretch(es) built ...`.
+  - Autoteste: `tools/autotest.sh c2-test -td-roads` (ou `-td-road=<estrada>/<trecho>`, repetível). TerrainSR com estradas: não visto no jogo.
 - Autoteste no jogo (`Diagnostics/AutoTest`, só com `-td-autotest`; desligado de outro modo): `tools/autotest.sh [mundo]` abre o SP2_ALT, voa, teleporta ao início do mundo, monta o mostruário,
   fotografa, mede (`[AUTO]`) e fecha o jogo em ~3 min; liga `LoadOnStart` do ScriptEngine só durante o teste e devolve tudo. Usa o mundo `c2-test` (cópia do New World 1). Abre na tela do usuário:
   pedir antes. Etapas novas: acrescentar passos em `Steps`.
