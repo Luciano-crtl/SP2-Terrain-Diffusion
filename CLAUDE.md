@@ -59,6 +59,7 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   `GroundData` (`LowGridStore` 65²/bloco, `HybridMask`, `StreamField`), `Splat` (altura/declive -> layers), `BlockTerrain`
   (blocos 513² float32) + `SpawnInfo`, `TestTerrain`, `TerrainLook` (MicroSplat do `SPNIsland`), `GameTerrainRegistry`
   (`ProximityLoader.Terrains` + eventos Loaded/Unloaded por reflection), `SpawnGuard`.
+- `Civil/` `GamePieces`, `HangarDoor`, `RunwayMesh`, `PieceShow` (mostruário), `Airfields` (aeroportos do servidor, C3).
 - `Ground/` (P15) `Biomes`, `TreeModels`, `TreePlanter`, `TreeStreamer`; `Buffers` (vetores reaproveitados), `DetailDistances`, `TilePicture`.
 - `Wind/` `WindHeightmapFeeder` (janela móvel do slope wind, troca por reflection, libera 3 frames depois; `OursInstalled`),
   `ThermalSpawner`, `WindProbe`.
@@ -70,7 +71,7 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   avião = `LocalPlayer.GlobalPosition` + `Aircraft.OrientedCenterOfMassRigidBodies.forward`; config `[Map]`).
 - `server/` (Python): `run_server.py` (entrada; com `--log` manda stdout/stderr para `server.stderr.txt`),
   `sp2td/server.py` (ThreadingHTTPServer + 1 worker de GPU com fila de prioridade; `/health`, `/world/open|close`, `/pregen`,
-  `/spawn`, `/block`, `/lowres`, `/fine`, `/water`, `/rivers`, `/map/tile`, `/map/info`, `/map/probe`, `/shutdown`; API 9), `sp2td/blocks.py` (formato, cache em disco, busca do spawn). Bloco (bi,bj): pixel inicial
+  `/spawn`, `/block`, `/lowres`, `/fine`, `/water`, `/rivers`, `/map/tile`, `/map/info`, `/map/probe`, `/airfields`, `/shutdown`; API 16), `sp2td/blocks.py` (formato, cache em disco, busca do spawn). Bloco (bi,bj): pixel inicial
   (bi*512-256, bj*512-256), X = j*s, Z = -i*s (s = 30 m × escala horizontal), linha 0 = norte, bordas compartilhadas. Grade baixa = amostras a cada 8 px
   (do bloco, ou do canal 4 dos latentes: pixel latente p centrado no nativo 8p+3,5; RMS 30–46 m contra o bloco).
   Layout (P6): `settings.py`, `noise.py`, `tectonics.py`, `lake.py`, `pipeline.py`; célula grossa = 256 px nativos.
@@ -760,7 +761,7 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
     ao lado de rios, nomes juntos no nível 6. Mundo com rios desligados só tem as cidades.
   - Logs: servidor `[CIV] region (u,v) ...`. Teste no jogo: tecla M, Civilization (legenda, nomes, leitura sob o cursor); mudar "Villages" e ver que o terreno não é refeito.
 - C2 mostruário das peças de aeroporto (30/12/2026): **testado no jogo pelo autoteste** (29 de 29 sem falha, colisão em todas, 15 de 15 portas abrem e fecham, avião parado e a 20 m/s sem salto); decolar e pousar não testados.
-  - `Civil/GamePieces`: 23 peças (caminho do `Resources`, filho do prefab, `Sink` = metros de fundação enterrados). `Copy` copia só o filho debaixo de um pai **desligado**, tira os
+  - `Civil/GamePieces`: 24 peças (caminho do `Resources`, filho do prefab, `Sink` = metros de fundação enterrados). `Copy` copia só o filho debaixo de um pai **desligado**, tira os
     scripts da ilha e da rede antes de eles iniciarem (`Kept` = os que ficam), corrige camadas 0 e 11 para 23 (o jogo não olha 0 e 11), mede e tira só a
     guinada. `Mend` = material que não desenha vira cópia do `CorrugatedWhite`. `Building`/`HouseStyle` = `BuildingScript` do jogo com os estilos de Vetusta.
   - `Civil/HangarDoor`: porta por gatilho nosso (o `NetworkTriggerStateScript` exige a rede da ilha). `Civil/RunwayMesh` (só números): a pintura é recortada na malha, não sobreposta.
@@ -768,7 +769,24 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
     de voo; "Put me on the runway" = `Teleport.PutDown`. As árvores somem enquanto está aberto. Os prefabs das ilhas ficam na memória até a cena mudar.
   - Pisos do jogo: `AsphaltTarmac`, `ConcreteBare` (DalandBase), `Asphalt`, `ConcreteBareLight` (KunimitsuBase); 9 m por repetição.
   - Logs: `[SHOW] loaded <prefab> in n ms`, uma linha por peça (`PROBLEM:` = falhou), `[SHOW] pieces: n tried, n fine`.
-  - Descartado: `WW2_Hangar2` (material camuflado sai quase preto). `Hangar_2` fica sobre um bloco de 4,9 m, enterrado por `Sink`. `Facade_A_01` traz dois andares por módulo. Casas sem porta: resolver na C6.
+  - `WW2_Hangar2` saiu quase preto numa foto de sol baixo; voltou à lista em 30/12 porque o usuário o vê normal (conferir de dia no próximo autoteste). `Hangar_2` fica sobre um bloco de 4,9 m, enterrado por `Sink`. `Facade_A_01` traz dois andares por módulo. Casas sem porta: resolver na C6.
+- C3 sítio e terreno dos aeroportos (30/12/2026): **servidor testado com o modelo e na CPU; plugin só compilado, nada visto no jogo**. Servidor 0.26.0, API 16, `GENERATOR` igual. 102 testes
+  (`tests/test_airfields.py`). Não há construção nem pavimento ainda (C4): só o chão plano.
+  - `sp2td/civ/airfields.py`: `choose` (até 15 km do lugar que pediu; regional 1500/1200 m, local 900, terra 600, montanha 450; cai para o tipo menor se não cabe), `shape` (o terreno: plano inclinado só
+    ao longo da pista; taludes 1:4 que terminam a 300 m), `Store`. `VERSION` refaz a escolha. Arquivos: `hydro/<digest>/s_a_b.npz` (chão de 60 m), `civ/<digest>/a_1_u_v.json`,
+    `blocks/o_bi_bj.f32` (chão gerado do bloco aplainado), `blocks/air.txt` (de que plano são; outro plano = originais de volta).
+  - Blocos nunca esperam: thread `_air_worker` escolhe quando a região tem plano de rios, civilização e os 16 `s_`; blocos e unidades finas novos já saem aplainados, os antigos são refeitos por `apply`
+    (com `fine_lock` e `cond`, nesta ordem). Mundo salvo: jobs `survey`, os últimos da fila da placa.
+  - `GET /airfields?world&since&x&z` = lista e o que mudou no disco desde a versão `since` (`run` troca quando o mundo é reaberto). Plugin `Civil/Airfields.cs` pergunta a cada 5 s;
+    `Streamer.ReadAgain` relê blocos e unidades, mas não com uma aeronave a menos de 150 m do chão perto do aeroporto. Sem chão de rio (L−3/−4), árvores, capim ou pedras na área.
+  - Mapa: pista no lugar e rumo certos na camada Civilization; leitura sob o cursor com cabeceiras, tamanho, altitude, inclinação e mão única.
+  - Medido (New World 1): 30 pedidos, 30 lugares; escolha 1,6–6,8 s por região (13 s com Airports 2) na thread de menor prioridade; pista exata a 30, 15 e 7,5 m; regras conferidas por código
+    independente. Fora dos 43 blocos salvos esse teste usou o chão de 240 m ampliado: em relevo real pode faltar lugar.
+  - Servidor real: mundo salvo aplainado 11 s depois de aberto, com os `s_` prontos (45 s sem eles), 38 blocos sem aeroporto idênticos byte a byte; mundo novo, 9 blocos em 96 s, emendas iguais, 5 aeroportos
+    logo depois. Custo extra num mundo novo estimado em ~2 s (0,06 s por ladrilho de chão); não comparado com uma rodada sem aeroportos.
+  - Visto de passagem: no New World 1, 13 emendas entre blocos salvos com horas de diferença divergem até 2,3 m, sem aeroporto; causa não investigada.
+  - Logs: servidor `[AIR] region (u,v) ...`; jogo `[AIR] n airfield(s): ...`, `[AIR] ground levelled for airfields read again ...`.
+  - O autoteste vai ao aeroporto mais próximo, mede a pista por raios e empurra o avião a 20 m/s (essa parte ainda não rodou).
 - Autoteste no jogo (`Diagnostics/AutoTest`, só com `-td-autotest`; desligado de outro modo): `tools/autotest.sh [mundo]` abre o SP2_ALT, voa, teleporta ao início do mundo, monta o mostruário,
   fotografa, mede (`[AUTO]`) e fecha o jogo em ~3 min; liga `LoadOnStart` do ScriptEngine só durante o teste e devolve tudo. Usa o mundo `c2-test` (cópia do New World 1). Abre na tela do usuário:
   pedir antes. Etapas novas: acrescentar passos em `Steps`.

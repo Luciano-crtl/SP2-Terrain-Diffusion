@@ -71,7 +71,7 @@ para regiões.
   dois povoados nunca ficam a menos de 2 km, mesmo em regiões diferentes.
 - **Estradas:** só estradas entre cidades cruzam divisas. A lista de ligações sai do mapa grosso; o ponto exato é calculado numa faixa dos dois lados, só com o
   chão de 240 m e os rios já fixados na divisa. O teste usou os rios já planejados dos dois lados; **esta versão ainda precisa ser testada**.
-- **Aeroportos:** a pista e a área aplainada ficam inteiras dentro da região, a pelo menos 3 km da borda.
+- **Aeroportos:** a pista e a área aplainada ficam inteiras dentro da região, a pelo menos 3,9 km da borda (a aproximação de 3 km cabe na região).
 
 ## 4. Povoados
 
@@ -182,6 +182,8 @@ Botão no painel de voo, como o das plantas: pista de teste, prédios de aeropor
 ### C3. Sítio e terreno do aeroporto
 Avaliação de pistas, escolha final, terreno aplainado nos blocos e no chão fino, mundos salvos.
 - Pronto quando: a pista não passa de 5 cm do perfil planejado em 30 e 7,5 m; emendas entre blocos iguais; blocos sem aeroporto idênticos byte a byte.
+- Feita em 30/12/2026 (servidor com o modelo; no jogo ainda não vista). Código: `civ/airfields.py`, `Civil/Airfields.cs`. Diferenças do plano: em vez de notas, cada região
+  guarda o chão de 30 m em média de 60 m (~5 MB); os blocos nunca esperam o aeroporto, são aplainados depois, e o chão gerado fica guardado em `o_bi_bj.f32`.
 
 ### C4. Aeroporto completo
 Pista, prédios, luzes, locais de decolagem, mapa e teleporte.
