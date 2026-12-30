@@ -43,7 +43,7 @@ namespace SP2TerrainDiffusion.Civil
         public static volatile Field[] All = None;    // replaced as a whole: read by the workers
         public static int Version { get; private set; }
 
-        private static string world = "";
+        private static string world = "", run = "";   // run: this opening of the world on the server
         private static Task<ServerReply> asking;
         private static float nextAsk;
         private static int seen;
@@ -74,6 +74,7 @@ namespace SP2TerrainDiffusion.Civil
             Version++;
             asking = null;
             seen = 0;
+            run = "";
             nextAsk = 0f;
             blocks.Clear();
             units.Clear();
@@ -103,7 +104,11 @@ namespace SP2TerrainDiffusion.Civil
             if (asking == null && now >= nextAsk)
             {
                 nextAsk = now + LookEvery;
-                if (Pregen.WorldOpenOnServer(w.Id))
+                if (w.AirportDensity <= 0f)
+                    nextAsk = float.MaxValue;
+                else if (!Pregen.WorldOpenOnServer(w.Id))
+                    Pregen.Request(w);   // a flight over ground that is all on the disk has not opened it
+                else
                     asking = ServerApi.Get("/airfields" + ServerApi.Query("world", w.Id, "since", seen, "x", Mathf.Round(camera.x), "z", Mathf.Round(camera.y)), 10f);
             }
             if (blocks.Count == 0 && units.Count == 0) return;
@@ -122,12 +127,15 @@ namespace SP2TerrainDiffusion.Civil
         private static void Read(object json)
         {
             int version = (int)MiniJson.Num(json, "version");
-            if (version < seen)
+            string from = MiniJson.Str(json, "run");
+            if (run.Length > 0 && from != run)
             {
+                run = from;
                 seen = 0;   // the server opened the world again: ask from the start
                 nextAsk = 0f;
                 return;
             }
+            run = from;
             seen = version;
             Pairs(MiniJson.Arr(json, "blocks"), blocks);
             Pairs(MiniJson.Arr(json, "fine"), units);

@@ -706,6 +706,14 @@ class Server:
                 try:
                     if self._air_step(w, u, v):
                         w.air.done(u, v)
+                except OSError as e:  # a file somebody holds open: again at the next step, for a while
+                    w.air.trouble[u, v] = w.air.trouble.get((u, v), 0) + 1
+                    if w.air.trouble[u, v] == 1:
+                        log.warning("[AIR] region (%d,%d) of %s: %s; trying again", u, v, w.id, e)
+                    if w.air.trouble[u, v] >= 30:
+                        w.air.failed[u, v] = str(e)
+                        w.air.done(u, v)
+                        log.error("[AIR] region (%d,%d) of %s given up: %s", u, v, w.id, e)
                 except Exception as e:
                     w.air.failed[u, v] = str(e)
                     w.air.done(u, v)
@@ -724,10 +732,14 @@ class Server:
                 return False
             missing = airfields.missing(w.plans, u, v) if any(p["airport"] for p in civil["settlements"]) else []
             if missing:
+                if any(w.air.lost.get(k, 0) >= 5 for k in missing):
+                    raise RuntimeError("its ground could not be surveyed")
                 for a, b in missing:
                     self.block_job(w, a, b, PRIO_MAP, order=1e12, kind="survey", ttl=60.0)  # behind the map and the flight
                 return False
             t = time.perf_counter()
+            if any(p["airport"] for p in civil["settlements"]) and airfields.survey(w.plans, u, v, 1.0) is None:
+                return False  # a damaged file: surveyed again
             plan = self._choose_airfields(w, u, v, civil)
             with self.fine_lock, self.cond:  # nothing is written meanwhile: whatever comes later follows the plan
                 if self.world is not w:
@@ -969,6 +981,8 @@ class Server:
                     del self.pending[key]
             if w is not None and w.id == job.world_id and not job.error:
                 w.map.bump()
+        if job.kind == "survey" and job.error and not job.error.startswith("dropped") and w is not None and w.id == job.world_id:
+            w.air.lost[job.bi, job.bj] = w.air.lost.get((job.bi, job.bj), 0) + 1
         if job.kind == "block" and w is not None and w.id == job.world_id:
             p = w.pregen
             if p is not None and (job.bi, job.bj) in p["waiting"]:

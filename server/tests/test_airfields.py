@@ -7,6 +7,7 @@ from __future__ import annotations
 import shutil
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from pathlib import Path
@@ -133,6 +134,55 @@ class Files(unittest.TestCase):
         s = self.store()
         s.save({"u": 0, "v": 0, "fields": [self.f], "none": []})
         self.assertEqual(self.store().apply(0, 0), [(0, 0)])
+
+    def test_two_airfields_in_one_block(self):
+        a, b = field("dirt", x=-3000.0, z=0.0, heading=0.0), field("dirt", x=3000.0, z=0.0, heading=0.0)
+        self.blocks.write(0, 0, block(0, 0))
+        under = [(u, v) for u in range(4) for v in range(4)]
+        for k in under:
+            self.blocks.write_fine(*k, np.zeros((513, 513), "f4"), np.zeros((257, 257), "f4"), None)
+        s = self.store()
+        s.plans[0, 0] = {"u": 0, "v": 0, "fields": [a, b], "none": []}
+        self.assertEqual(s.apply(0, 0), [(0, 0)])
+        for f in (a, b):
+            u, v = int((-f["z"] / S + 256) // 128), int((f["x"] / S + 256) // 128)
+            self.assertFalse(self.blocks.has_fine(u, v))
+            self.assertIn((u, v), s.news(0)["fine"])
+        self.assertEqual(s.apply(0, 0), [])
+
+    def test_ended_between_the_original_and_the_block(self):
+        a = block(0, 0)
+        self.blocks.write(0, 0, a)
+        shutil.copy(self.blocks.path(0, 0), self.blocks.original_path(0, 0))
+        s = self.store()
+        s.plans[0, 0] = {"u": 0, "v": 0, "fields": [self.f], "none": []}
+        # keep_airfields() gave the original back when the plan is new: put it there again
+        shutil.copy(self.blocks.path(0, 0), self.blocks.original_path(0, 0))
+        self.assertEqual(s.apply(0, 0), [(0, 0)])
+        np.testing.assert_array_equal(self.blocks.read(0, 0), s.shape_block(a, 0, 0))
+
+    def test_damaged_files(self):
+        self.blocks.write(0, 0, block(0, 0))
+        s = self.store()
+        for k, text in enumerate(("{}", "[]", '{"u":0,"v":0}', '{"u":0,"v":0,"fields":[{}]}', "")):
+            (self.folder / f"a_{A.VERSION}_0_{k}.json").write_text(text)
+        self.assertEqual(self.store().plans, {})
+        self.blocks.original_path(0, 0).write_bytes(b"short")
+        self.store("b")
+        self.assertFalse(self.blocks.has(0, 0) or self.blocks.original_path(0, 0).exists())
+        plans = D.PlanStore(self.folder / "hydro")
+        plans.folder.mkdir(parents=True, exist_ok=True)
+        (plans.folder / "s_0_0.npz").write_bytes(b"short")
+        self.assertIsNone(plans.survey(0, 0))
+        self.assertFalse(plans.has_survey(0, 0))
+
+    def test_a_block_somebody_reads(self):
+        self.blocks.write(0, 0, block(0, 0))
+        s = self.store()
+        s.plans[0, 0] = {"u": 0, "v": 0, "fields": [self.f], "none": []}
+        held = open(self.blocks.path(0, 0), "rb")
+        threading.Timer(0.1, held.close).start()
+        self.assertEqual(s.apply(0, 0), [(0, 0)])
 
 
 class Sites(unittest.TestCase):

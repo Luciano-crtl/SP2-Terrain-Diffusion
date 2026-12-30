@@ -67,6 +67,7 @@ namespace SP2TerrainDiffusion.Worlds
             List<ReservedZones.Zone> targetZones = ReservedZones.For(target);
             string targetKey = ReservedZones.GenerationKey(target, targetZones);
             if (world != null && target.Id == WorldId && targetKey == genKey && (!target.FineGround || (world.FineGround && world.Gullies == target.Gullies)) &&
+                world.AirportDensity == target.AirportDensity && world.RoadDensity == target.RoadDensity && world.VillageDensity == target.VillageDensity &&
                 (State == PregenState.Starting || State == PregenState.Running || State == PregenState.Done))
                 return;
 

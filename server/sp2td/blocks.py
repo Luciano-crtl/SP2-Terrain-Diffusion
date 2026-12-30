@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 
 import numpy as np
@@ -104,6 +105,14 @@ class BlockStore:
     def original_path(self, bi: int, bj: int) -> Path:
         return self.folder / f"o_{bi}_{bj}.f32"
 
+    def read_original(self, bi: int, bj: int) -> np.ndarray | None:
+        """The generated ground of a levelled block, None without (or with a damaged) file."""
+        try:
+            data = self.original_path(bi, bj).read_bytes()
+        except FileNotFoundError:
+            return None
+        return np.frombuffer(data, dtype="<f4").reshape(SAMPLES, SAMPLES) if len(data) == SAMPLES * SAMPLES * 4 else None
+
     def keep_airfields(self, digest: str) -> int:
         """The levelled blocks are those of the plan `digest`, or they get their generated ground back. Returns how many did."""
         path = self.folder / "air.txt"
@@ -116,13 +125,17 @@ class BlockStore:
         for f in back:
             bi, bj = (int(k) for k in f.stem.split("_")[1:])
             self.drop_fine(bi * BLOCK - BLOCK // 2, bj * BLOCK - BLOCK // 2, BLOCK, BLOCK)
-            os.replace(f, self.path(bi, bj))
+            if f.stat().st_size == SAMPLES * SAMPLES * 4:
+                _replace(f, self.path(bi, bj))
+            else:  # damaged: the block is made again
+                self.path(bi, bj).unlink(missing_ok=True)
+                f.unlink()
         _write_atomic(path, digest.encode())
         return len(back)
 
     def write_shaped(self, bi: int, bj: int, generated: np.ndarray, shaped: np.ndarray) -> None:
         """A block with an airfield levelled in it. The generated ground goes first: no levelled block without it."""
-        if not self.original_path(bi, bj).exists():
+        if self.read_original(bi, bj) is None:
             _write_atomic(self.original_path(bi, bj), np.ascontiguousarray(generated, dtype="<f4").tobytes())
         self.write(bi, bj, shaped)
 
@@ -304,7 +317,18 @@ class BlockStore:
 def _write_atomic(path: Path, data: bytes) -> None:
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_bytes(data)
-    os.replace(tmp, path)
+    _replace(tmp, path)
+
+
+def _replace(tmp: Path, path: Path) -> None:
+    """os.replace, but Windows refuses while somebody reads the old file: that takes a moment."""
+    for k in range(20):
+        try:
+            return os.replace(tmp, path)
+        except PermissionError:
+            if k == 19:
+                raise
+            time.sleep(0.02)
 
 
 # --- spawn ----------------------------------------------------------------------------------------------------------

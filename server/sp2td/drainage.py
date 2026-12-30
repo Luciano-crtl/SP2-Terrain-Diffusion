@@ -1112,7 +1112,10 @@ class PlanStore:
         def load(p):
             with np.load(p) as z:
                 return z["half_m"].astype(np.float32) * 0.5
-        return self._get("s", (a, b), f"s_{a}_{b}.npz", load)
+        val = self._get("s", (a, b), f"s_{a}_{b}.npz", load)
+        if val is None:
+            (self.folder / f"s_{a}_{b}.npz").unlink(missing_ok=True)  # damaged: has_survey() must not say it is there
+        return val
 
     def has_survey(self, a: int, b: int) -> bool:
         return self._has("s", (a, b), f"s_{a}_{b}.npz")

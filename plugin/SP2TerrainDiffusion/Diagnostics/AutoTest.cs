@@ -34,6 +34,7 @@ namespace SP2TerrainDiffusion.Diagnostics
         private static Camera eye;
         private static RenderTexture picture;
         private static Texture2D copy;
+        private static Transform stage;   // the pictures' axes away from the pieces
 
         // Called every frame by the plugin.
         public static void Tick()
@@ -197,6 +198,8 @@ namespace SP2TerrainDiffusion.Diagnostics
             PieceShow.Toggle();
             yield return 2f;
             Log.Info("[AUTO] pieces closed: " + (PieceShow.IsOpen || root != null ? "SOMETHING IS LEFT" : "nothing left"));
+
+            foreach (object o in Airfield()) yield return o;
         }
 
         // ---- the parts -----------------------------------------------------------------------------------------------------------------
@@ -387,13 +390,91 @@ namespace SP2TerrainDiffusion.Diagnostics
                      N(craft.Velocity.magnitude) + " m/s");
         }
 
+        // The nearest airfield: its levelled ground as the wheels meet it, before anything is built there.
+        private static IEnumerable<object> Airfield()
+        {
+            yield return For(240f, () => Airfields.All.Length > 0);
+            if (timedOut)
+            {
+                Log.Warn("[AUTO] NO AIRFIELD arrived");
+                yield break;
+            }
+            Vector3 here = Player.GlobalPosition;
+            Airfields.Field f = Airfields.All.OrderBy(a => new Vector2(a.X - here.x, a.Z - here.z).sqrMagnitude).First();
+            Teleport.Request(f.X, f.Z, Teleport.Kind.Ground);
+            yield return For(300f, () => !Teleport.Pending);
+            yield return For(60f, Ready);
+            yield return 20f;   // the fine ground, the trees
+            Log.Info("[AUTO] airfield " + f.Name + " (" + f.Kind + ", " + N(f.Length) + " x " + N(f.Width) + " m, heading " + N(f.Heading) + "): " + (timedOut ? "NOT READY, " : "") + Teleport.Status);
+            stage = new GameObject("SP2TD test axes").transform;
+            stage.SetParent(TdFlight.Root.transform, false);
+            stage.localPosition = new Vector3(f.X, f.Height, f.Z);
+            stage.localRotation = Quaternion.Euler(0f, f.Heading - 90f, 0f);
+
+            int rays = 0, missed = 0;
+            float worst = 0f, sum = 0f;
+            Vector3 offset = GameWorld.Instance.FloatingOriginOffset;
+            for (float u = -0.5f * f.Length; u <= 0.5f * f.Length; u += 10f)
+                for (int k = -2; k <= 2; k++)
+                {
+                    float v = k * 0.24f * f.Width, x = f.X + u * f.Along.x + v * f.Along.y, z = f.Z + u * f.Along.y - v * f.Along.x, want = f.HeightAt(x, z);
+                    rays++;
+                    if (!Physics.Raycast(new Vector3(x, want + 60f, z) - offset, Vector3.down, out RaycastHit hit, 120f, Mask, QueryTriggerInteraction.Ignore))
+                    {
+                        missed++;
+                        continue;
+                    }
+                    float off = Mathf.Abs(hit.point.y + offset.y - want);
+                    sum += off;
+                    worst = Mathf.Max(worst, off);
+                }
+            Log.Info("[AUTO] runway ground: " + rays + " rays, " + missed + " missed, off the plane " + (sum / Mathf.Max(1, rays - missed)).ToString("0.000", CultureInfo.InvariantCulture) + " m on average, " +
+                     worst.ToString("0.000", CultureInfo.InvariantCulture) + " m at worst" + (missed > 0 || worst > 0.05f ? "; PROBLEM" : ""));
+
+            float half = 0.5f * f.Length;
+            Shoot("95-airfield-above", new Vector3(-0.2f * half, half, -half), Vector3.zero);
+            yield return null;
+            Shoot("96-airfield-along", new Vector3(-half - 150f, 40f, 0f), Vector3.zero);
+            yield return null;
+            Shoot("97-airfield-ground", new Vector3(-half + 20f, 2f, 0f), new Vector3(0f, 1f, 0f));
+            yield return null;
+            foreach (object o in FrameTime("over the airfield")) yield return o;
+
+            AircraftScript craft = Player.Aircraft;
+            if (craft == null)
+            {
+                Log.Warn("[AUTO] no aircraft: no rolling test on the airfield");
+                yield break;
+            }
+            float back = -0.4f * f.Length, bx = f.X + back * f.Along.x, bz = f.Z + back * f.Along.y;
+            Teleport.PutDown(new Vector3(bx, f.HeightAt(bx, bz), bz), f.Heading);
+            yield return 2f;
+            yield return For(30f, Ready);
+            yield return 8f;
+            craft = Player.Aircraft;
+            Vector3 from = Player.GlobalPosition;
+            craft.SetVelocity(new Vector3(f.Along.x, f.Grade, f.Along.y) * 20f);
+            float low = float.MaxValue, high = float.MinValue, begin = Time.unscaledTime;
+            yield return For(8f, () =>
+            {
+                if (Time.unscaledTime - begin < 0.5f) return false;
+                Vector3 p = Player.GlobalPosition;
+                float y = p.y - f.HeightAt(p.x, p.z);
+                low = Mathf.Min(low, y);
+                high = Mathf.Max(high, y);
+                return false;
+            });
+            Log.Info("[AUTO] pushed at 20 m/s on the levelled ground: rolled " + N((Player.GlobalPosition - from).magnitude) + " m in 8 s, height over the plane " + N2(low) + ".." + N2(high) + " m");
+            UnityEngine.Object.Destroy(stage.gameObject);
+        }
+
         // ---- pictures ------------------------------------------------------------------------------------------------------------------
 
         // From a point of the show towards another (its own axes: x along the runway, z away from the player).
         private static void Shoot(string name, Vector3 from, Vector3 to)
         {
             Camera main = Camera.main;
-            Transform root = PieceShow.Root;
+            Transform root = stage != null ? stage : PieceShow.Root;
             if (main == null || root == null) return;
             if (eye == null)
             {

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import threading
+import uuid
 from collections import namedtuple
 from pathlib import Path
 
@@ -36,9 +37,9 @@ KINDS = {
 TRIES = {"regional": ("regional", "regional short", "local", "dirt"), "local": ("local", "dirt", "mountain"),
          "dirt": ("dirt", "mountain"), "mountain": ("dirt", "mountain")}
 FARTHEST = 15.0  # km from the settlement
-BORDER = 3000.0  # m from the region's border to the middle of the runway
+BORDER = 3900.0  # m from the region's border to the middle of the runway: its approaches end within the surveyed ground
 APART = 4000.0  # m between two airfields
-RIVER_M, SEA_M = 450.0, 350.0  # from the level ground to the middle of the nearest river or lake cell, sea cell
+RIVER_M, SEA_M = 400.0, 350.0  # from the level ground to the middle of the nearest river or lake cell, at least; to the sea
 PLAIN_KM, PLAIN_M = 1.5, 3.0  # this near a river or lake, the ground is this much above it at least: no flood plain
 LOWEST = 3.0  # m over the sea
 APPROACH = 3000.0  # m of clear approach
@@ -64,15 +65,17 @@ def _at(g, i, j):
 def _clear(g, m, i, j, di, dj, end, z, grade, slope):
     """Whether the approach over one end is free. (di, dj): outwards along the runway; end: m from the middle to the strip's end; z: the height
     there; grade: of the runway's plane, up outwards."""
-    d = 200.0  # the banks take care of the ground before
-    while d <= APPROACH:
-        for side in (-1.0, 0.0, 1.0):
-            s = side * (60.0 + 0.1 * d)
+    d = 60.0
+    while d < APPROACH + 90.0:
+        wide = 60.0 + 0.1 * d
+        lines = int(np.ceil(wide / 90.0))  # to each side
+        for k in range(-lines, lines + 1):
+            s = k * wide / lines
             y = i + ((end + d) * di - s * dj) / m
             x = j + ((end + d) * dj + s * di) / m
             if _at(g, y, x) > z + d / slope:
                 return False
-        d += 120.0
+        d += 90.0
     return True
 
 
@@ -206,7 +209,7 @@ def choose(ground: np.ndarray, plan: dict, civil: dict, layout, u: int, v: int, 
         far, (a, b) = ndimage.distance_transform_edt(~wet, return_indices=True)
         floor = plan["ground"].astype(np.float64)
         level = np.fmax(floor, np.where(plan["kind"] > 0, plan["level"], np.nan))[a, b]
-        ok &= far * cell > RIVER_M
+        ok &= (far - 0.71) * cell > RIVER_M  # from the cell's far corner
         ok &= (far * cell > PLAIN_KM * 1000.0) | ((floor - level) * layout.s.vertical_exaggeration > PLAIN_M)
     r = n // D.N
     ok = np.repeat(np.repeat(ok, r, 0), r, 1)
@@ -223,6 +226,15 @@ def choose(ground: np.ndarray, plan: dict, civil: dict, layout, u: int, v: int, 
     asked = sorted((p for p in civil["settlements"] if p["airport"]), key=lambda p: (rank.index(p["airport"]), -p["people"], p["square"]))
     fields, none = [], []
     border = BORDER / m
+
+    def allowed(c, ti, tj, kind):
+        d = np.hypot(c[:, 0] - ti, c[:, 1] - tj) * m
+        keep = (d <= FARTHEST * 1000.0) & (d >= kind.near * 1000.0) & (c >= border).all(axis=1) & (c <= n - 1 - border).all(axis=1)
+        for f in fields:
+            keep &= np.hypot(c[:, 0] - f["at"][0], c[:, 1] - f["at"][1]) * m >= APART
+        i, j = np.clip(c.astype(int), 0, n - 1).T
+        return keep & ok[i, j]
+
     for p in asked:
         ti, tj = (-p["z"] / spacing - i0) / 2.0, (p["x"] / spacing - j0) / 2.0
         best = None
@@ -235,11 +247,7 @@ def choose(ground: np.ndarray, plan: dict, civil: dict, layout, u: int, v: int, 
             if not len(a) or not len(b):
                 continue
             c = np.stack([k.ravel() for k in np.meshgrid(a, b, indexing="ij")], 1).astype(np.float64)
-            d = np.hypot(c[:, 0] - ti, c[:, 1] - tj) * m
-            keep = (d <= FARTHEST * 1000.0) & (d >= kind.near * 1000.0)
-            for f in fields:
-                keep &= np.hypot(c[:, 0] - f["at"][0], c[:, 1] - f["at"][1]) * m >= APART
-            c = c[keep & ok[c[:, 0].astype(int), c[:, 1].astype(int)]]
+            c = c[allowed(c, ti, tj, kind)]
             wind = wind_at(p["z"] / 1000.0)
             for headings, shift in ((np.radians(np.arange(0.0, 180.0, 10.0)), None), (None, 1.0)):
                 if shift is not None:
@@ -250,6 +258,7 @@ def choose(ground: np.ndarray, plan: dict, civil: dict, layout, u: int, v: int, 
                     headings = np.radians([(h + x) % 180.0 for x in (-5.0, 0.0, 5.0)])
                     y, x = np.meshgrid(np.arange(-2.0, 3.0), np.arange(-2.0, 3.0), indexing="ij")
                     c = best[1]["at"] + np.stack([y.ravel(), x.ravel()], 1)
+                    c = c[allowed(c, ti, tj, kind)]
                 if not len(c):
                     break
                 out = np.empty((len(c), 7))
@@ -366,15 +375,20 @@ class Store:
         self.plans: dict = {}  # region -> choose()'s result
         self.wanted: set = set()  # regions the airfields' thread still has work in
         self.failed: dict = {}
+        self.trouble: dict = {}  # region -> steps that met a locked file
+        self.lost: dict = {}  # ground tile -> surveys that failed
         self.changes: list = []  # ("block" or "fine", a, b), in order
+        self.run = uuid.uuid4().hex[:8]  # versions count from the opening of the world
         self.returned = blocks.keep_airfields(f"{digest}|{VERSION}" if on else "none")
         if on:
             for p in self.folder.glob(f"a_{VERSION}_*.json"):
                 try:
                     q = json.loads(p.read_text(encoding="utf-8"))
-                except (OSError, ValueError):
-                    continue
-                self.plans[q["u"], q["v"]] = q
+                    for f in q["fields"]:
+                        bounds(f), f["height"], f["grade"]
+                    self.plans[q["u"], q["v"]] = q
+                except (OSError, ValueError, KeyError, TypeError):
+                    continue  # damaged: chosen again
                 self.wanted.add((q["u"], q["v"]))  # the last run may have ended before all its blocks were levelled
 
     def want(self, u: int, v: int) -> None:
@@ -411,26 +425,34 @@ class Store:
     def apply(self, u: int, v: int) -> list:
         """Levels the blocks that were there before the plan; returns them. The caller keeps others from writing blocks and fine units."""
         out = []
-        for f in self.plans[u, v]["fields"]:
-            x0, z0, x1, z1 = (k / self.spacing for k in bounds(f))
-            for bi in range(int((-z1 + SIDE // 2) // SIDE), int((-z0 + SIDE // 2) // SIDE) + 1):
-                for bj in range(int((x0 + SIDE // 2) // SIDE), int((x1 + SIDE // 2) // SIDE) + 1):
-                    h = None if self.blocks.original_path(bi, bj).exists() else self.blocks.read(bi, bj)
-                    if h is None:
-                        continue
-                    s = self.shape_block(h, bi, bj)
-                    if s is h:
-                        continue
+        fields = self.plans[u, v]["fields"]
+        places = {(bi, bj) for f in fields for x0, z0, x1, z1 in [[k / self.spacing for k in bounds(f)]]
+                  for bi in range(int((-z1 + SIDE // 2) // SIDE), int((-z0 + SIDE // 2) // SIDE) + 1)
+                  for bj in range(int((x0 + SIDE // 2) // SIDE), int((x1 + SIDE // 2) // SIDE) + 1)}
+        for bi, bj in sorted(places):
+            h = self.blocks.read(bi, bj)
+            if h is None:
+                continue
+            o = self.blocks.read_original(bi, bj)  # there already, but the block not levelled: the last run ended between the two
+            s = self.shape_block(h if o is None else o, bi, bj)
+            if np.array_equal(s, h):
+                continue
+            # the fine units first: a run that ends here leaves the block to the next one
+            gone = []
+            for f in fields:
+                if touches(f, bi * SIDE - SIDE // 2, bj * SIDE - SIDE // 2, SIDE, self.spacing):
+                    x0, z0, x1, z1 = (k / self.spacing for k in bounds(f))
                     i, j = int(-z1) - 1, int(x0) - 1
-                    # the fine units first: a run that ends here leaves the block to the next one
-                    gone = self.blocks.drop_fine(i, j, int(-z0) + 1 - i, int(x1) + 1 - j)
-                    self.blocks.write_shaped(bi, bj, h, s)
-                    self.changes += [("fine", *k) for k in gone] + [("block", bi, bj)]
-                    out.append((bi, bj))
+                    gone += self.blocks.drop_fine(i, j, int(-z0) + 1 - i, int(x1) + 1 - j)
+            self.changes += [("fine", *k) for k in gone]
+            self.blocks.write_shaped(bi, bj, h if o is None else o, s)
+            self.changes.append(("block", bi, bj))
+            out.append((bi, bj))
         return out
 
     def news(self, since: int) -> dict:
         n = len(self.changes)
         new = self.changes[max(min(since, n), 0):n]
-        return {"version": n, "regions": len(self.plans), "blocks": sorted({k[1:] for k in new if k[0] == "block"}),
-                "fine": sorted({k[1:] for k in new if k[0] == "fine"}), "fields": [f for _, p in sorted(self.plans.items()) for f in p["fields"]]}
+        plans = sorted(list(self.plans.items()))  # copied: the airfields' thread adds to it
+        return {"run": self.run, "version": n, "regions": len(plans), "blocks": sorted({k[1:] for k in new if k[0] == "block"}),
+                "fine": sorted({k[1:] for k in new if k[0] == "fine"}), "fields": [f for _, p in plans for f in p["fields"]]}
