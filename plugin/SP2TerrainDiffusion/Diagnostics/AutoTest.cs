@@ -27,6 +27,7 @@ namespace SP2TerrainDiffusion.Diagnostics
 
         private static readonly bool wanted = Environment.GetCommandLineArgs().Contains("-td-autotest");
         private static readonly bool airportsOnly = Environment.GetCommandLineArgs().Contains("-td-airports");   // without the show of the pieces
+        private static readonly bool villagesOnly = Environment.GetCommandLineArgs().Contains("-td-villages");
         private static readonly bool roadsOnly = Environment.GetCommandLineArgs().Contains("-td-roads");
         private static readonly bool coarse = Environment.GetCommandLineArgs().Contains("-td-coarse");      // roads: on coarser ground too
         private static IEnumerator<object> run;
@@ -130,6 +131,11 @@ namespace SP2TerrainDiffusion.Diagnostics
             if (Mathf.Abs(player.GlobalPosition.x - at.x) > 2000f) throw new InvalidOperationException("the teleport did not work");
             foreach (object o in FrameTime("before the pieces")) yield return o;
 
+            if (villagesOnly)
+            {
+                foreach (object o in VillageSteps()) yield return o;
+                yield break;
+            }
             if (roadsOnly)
             {
                 foreach (object o in RoadSteps()) yield return o;
@@ -437,6 +443,118 @@ namespace SP2TerrainDiffusion.Diagnostics
                 else
                     foreach (object o in Drive(some[Math.Min(2, some.Count - 1)], ++visit)) yield return o;
             }
+        }
+
+        // Villages with their ground on the disk, one of each thing they live on: the ground under every house's place against the plan, the streets, how it looks (boxes
+        // stand for the houses).
+        private static IEnumerable<object> VillageSteps()
+        {
+            yield return For(240f, () => Villages.Known.Places.Count > 0);
+            if (timedOut)
+            {
+                Log.Warn("[AUTO] NO VILLAGES arrived: " + Roads.Status);
+                yield break;
+            }
+            yield return 25f;   // blocks levelled only now are read again
+            Vector3 here = Player.GlobalPosition;
+            string blocks = System.IO.Path.Combine(WorldStore.FolderOf(TdFlight.World.Id), "blocks");
+            Func<Villages.Place, bool> disk = v =>
+            {
+                BlockTerrain.BlockOf((float)v.X, (float)v.Z, out int bi, out int bj);
+                return System.IO.File.Exists(System.IO.Path.Combine(blocks, "b_" + bi + "_" + bj + ".f32"));
+            };
+            List<Villages.Place> near = Villages.Known.Places.Where(disk).OrderBy(v => (v.X - here.x) * (v.X - here.x) + (v.Z - here.z) * (v.Z - here.z)).ToList();
+            Log.Info("[AUTO] villages: " + Roads.Status + ", " + Villages.Known.Count + " buildings; " + near.Count + " with their ground on the disk");
+            int visit = 0;
+            foreach (Villages.Place v in near.GroupBy(v => v.Function).Select(g => g.OrderByDescending(v => v.Houses.Length).First()).OrderByDescending(v => v.Houses.Length).Take(5).ToList())
+                foreach (object o in Stroll(v, ++visit)) yield return o;
+        }
+
+        private static IEnumerable<object> Stroll(Villages.Place v, int visit)
+        {
+            string tag = "v" + visit + "-" + v.Function + "-";
+            float vx = (float)v.X, vz = (float)v.Z;
+            Teleport.Request(vx, vz, Teleport.Kind.Ground);
+            yield return For(300f, () => !Teleport.Pending);
+            yield return For(60f, Ready);
+            yield return For(60f, () => Roads.Standing().Count > 0 && !Roads.Busy);
+            string slow = timedOut ? "; NO STREETS STAND" : "";
+            yield return 15f;    // finer ground
+            FlightSceneScript.Instance.Environment.TimeOfDay = 10.5f;
+            yield return 3f;
+            Vector3 offset = GameWorld.Instance.FloatingOriginOffset;
+            int ground = 1 << TdFlight.GroundLayer, met = 0, under = 0, low = 0, far = 0, wet = 0;
+            float worst = 0f, foot = 0f;
+            GameObject boxes = new GameObject("SP2TD test houses");
+            boxes.transform.SetParent(TdFlight.Root.transform, false);
+            foreach (Villages.House h in v.Houses)
+            {
+                float top = float.MinValue, bottom = float.MaxValue;
+                for (int k = 0; k < 9; k++)
+                {
+                    float a = (k % 3 - 1) * 0.5f * h.Width, b = (k / 3 - 1) * 0.5f * h.Depth, x = h.X + a * h.CosH + b * h.SinH, z = h.Z - a * h.SinH + b * h.CosH;
+                    if (!Physics.Raycast(new Vector3(x, h.Floor + 300f, z) - offset, Vector3.down, out RaycastHit hit, 900f, ground, QueryTriggerInteraction.Ignore)) continue;
+                    top = Mathf.Max(top, hit.point.y + offset.y);
+                    bottom = Mathf.Min(bottom, hit.point.y + offset.y);
+                }
+                if (top < bottom) continue;
+                met++;
+                if (top > h.Floor) under++;
+                if (h.Low - bottom > 1f) low++;
+                if (h.Low - bottom > 3f || top - h.Floor > 3f) far++;
+                if (bottom < 0.5f) wet++;
+                worst = Mathf.Max(worst, Mathf.Max(top - h.Floor, h.Low - bottom));
+                float floor = Mathf.Max(h.Floor, top + 0.2f), tall = h.Floors * 2.9f + 1.5f;
+                foot = Mathf.Max(foot, floor - bottom);
+                GameObject box = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                box.transform.SetParent(boxes.transform, false);
+                box.transform.localPosition = new Vector3(h.X, 0.5f * (floor + tall + bottom - 0.3f), h.Z);
+                box.transform.localRotation = Quaternion.Euler(0f, h.Heading * Mathf.Rad2Deg, 0f);
+                box.transform.localScale = new Vector3(h.Width, floor + tall - bottom + 0.3f, h.Depth);
+                Renderer look = box.GetComponent<Renderer>();
+                look.material = new Material(Shader.Find("Universal Render Pipeline/Lit"));   // the default one is not drawn in this game
+                look.material.color = h.Kind == Villages.What.House ? new Color(0.75f, 0.6f, 0.5f) : h.Kind == Villages.What.Barn ? new Color(0.45f, 0.3f, 0.2f)
+                    : h.Kind == Villages.What.Hall ? Color.white : new Color(0.4f, 0.45f, 0.6f);
+            }
+            Log.Info("[AUTO] village " + v.Name + " (" + v.Function + (v.Town ? ", town" : "") + ", " + v.People + " people) at " + N(vx) + ", " + N(vz) + ": " + Teleport.Status + "; " + Roads.Status + slow);
+            Log.Info("[AUTO] " + met + " of " + v.Houses.Length + " buildings over ground: " + under + " with ground over the planned floor, " + low + " with ground more than 1 m under the plan, " + far +
+                     " off by more than 3 m, " + wet + " at the sea; worst " + N2(worst) + " m, highest foot " + N2(foot) + " m" + (far > met / 10 || met < v.Houses.Length ? "; PROBLEM" : ""));
+            float middle = Physics.Raycast(new Vector3(vx, 9000f, vz) - offset, Vector3.down, out RaycastHit m, 20000f, ground, QueryTriggerInteraction.Ignore) ? m.point.y + offset.y : Player.GlobalPosition.y;
+            stage = new GameObject("SP2TD test axes").transform;    // z along the street
+            stage.SetParent(TdFlight.Root.transform, false);
+            stage.localPosition = new Vector3(vx, middle, vz);
+            stage.localRotation = Quaternion.Euler(0f, v.Houses.Length > 0 ? v.Houses[0].Heading * Mathf.Rad2Deg + 90f : 0f, 0f);
+            Func<float, float, float, Vector3> spot = (along, right, up) => new Vector3(right, up, along);
+            float wide = v.Town ? 520f : 260f;
+            Shoot(tag + "1-map", spot(-1f, 0f, 1.6f * wide), Vector3.zero);
+            yield return null;
+            Shoot(tag + "2-above", spot(-wide, -0.5f * wide, 0.5f * wide), Vector3.zero);
+            yield return null;
+            Shoot(tag + "3-street", spot(-45f, 0f, 3f), spot(30f, 0f, 1f));
+            yield return null;
+            Shoot(tag + "4-street-back", spot(45f, 0f, 3f), spot(-30f, 0f, 1f));
+            yield return null;
+            Measure(tag + "a", spot);
+            yield return For(60f, () => TdFlight.Trees != null && TdFlight.Trees.Waiting == 0);
+            foreach (Vector3 from in new[] { spot(-0.9f * wide, -0.4f * wide, 0.45f * wide), spot(-1500f, 0f, 350f) })
+            {
+                UnityEngine.Events.UnityAction hold = () =>
+                {
+                    Camera main = Camera.main;
+                    if (main == null || stage == null) return;
+                    Vector3 a = stage.TransformPoint(from);
+                    main.transform.SetPositionAndRotation(a, Quaternion.LookRotation(stage.position - a));
+                };
+                Application.onBeforeRender += hold;
+                yield return 1.5f;
+                ScreenCapture.CaptureScreenshot(System.IO.Path.Combine(folder, tag + (from.z < -1400f ? "6-far" : "5-above") + "-screen.png"));
+                yield return 0.5f;
+                Application.onBeforeRender -= hold;
+            }
+            foreach (object o in FrameTime("in " + v.Name)) yield return o;
+            UnityEngine.Object.Destroy(boxes);
+            UnityEngine.Object.Destroy(stage.gameObject);
+            stage = null;
         }
 
         private static IEnumerable<object> Drive(RoadNet.Chunk c, int visit)

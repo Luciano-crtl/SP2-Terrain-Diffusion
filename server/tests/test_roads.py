@@ -97,6 +97,7 @@ class Laid(unittest.TestCase):
             self.skipTest("the way is closed by the airfield")
         s, c = A._frame(f)
         self.assertNotIn("cutOff", p["info"])
+        p["roads"] = [r for r in p["roads"] if r["kind"] != R.CODE["street"]]
         way = p["roads"].pop()["p"]  # its own road: from the apron's edge, at its height, to another one's line
         a = (way[0, :2] - (x, z)) @ np.array([c, -s])
         self.assertAlmostEqual(float(a * f["side"]), f["half"] + f["apron"][1] - 1.0, 2)
@@ -194,7 +195,7 @@ class Files(unittest.TestCase):
         s = A.Store(self.folder, self.blocks, S, "a", True)
         plan = {"u": 0, "v": 0, "fields": [], "none": []}
         r = road([(-500.0, -1000.0, 175.0), (900.0, 500.0, 175.0)])
-        s.publish(plan, {"u": 0, "v": 0, "roads": [r], "stubs": []})
+        s.publish(plan, {"u": 0, "v": 0, "roads": [r], "villages": [], "stubs": []})
         self.assertEqual(s.apply(0, 0), [(0, 0)])
         self.assertFalse(self.blocks.has_fine(2, 2))
         self.assertTrue(self.blocks.has_fine(0, 0))

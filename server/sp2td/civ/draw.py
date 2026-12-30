@@ -18,7 +18,9 @@ ROOM = 110  # map px around a tile whose places can reach into it with their nam
 # The plugin's legend lists the same (MapOverlay.CivNames / CivColours).
 COLOURS = {"farming": (240, 208, 72), "logging": (60, 160, 72), "fishing": (64, 170, 226), "mining": (214, 92, 60),
            "quarrying": (178, 170, 160), "trade": (196, 104, 208), settle.STOP: (250, 250, 250)}
-ROAD = {"main": (255, 170, 60), "local": (246, 236, 208)}
+ROAD = {"main": (255, 170, 60), "local": (246, 236, 208), "street": (246, 236, 208)}
+BUILDINGS = ((206, 92, 74), (164, 124, 84), (250, 250, 255), (112, 128, 214))  # kinds of villages.py
+STREET_LEVELS = 1
 AIRPORT = {"regional": 11, "local": 9, "dirt": 7, "mountain": 7}  # half the length of the sign, px
 
 
@@ -109,9 +111,12 @@ def layer(server, w, level: int, tx: int, ty: int, img: np.ndarray) -> tuple[np.
             elif k not in air.failed and not airfields.missing(w.plans, *k) and not roads.surveyed(w.plans, plans[k], *k):
                 air.want(*k)  # no GPU needed
                 done = False
-    places = []
+    places, built = [], {}
+    if air is not None:
+        built = {tuple(q["square"]): q for k in plans if k in air.plans for q in air.villages.get(k, ())}
+    m = D.CELL * w.spacing
     for q in plans.values():
-        places += q["settlements"]
+        places += [{**s, "px": at(-t["z"] / m - 0.5, t["x"] / m - 0.5)} if (t := built.get(tuple(s["square"]))) else s for s in q["settlements"]]
 
     # Cities and their roads as the coarse map has them, where no region is planned.
     n = store.UNIT * links.SQUARE * D.CELL
@@ -140,10 +145,17 @@ def layer(server, w, level: int, tx: int, ty: int, img: np.ndarray) -> tuple[np.
                 places.append({"tier": settle.CITY, "function": settle.STOP, "px": (x, y), "airport": None,
                                "name": names.name(w.layout.seed, si, sj)})
 
-    for kind in ("local", "main"):
-        if kind == "local" and level > VILLAGE_LEVELS:
+    if level <= STREET_LEVELS:
+        for q in built.values():
+            x, y = at(-(q["houses"][:, 1] + q["z"]) / m - 0.5, (q["houses"][:, 0] + q["x"]) / m - 0.5)
+            for a, b, h in zip(x.tolist(), y.tolist(), q["houses"]):
+                if -4 < a < TILE + 4 and -4 < b < TILE + 4:
+                    s = 0.5 if level or h[8] < 2 else 1.0
+                    d.rectangle((a - s, b - s, a + s, b + s), fill=BUILDINGS[int(h[8])])
+    for kind in ("street", "local", "main"):
+        if level > {"street": STREET_LEVELS, "local": VILLAGE_LEVELS, "main": COARSE_LEVELS}[kind]:
             continue
-        width = {"main": 3 if level <= 3 else 2, "local": 2 if level <= 2 else 1}[kind]
+        width = {"main": 3 if level <= 3 else 2, "local": 2 if level <= 2 else 1, "street": 1}[kind]
         for k, q in plans.items():
             laid = air.roads.get(k) if air is not None and k in air.plans else None
             for r in laid or q["roads"]:
@@ -159,7 +171,7 @@ def layer(server, w, level: int, tx: int, ty: int, img: np.ndarray) -> tuple[np.
                         line = list(zip(x.tolist(), y.tolist()))
                     else:
                         line = [at(*c) for c in r["cells"]]
-                    if level <= 3:
+                    if level <= 3 and kind != "street":
                         d.line([z for c in line for z in c], fill=(40, 34, 30), width=width + 2, joint="curve")
                     d.line([z for c in line for z in c], fill=ROAD[kind], width=width, joint="curve")
 
@@ -185,7 +197,8 @@ def layer(server, w, level: int, tx: int, ty: int, img: np.ndarray) -> tuple[np.
             if q["airport"] and level <= TOWN_LEVELS - 1 and tuple(q["square"]) not in fields and not (air is not None and tuple(
                     (s - store.FIRST) // links.PER_REGION for s in q["square"]) in air.plans):
                 _airport(d, x, y + 14, q["airport"])
-            _place(d, x, y, tier, q["function"])
+            if level > 0 or tuple(q["square"]) not in built:  # there its houses show it
+                _place(d, x, y, tier, q["function"])
             if level <= named[tier] and not any(abs(a - x) < 80 and abs(b - y) < 18 for a, b in larger[tier]):
                 d.text((x, y - 8), q["name"], font=_font(size[tier]), fill=(255, 255, 255), stroke_width=2, stroke_fill=(16, 18, 24), anchor="ms")
     return np.asarray(pic).copy(), queued, done
@@ -201,23 +214,25 @@ def probe(w, x: float, z: float, reach: float) -> dict | None:
     u, v = int((r - s0) // D.N), int((c - s0) // D.N)
     here = w.civ.region(u, v)
     around = [q for a in (u - 1, u, u + 1) for b in (v - 1, v, v + 1) if (q := w.civ.region(a, b)) is not None]
-    best = min((((q["x"] - x) ** 2 + (q["z"] - z) ** 2, k, q) for k, q in enumerate(q for a in around for q in a["settlements"])),
-               default=None, key=lambda t: t[:2])
     air = getattr(w, "air", None)
+    built = {tuple(q["square"]): q for k, p in (list(air.villages.items()) if air is not None else ()) if abs(k[0] - u) < 2 and abs(k[1] - v) < 2 for q in p}
+    moved = lambda q: {**q, "x": round(t["x"], 1), "z": round(t["z"], 1), "houses": len(t["houses"])} if (t := built.get(tuple(q["square"]))) else q
+    best = min((((q["x"] - x) ** 2 + (q["z"] - z) ** 2, k, q) for k, q in enumerate(moved(q) for a in around for q in a["settlements"])),
+               default=None, key=lambda t: t[:2])
     near = min((((f["x"] - x) ** 2 + (f["z"] - z) ** 2, f["id"], f) for k, p in (air.plans.items() if air is not None else ())
                 if abs(k[0] - u) < 2 and abs(k[1] - v) < 2 for f in p["fields"]), default=None, key=lambda t: t[:2])
     if near is not None and near[0] <= max(reach, near[2]["length"] / 2.0) ** 2 and (best is None or near[0] < best[0]):
         return {"airfield": {k: near[2][k] for k in ("name", "kind", "x", "z", "height", "grade", "heading", "length", "width", "free", "paved")}}
     if best is not None and best[0] <= reach * reach:
         q = best[2]
-        return {k: q[k] for k in ("name", "tier", "function", "also", "people", "airport", "road", "heightM", "x", "z")}
+        return {k: q[k] for k in ("name", "tier", "function", "also", "people", "airport", "road", "heightM", "x", "z", "houses") if k in q}
     if here is None:
         return None
     near = max(reach / m, 1.5)
     laid = air.roads.get((u, v)) if air is not None and (u, v) in air.plans else None
     if laid:
-        best = min(((float(np.hypot(r["p"][:, 0] - x, r["p"][:, 1] - z).min()), -r["kind"]) for r in laid if "stub" not in r), default=(np.inf, 0))
-        return {"roadHere": roads.KINDS[-best[1]].name} if best[0] <= max(reach, 100.0) else {}
+        best = min(((float(np.hypot(r["p"][:, 0] - x, r["p"][:, 1] - z).min()), -(r["kind"] == 1), r["kind"]) for r in laid if "stub" not in r), default=(np.inf, 0, 0))
+        return {"roadHere": roads.KINDS[best[2]].name} if best[0] <= max(reach, 100.0) else {}
     for kind in ("main", "local"):
         for road in here["roads"]:
             if road["kind"] == kind and (np.hypot(*(np.array(road["cells"], dtype=np.float64) - (r, c)).T) <= near).any():

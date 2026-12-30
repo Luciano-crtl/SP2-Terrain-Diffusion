@@ -18,15 +18,16 @@ from scipy import ndimage
 from .. import drainage as D
 from ..blocks import BLOCK as SIDE
 from ..fastnoise import njit
-from . import airfields
+from . import airfields, villages
 
-VERSION = 4  # goes up when a rule changes: the roads are laid again and only the ground under them changes
+VERSION = 5  # goes up when a rule changes: the roads are laid again and only the ground under them changes
 
 # half: of the pavement, m; grade: wanted at most; steep: where it saves deep cuts (more only where the two ends leave no choice); smooth: m,
 # of the curves; bend: radius at least, m
 Kind = namedtuple("Kind", "name half grade steep smooth bend")
-KINDS = (Kind("local", 2.5, 0.12, 0.16, 60.0, 45.0), Kind("main", 4.0, 0.08, 0.12, 90.0, 80.0))
-CODE = {"local": 0, "main": 1}
+KINDS = (Kind("local", 2.5, 0.12, 0.16, 60.0, 45.0), Kind("main", 4.0, 0.08, 0.12, 90.0, 80.0),
+         Kind("street", 2.5, 0.12, 0.16, 60.0, 45.0))  # of a village (villages.py)
+CODE = {"local": 0, "main": 1, "street": 2}
 STEP = 20.0  # m between a road's points
 STUB = 300.0  # m of straight road at each side of a border (longer in worlds of larger scale; so are the next ones)
 SMOOTH_Z = 80.0  # m, of the heights
@@ -243,6 +244,8 @@ class Laying:
         self.mult = np.ascontiguousarray(mult)
         self.n = n
         self.roads: list = []
+        self.seed, self.plan = layout.seed, plan
+        self.vertical = layout.s.vertical_exaggeration
         self.info = {"straight": 0, "steep": 0, "km": 0.0, "cut": 0.0}
         self.cells: set = set()
         self.civil = civil
@@ -508,7 +511,8 @@ class Laying:
         for f in self.fields:
             if not self._access(f):
                 self.info["cutOff"] = self.info.get("cutOff", 0) + 1
-        return {"u": self.u, "v": self.v, "roads": self.roads, "stubs": [stub_road(s, self.big) for s in stubs], "info": self.info}
+        built = villages.lay(self, self.plan, self.vertical, _nearest)
+        return {"u": self.u, "v": self.v, "roads": self.roads, "villages": built, "stubs": [stub_road(s, self.big) for s in stubs], "info": self.info}
 
 
     def _beside(self, p, other, back):
@@ -599,6 +603,10 @@ def _nearest(x, z, p):
     return d, y
 
 
+def needed(civil: dict) -> bool:
+    return bool(civil["roads"] or civil["gates"] or any(p["tier"] in villages.TIERS for p in civil["settlements"]))
+
+
 def surveyed(plans, civil: dict, u: int, v: int) -> list:
     """The ground tiles region (u, v)'s roads still need the survey of."""
     return sorted(k for k in tiles(civil, u, v) if not plans.has_survey(*k))
@@ -624,7 +632,7 @@ def survey(plans, u: int, v: int, vertical: float, need: set | None = None):
 
 def tiles(civil: dict, u: int, v: int) -> set:
     """The survey's tiles that region (u, v)'s roads need: its own, and across the border beside its crossings."""
-    if not civil["roads"] and not civil["gates"]:
+    if not needed(civil):
         return set()
     n = D.N // D.GROUND
     out = {(a, b) for a in airfields.tiles(u) for b in airfields.tiles(v)}
@@ -637,8 +645,8 @@ def tiles(civil: dict, u: int, v: int) -> set:
 
 
 def plan(layout, plans, civil: dict, fields: list, u: int, v: int) -> dict:
-    if not civil["roads"] and not civil["gates"]:
-        return {"u": u, "v": v, "roads": [], "stubs": [], "info": {"straight": 0, "steep": 0, "km": 0.0, "cut": 0.0}}
+    if not needed(civil):
+        return {"u": u, "v": v, "roads": [], "stubs": [], "villages": [], "info": {"straight": 0, "steep": 0, "km": 0.0, "cut": 0.0}}
     ground, around = survey(plans, u, v, layout.s.vertical_exaggeration, tiles(civil, u, v))
     if ground is None:
         raise RuntimeError(f"roads of region ({u},{v}): its survey is missing")
@@ -678,7 +686,7 @@ def _near(p, half, i0, j0, step, spacing, reach, far, lev, turn):
 
 
 @njit(cache=True, nogil=True)
-def _bed(h, level, far, lev, turn, m, banks, steeper):
+def _bed(h, level, far, lev, turn, m, banks, steeper, bank):
     changed = False
     before = h.copy()
     room = max(int(ROOM / m + 0.5), 1)
@@ -695,7 +703,7 @@ def _bed(h, level, far, lev, turn, m, banks, steeper):
                 over = (out - steeper) / (banks - steeper)
                 if over >= 1.0:
                     continue
-                most = out / BANK / (1.0 - max(over, 0.0))
+                most = out / bank / (1.0 - max(over, 0.0))
                 new = min(max(old, new - most), new + most)
             rows, columns = i == 0 or i == h.shape[0] - 1, j == 0 or j == h.shape[1] - 1
             if rows or columns:
@@ -747,7 +755,7 @@ def shape(roads: list, h: np.ndarray, level: np.ndarray, i0: float, j0: float, s
     if far is None or not np.isfinite(far).any():
         return h
     out = np.array(h, dtype=np.float32)
-    return out if _bed(out, level, far, lev - DEEP, turn, step * spacing, BANKS * big, STEEPER * big) else h
+    return out if _bed(out, level, far, lev - DEEP, turn, step * spacing, BANKS * big, STEEPER * big, BANK) else h
 
 
 def places(roads: list, spacing: float) -> set:

@@ -52,6 +52,7 @@ namespace SP2TerrainDiffusion.Ground
             Civil.Airfields.Field[] fields = Civil.Airfields.Near(a * CellSize, b * CellSize, CellSize);
             float strict = Mathf.Clamp(TdConfig.TreeClearance.Value, 0f, 3f);
             if (strict <= 0f) fields = null;
+            Civil.Villages villages = Civil.Villages.Known;
             for (int i = 0; i < n; i++)
             for (int j = 0; j < n; j++)
             {
@@ -60,6 +61,9 @@ namespace SP2TerrainDiffusion.Ground
                 float x = (a * CellSize) + (i + 0.1f + 0.8f * RiverCurrent.Hash(gx, gz, 82)) * step, z = (b * CellSize) + (j + 0.1f + 0.8f * RiverCurrent.Hash(gx, gz, 83)) * step;
                 float h = ground.Height(x, z);
                 if (!(h > 1.5f) || Civil.Airfields.Level(x, z) || Civil.Roads.On(x, z, 4f)) continue;
+                // Some trees in the gardens, the wood around them.
+                float house = villages.Distance(x, z);
+                if (house < 5f || house < Civil.Villages.Far && RiverCurrent.Hash(gx, gz, 106) > 0.12f + 0.88f * Biomes.Smooth(18f, Civil.Villages.Far, house)) continue;
                 float sx = (ground.Height(x + 6f, z) - ground.Height(x - 6f, z)) / 12f, sz = (ground.Height(x, z + 6f) - ground.Height(x, z - 6f)) / 12f;
                 float slope = Mathf.Sqrt(sx * sx + sz * sz);
                 Biomes.Climate c;
@@ -151,13 +155,14 @@ namespace SP2TerrainDiffusion.Ground
             float step = CoverSize / n;
             Civil.Airfields.Field[] fields = Civil.Airfields.Near(a * CoverSize, b * CoverSize, CoverSize);
             if (TdConfig.TreeClearance.Value <= 0f) fields = null;
+            Civil.Villages villages = Civil.Villages.Known;
             for (int i = 0; i < n; i++)
             for (int j = 0; j < n; j++)
             {
                 long gx = (long)a * n + i, gz = (long)b * n + j;
                 float x = a * CoverSize + (i + RiverCurrent.Hash(gx, gz, 93)) * step, z = b * CoverSize + (j + RiverCurrent.Hash(gx, gz, 94)) * step;
                 float h = ground.Height(x, z);
-                if (!(h > 0.6f) || Civil.Roads.On(x, z, 0.8f)) continue;
+                if (!(h > 0.6f) || Civil.Roads.On(x, z, 0.8f) || villages.Distance(x, z) < 0.4f) continue;
                 Civil.Airfields.Field field = Civil.Airfields.At(x, z);   // mown grass there, up to the pavement
                 if (field != null && field.Built(x, z, 0.7f)) continue;
                 float sx = (ground.Height(x + 3f, z) - ground.Height(x - 3f, z)) / 6f, sz = (ground.Height(x, z + 3f) - ground.Height(x, z - 3f)) / 6f;

@@ -120,7 +120,7 @@ def fields(plan: dict, climate, layout, u: int, v: int) -> dict:
     trade = np.maximum.reduce([near(mouth), 0.9 * near(meet), 0.55 * near(main)])
     return {"site": site, "land": land, "sea": sea, "lake": lake, "river": river, "q": q, "g": g, "slope": slope, "dry": dry,
             "value": np.stack([farming, logging, fishing, mining, quarrying, trade]), "mouth": near(mouth), "main": near(main | meet),
-            "cell": cell, "temp": temp}
+            "cell": cell, "temp": temp, "arid": grow["dry"]}
 
 
 def _squares(a: np.ndarray) -> np.ndarray:
@@ -379,6 +379,7 @@ class Region:
                     {"fishing": "port", "mining": "mine", STOP: "stop"}.get(p["function"], ""))
             p["name"] = names.name(self.layout.seed, *p["square"], "" if p["tier"] == CITY else kind)  # the map from afar knows no kinds
             p["people"] = self._people(p)
+            p["temp"], p["dry"] = round(float(self.f["temp"][i, j]), 1), round(float(min(self.f["arid"][i, j], 99.0)), 2)  # for the houses' looks
 
     def airports(self):
         for p in self.places:

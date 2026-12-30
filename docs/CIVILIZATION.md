@@ -198,8 +198,17 @@ Pista, prédios, luzes, locais de decolagem, mapa e teleporte.
 - **C5c, feita em 30/12/2026:** pontes com guarda-corpo e pilares, cruzamentos, estrada até o pátio dos aeroportos. Onde o aterro passaria de 18 m a estrada vira ponte. Testada no jogo sem e com
   TerrainSR e com o chão grosseiro do preset Low. Rios muito largos ficam sem ponte.
 
-### C6. Vilas, cidades e campos · C7. Portos
-Planejadas em detalhe depois da C5. O controle "Villages" fica escondido até lá.
+### C6. Vilas, cidades e campos
+- **C6a, traçado das vilas e cidades pequenas (servidor):** a vila fica na estrada que já chega ao lugar (até 1,1 km dele; testa até 5 pontos e fica com o que comporta mais casas). Ruelas saem da
+  estrada, as casas ficam dos dois lados. A função dá a forma: fazendas soltas com celeiro, pesca com uma rua até a água, mina com fileiras iguais perto da encosta, parada de estrada numa fila só. Cidade
+  pequena ganha mais ruas, ligadas por trás. Nada em encosta forte, várzea, beira de rio encaixado, divisa de região ou perto de aeroporto.
+- O chão da vila vira uma superfície suave só debaixo dos lotes; cada casa fica sobre uma base. As ruas são estradas do tipo "street".
+- As cidades grandes ainda não têm traçado; usarão o mesmo sistema.
+- **C6b:** casas e prédios no jogo. **C6c:** campos em volta das vilas. **C6d:** luzes à noite, peças de cada função, controle "Villages" liberado, predefinições.
+- Limites da primeira versão: sem carros nem pessoas, sem interiores, cidades menores que a população delas.
+
+### C7. Portos
+Planejada em detalhe depois da C6.
 
 ## 8. Bateria de testes (subagente Sonnet 5.6)
 

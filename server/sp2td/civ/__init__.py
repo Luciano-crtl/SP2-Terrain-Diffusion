@@ -6,6 +6,8 @@
     settle.py   a region's plan: resources, towns and villages, what they live on, roads, airport requests
     names.py    names
     airfields.py  where the airports are built, and the ground levelled for them (a_<version>_<u>_<v>.json)
+    roads.py    the roads on the ground (t_<version>_<u>_<v>.bin)
+    villages.py streets, houses and ground of villages and small towns (v_<version>_<u>_<v>.bin)
     store.py    the plans on disk, civ/<digest>/r_<u>_<v>.json beside the hydrology, and what a plan needs
 
 Coordinates: "cells" are the 240 m cells of drainage.py, "squares" the coarse map's cells (32 cells; a region has 16 x 16).

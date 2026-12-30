@@ -676,7 +676,7 @@ namespace SP2TerrainDiffusion.WorldMap
                        (free == 3 ? "" : ", one way: land on " + (free == 1 ? other : number).ToString("00"));
             }
             string road = MiniJson.Str(c, "roadHere", "");
-            if (road.Length > 0) return road == "main" ? "   road between cities" : "   country road";
+            if (road.Length > 0) return road == "main" ? "   road between cities" : road == "street" ? "   street" : "   country road";
             string name = MiniJson.Str(c, "name", "");
             if (name.Length == 0) return "   nobody lives here";
             CultureInfo inv = CultureInfo.InvariantCulture;
@@ -686,6 +686,8 @@ namespace SP2TerrainDiffusion.WorldMap
             if (also != null && also.Count > 0) text += " and " + string.Join(", ", also.ConvertAll(a => a.ToString()));
             text += ", " + MiniJson.Num(c, "people").ToString("#,0", inv) + " people, at " + MiniJson.Num(c, "heightM").ToString("0", inv) + " m";
             if (!MiniJson.Bool(c, "road")) text += ", no road";
+            double houses = MiniJson.Num(c, "houses");
+            if (houses > 0.0) text += ", " + houses.ToString("0", inv) + " buildings laid out";
             string airport = MiniJson.Str(c, "airport", "");
             if (airport.Length > 0) text += ", wants a " + (airport == "dirt" ? "dirt strip" : airport == "mountain" ? "mountain strip" : airport + " airport");
             return text;
@@ -895,7 +897,7 @@ namespace SP2TerrainDiffusion.WorldMap
             BuildGeologyLegend(ui);
             biomeLegend = ClassLegend(ui, "biome legend", "Biomes: what grows by the temperature (which falls with the height), the seasons and the rain. " +
                                       "Point at a place to read its climate.", BiomeNames, BiomeColours);
-            civilLegend = ClassLegend(ui, "civilization legend", "Civilization: where people settled and what they live on. The airports are built; the rest is a plan. Right-click an airport to go there. " +
+            civilLegend = ClassLegend(ui, "civilization legend", "Civilization: where people settled and what they live on. Airports, roads and the streets of villages are built; the houses are only laid out yet, and cities are a plan. Right-click an airport to go there. " +
                                       "Point at a place to read about it.", CivilNames, CivilColours);
             BuildWaterLegend(ui);
             BuildBasinLegend(ui);

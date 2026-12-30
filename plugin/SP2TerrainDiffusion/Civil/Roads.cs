@@ -36,7 +36,7 @@ namespace SP2TerrainDiffusion.Civil
 
         private static readonly Dictionary<int, Stretch> stretches = new Dictionary<int, Stretch>();
         private static readonly List<int> gone = new List<int>();
-        private static Task<RoadNet> reading;
+        private static Task<KeyValuePair<RoadNet, Villages>> reading;
         private static string known = "";
         private static Material[] materials;
         private static float nextLook;
@@ -50,27 +50,29 @@ namespace SP2TerrainDiffusion.Civil
             {
                 if (stopped) return "stopped by an error (see the log)";
                 if (!TdConfig.RoadsEnabled.Value) return "off";
-                return N(Net.Km) + " km known, " + stretches.Values.Count(s => s.Root != null) + " stretches in view";
+                return N(Net.Km) + " km known, " + stretches.Values.Count(s => s.Root != null) + " stretches in view; " + Villages.Known.Places.Count + " villages";
             }
         }
 
         // ---- the roads known ----------------------------------------------------------------------------------------------------------------
 
-        // The server's files: region and name (Airfields asks for them).
-        public static void Offer(string world, string folder, List<string> files)
+        // The server's files of roads and of the villages along them (Airfields asks for them).
+        public static void Offer(string world, string folder, List<string> files, List<string> villages)
         {
             files.Sort(StringComparer.Ordinal);
-            string now = folder + "|" + string.Join("|", files);
+            villages.Sort(StringComparer.Ordinal);
+            string now = folder + "|" + string.Join("|", files) + "|" + string.Join("|", villages);
             if (now == known || reading != null || stopped) return;
             known = now;
             string dir = Path.Combine(WorldStore.FolderOf(world), "civ", folder);
-            reading = Task.Run(() => new RoadNet(files.SelectMany(f => RoadNet.Read(File.ReadAllBytes(Path.Combine(dir, f)))).ToList()));
+            reading = Task.Run(() => new KeyValuePair<RoadNet, Villages>(new RoadNet(files.SelectMany(f => RoadNet.Read(File.ReadAllBytes(Path.Combine(dir, f)))).ToList()),
+                                                                         new Villages(villages.SelectMany(f => Villages.Read(File.ReadAllBytes(Path.Combine(dir, f)))).ToList())));
         }
 
         private static void Collect()
         {
             if (reading == null || !reading.IsCompleted) return;
-            Task<RoadNet> job = reading;
+            Task<KeyValuePair<RoadNet, Villages>> job = reading;
             reading = null;
             if (job.IsFaulted)
             {
@@ -79,10 +81,11 @@ namespace SP2TerrainDiffusion.Civil
                 return;
             }
             RoadNet old = Net;
-            Net = job.Result;
+            Net = job.Result.Key;
+            Villages.Known = job.Result.Value;
             Version++;
             Keep(old);
-            Log.Info("[ROADS] " + Net.Ways.Count + " road(s), " + N(Net.Km) + " km, " + Net.Chunks.Count + " stretches");
+            Log.Info("[ROADS] " + Net.Ways.Count + " road(s), " + N(Net.Km) + " km, " + Net.Chunks.Count + " stretches; " + Villages.Known.Places.Count + " village(s) with " + Villages.Known.Count + " building(s) laid out");
         }
 
         // Another region's roads came: the stretches that stand go on standing, under their new numbers.
@@ -457,6 +460,7 @@ namespace SP2TerrainDiffusion.Civil
         {
             Drop();
             Net = RoadNet.Empty;
+            Villages.Known = Villages.Empty;
             Version++;
             reading = null;
             known = "";

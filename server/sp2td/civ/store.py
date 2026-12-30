@@ -15,7 +15,7 @@ import numpy as np
 from .. import drainage as D, maptiles
 from . import cities, links, settle
 
-VERSION = 2  # goes up when a rule changes: the plans are made again, the ground stays
+VERSION = 3  # goes up when a rule changes: the plans are made again, the ground stays
 FIRST = D.region_start(0) // links.SQUARE  # first square of region 0
 UNIT = 48  # squares in a unit of the coarse map
 FAR = 2 * links.LONGEST + links.DETOUR + cities.PAD  # squares around a region that its city roads depend on

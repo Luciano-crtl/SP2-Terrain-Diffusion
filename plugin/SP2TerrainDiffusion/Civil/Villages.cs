@@ -1,0 +1,126 @@
+using System;
+using System.Collections.Generic;
+using System.Text;
+
+namespace SP2TerrainDiffusion.Civil
+{
+    // The villages and small towns of the regions known, as the server laid them out (server/sp2td/civ/villages.py). Their streets are among the roads
+    // (RoadNet); the ground under them is levelled in the blocks. Only numbers; never changes once made, so workers may read it.
+    internal sealed class Villages
+    {
+        public static readonly Villages Empty = new Villages(new List<Place>());
+        public static volatile Villages Known = Empty;    // replaced as a whole, with the roads (Roads.Collect)
+
+        public enum What { House, Barn, Hall, Work }
+
+        public struct House
+        {
+            public float X, Z, SinH, CosH, Heading, Width, Depth;    // the middle (absolute m); its front looks along the heading (radians), Width is across it
+            public float Floor, Low;                                 // m, as planned: the floor, the lowest ground under it. The blocks' ground may differ by some metres
+            public int Floors;
+            public What Kind;
+            public float Luck, LotWidth, LotDepth;                   // 0..1
+
+            // m from its walls; 0 inside.
+            public float Distance(float x, float z)
+            {
+                float dx = x - X, dz = z - Z;
+                float a = Math.Max(Math.Abs(dx * CosH - dz * SinH) - 0.5f * Width, 0f), b = Math.Max(Math.Abs(dx * SinH + dz * CosH) - 0.5f * Depth, 0f);
+                return (float)Math.Sqrt(a * a + b * b);
+            }
+        }
+
+        public sealed class Place
+        {
+            public string Name, Function;
+            public bool Town;
+            public int People;
+            public float Temp, Dry;      // °C and Holdridge's aridity there
+            public double X, Z;          // its middle
+            public House[] Houses;
+        }
+
+        private static readonly string[] Functions = { "farming", "logging", "fishing", "mining", "quarrying", "trade", "roadside" };
+        private const int Version = 1, Columns = 12;
+        private const float Cell = 64f, Margin = 40f;    // m: Distance() looks that far
+        public const float Far = Margin;
+
+        public readonly List<Place> Places;
+        public readonly int Count;
+        private readonly House[] all;
+        private readonly Dictionary<long, List<int>> cells = new Dictionary<long, List<int>>();
+
+        public Villages(List<Place> places)
+        {
+            Places = places;
+            List<House> list = new List<House>();
+            foreach (Place p in places) list.AddRange(p.Houses);
+            all = list.ToArray();
+            Count = all.Length;
+            for (int k = 0; k < all.Length; k++)
+            {
+                float r = 0.5f * (float)Math.Sqrt(all[k].Width * all[k].Width + all[k].Depth * all[k].Depth) + Margin;
+                for (int a = Of(all[k].X - r); a <= Of(all[k].X + r); a++)
+                for (int b = Of(all[k].Z - r); b <= Of(all[k].Z + r); b++)
+                {
+                    if (!cells.TryGetValue(Key(a, b), out List<int> here)) cells[Key(a, b)] = here = new List<int>(8);
+                    here.Add(k);
+                }
+            }
+        }
+
+        private static int Of(float v) => (int)Math.Floor(v / Cell);
+        private static long Key(int a, int b) => ((long)a << 32) ^ (uint)b;
+
+        // m to the nearest building's walls (0: under one), Far at most.
+        public float Distance(float x, float z)
+        {
+            float best = Far;
+            if (cells.Count == 0 || !cells.TryGetValue(Key(Of(x), Of(z)), out List<int> list)) return best;
+            foreach (int k in list) best = Math.Min(best, all[k].Distance(x, z));
+            return best;
+        }
+
+        // villages.py's pack().
+        public static List<Place> Read(byte[] data)
+        {
+            if (data.Length < 20 || data[0] != 'S' || data[1] != 'P' || data[2] != '2' || data[3] != 'V' || BitConverter.ToInt32(data, 4) != Version)
+                throw new FormatException("not a file of villages");
+            int n = BitConverter.ToInt32(data, 16), at = 20;
+            List<Place> places = new List<Place>();
+            for (int v = 0; v < n; v++)
+            {
+                if (at + 64 > data.Length) throw new FormatException("a damaged file of villages");
+                Place p = new Place { X = BitConverter.ToDouble(data, at), Z = BitConverter.ToDouble(data, at + 8) };
+                int function = BitConverter.ToInt32(data, at + 16), houses = BitConverter.ToInt32(data, at + 28), side = BitConverter.ToInt32(data, at + 40), letters = BitConverter.ToInt32(data, at + 52);
+                p.Town = BitConverter.ToInt32(data, at + 20) == 1;
+                p.People = BitConverter.ToInt32(data, at + 24);
+                p.Temp = BitConverter.ToSingle(data, at + 44);
+                p.Dry = BitConverter.ToSingle(data, at + 48);
+                at += 64;
+                if (function < 0 || function >= Functions.Length || houses < 0 || houses > 100000 || side < 0 || side > 10000 || letters < 0 || letters > 1000 ||
+                    at + letters + 4L * houses * Columns + 8L * side * side > data.Length || !(Math.Abs(p.X) < 1e9 && Math.Abs(p.Z) < 1e9)) throw new FormatException("a damaged file of villages");
+                p.Function = Functions[function];
+                p.Name = Encoding.UTF8.GetString(data, at, letters);
+                at += letters;
+                p.Houses = new House[houses];
+                for (int k = 0; k < houses; k++, at += 4 * Columns)
+                {
+                    int row = at;
+                    float F(int c) => BitConverter.ToSingle(data, row + 4 * c);
+                    for (int c = 0; c < Columns; c++)
+                        if (!(Math.Abs(F(c)) < 1e6f)) throw new FormatException("a damaged file of villages");
+                    if (!(Math.Abs(F(0)) < 1e4f && Math.Abs(F(1)) < 1e4f && F(3) > 0f && F(3) < 300f && F(4) > 0f && F(4) < 300f)) throw new FormatException("a damaged file of villages");
+                    p.Houses[k] = new House
+                    {
+                        X = (float)(p.X + F(0)), Z = (float)(p.Z + F(1)), Heading = F(2), SinH = (float)Math.Sin(F(2)), CosH = (float)Math.Cos(F(2)), Width = F(3), Depth = F(4), Floor = F(5), Low = F(6),
+                        Floors = (int)F(7), Kind = (What)(int)F(8), Luck = F(9), LotWidth = F(10), LotDepth = F(11),
+                    };
+                }
+                at += 8 * side * side;    // the ground's plan: the server's own
+                places.Add(p);
+            }
+            return places;
+        }
+    }
+}

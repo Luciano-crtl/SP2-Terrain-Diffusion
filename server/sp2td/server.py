@@ -45,8 +45,8 @@ from .civ import airfields, draw as civ_draw, roads
 from .pipeline import Layout, make_pipeline_class
 from .settings import WorldSettings
 
-VERSION = "0.28.0"
-API = 18
+VERSION = "0.29.0"
+API = 19
 log = logging.getLogger("sp2td")
 
 AIR_STEP_S = 2.0  # between two looks at what the airfields still need
@@ -116,7 +116,7 @@ class World:
         self.gates = hydrology.GateStore(self.hydro.folder) if self.hydro is not None else None
         self.plans = drainage.PlanStore(self.hydro.folder) if self.hydro is not None else None
         self.civ = civ.Store(Path(folder), self.digest, civil)  # settlements, roads, airport requests: not part of the key
-        self.air = airfields.Store(self.civ.folder, self.store, self.spacing, self.civ.folder.name, self.plans is not None and (civil.airports > 0.0 or civil.roads > 0.0))
+        self.air = airfields.Store(self.civ.folder, self.store, self.spacing, self.civ.folder.name, self.plans is not None and max(civil.airports, civil.roads, civil.villages) > 0.0)
 
 
 class Server:
@@ -756,6 +756,8 @@ class Server:
             i = laid["info"]
             log.info("[ROADS] region (%d,%d) of %s in %.1fs: %.0f km of roads (%d), %d crossing(s) of its borders; cut or filled up to %.0f m, %d steep, "
                      "%d not on the ground's way", u, v, w.id, t2 - t1, i["km"], len(laid["roads"]), len(laid["stubs"]), i["cut"], i["steep"], i["straight"])
+            if laid["villages"]:
+                log.info("[VILLAGES] region (%d,%d) of %s: %d laid out with %d houses, %d without room", u, v, w.id, i["villages"], i["houses"], len(i["noRoom"]))
         done = []
         for k in w.air.places(u, v):  # one at a time: the flight's blocks go on in between
             with self.fine_lock, self.cond:

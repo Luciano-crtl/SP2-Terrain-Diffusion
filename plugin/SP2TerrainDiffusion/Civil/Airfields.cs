@@ -218,7 +218,7 @@ namespace SP2TerrainDiffusion.Civil
             if (asking == null && now >= nextAsk)
             {
                 nextAsk = now + LookEvery;
-                if (w.AirportDensity <= 0f && w.RoadDensity <= 0f)
+                if (w.AirportDensity <= 0f && w.RoadDensity <= 0f && w.VillageDensity <= 0f)
                     nextAsk = float.MaxValue;
                 else if (!Pregen.WorldOpenOnServer(w.Id))
                     Pregen.Request(w);   // a flight over ground that is all on the disk has not opened it
@@ -255,7 +255,9 @@ namespace SP2TerrainDiffusion.Civil
             Pairs(MiniJson.Arr(json, "blocks"), blocks);
             Pairs(MiniJson.Arr(json, "fine"), units);
             List<object> files = MiniJson.Arr(json, "roads");
-            if (files != null) Roads.Offer(world, MiniJson.Str(json, "folder"), files.Select(f => (string)((List<object>)f)[2]).ToList());
+            List<object> villages = MiniJson.Arr(json, "villages");
+            if (files != null && villages != null)
+                Roads.Offer(world, MiniJson.Str(json, "folder"), files.Select(f => (string)((List<object>)f)[2]).ToList(), villages.Select(f => (string)((List<object>)f)[2]).ToList());
             List<object> list = MiniJson.Arr(json, "fields");
             if (list == null) return;
             // One that did not change stays the same object: what is built on it stands.
