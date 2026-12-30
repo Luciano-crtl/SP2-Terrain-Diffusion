@@ -98,6 +98,9 @@ namespace SP2TerrainDiffusion.Civil
             float[] rows = new float[n + 1];
             for (int k = 0; k <= n; k++) rows[k] = k == n ? l : -l + length * k / n;
             zs.AddRange(rows);
+            int m0 = Math.Max(1, (int)Math.Ceiling(width / 100f));   // no triangle too large for the physics
+            float[] columns = Enumerable.Range(0, m0 + 1).Select(k => k == m0 ? w : -w + width * k / m0).ToArray();
+            xs.AddRange(columns);
             foreach (Mark m in marks)
             {
                 xs.Add(m.X0);
@@ -161,8 +164,11 @@ namespace SP2TerrainDiffusion.Civil
 
             List<float> b3 = new List<float>();
             List<int> b = new List<int>();
-            for (int k = 0; k <= n; k++) b3.AddRange(new[] { -w, at[k], rows[k], w, at[k], rows[k] });
-            for (int k = 0; k < n; k++) Quad(b, 2 * k, 2 * k + 2, 2 * k + 3, 2 * k + 1);
+            for (int k = 0; k <= n; k++)
+                foreach (float c in columns) b3.AddRange(new[] { c, at[k], rows[k] });
+            int row = m0 + 1;
+            for (int k = 0; k < n; k++)
+            for (int i = 0; i < m0; i++) Quad(b, row * k + i, row * (k + 1) + i, row * (k + 1) + i + 1, row * k + i + 1);
 
             mesh.Vertices = v3.ToArray();
             mesh.Uvs = v2.ToArray();

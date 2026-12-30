@@ -216,11 +216,11 @@ namespace SP2TerrainDiffusion.Civil
             }
             Func<string, BuildingStyle> named = n => styles.FirstOrDefault(s => s.StyleName == n) ?? styles[0];
             AddBuilding("House", named("A12"), 3, 2, 0, true, 4f, 3.2f);
-            AddBuilding("House, two floors", named("A11"), 3, 2, 1, true, 4f, 3f);
+            AddBuilding("House, two floors", named("A11"), 3, 2, 0, true, 4f, 5.8f);   // two rows of windows in one picture
             AddBuilding("Long house", named("B12"), 6, 3, 0, true, 3f, 3.2f);
             AddBuilding("Town building", named("A21"), 5, 3, 2, false, 0f, 0f);
             AddBuilding("Block of flats", named("B11"), 8, 5, 5, false, 0f, 0f);
-            AddBuilding("Office", named("D11"), 4, 4, 7, false, 0f, 0f);
+            AddBuilding("Office", named("C11"), 4, 2, 6, false, 0f, 0f);
         }
 
         private static void AddBuilding(string name, BuildingStyle style, int x, int z, int floors, bool house, float tile, float floor)
@@ -324,11 +324,11 @@ namespace SP2TerrainDiffusion.Civil
                     runwayStart = start + right * (-RunwayLength / 2f + 25f) + forward * middle.z + Vector3.up * 0.1f;
                 },
             };
-            Material dirt = Earth(concrete, "Dirt_2", new Color(0.95f, 0.88f, 0.8f)), gravel = Earth(concrete, "Gravel", Color.white);
+            Material dirt = Earth(concrete, "Rocky_Dirt_6", Color.white), grass = Earth(concrete, "Grass_Dry_7", Color.white);
             KeyValuePair<string, Material>[] kinds =
             {
                 new KeyValuePair<string, Material>("Light asphalt", light), new KeyValuePair<string, Material>("Dark asphalt", asphalt), new KeyValuePair<string, Material>("Concrete", pale),
-                new KeyValuePair<string, Material>("Dirt", dirt), new KeyValuePair<string, Material>("Gravel", gravel),
+                new KeyValuePair<string, Material>("Dirt", dirt), new KeyValuePair<string, Material>("Grass", grass),
             };
             for (int k = 0; k < kinds.Length; k++)
             {

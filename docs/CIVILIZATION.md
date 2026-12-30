@@ -177,7 +177,7 @@ Recursos, povoados, funções, nomes, ligações, pedidos de aeroporto. Camada *
 ### C2. Mostruário das peças
 Botão no painel de voo, como o das plantas: pista de teste, prédios de aeroporto e 6 prédios do `BuildingScript`, com colisão. Pode andar junto com a C1.
 - Pronto quando: cada peça listada carrega longe das ilhas, com material certo, e o log diz quais falharam.
-- Feito em 30/12/2026, só compilado (a malha da pista conferida fora do jogo); falta ver no jogo. Peças em `Civil/GamePieces.cs`.
+- Feito e testado no jogo pelo autoteste em 30/12/2026: 23 peças e 6 prédios sem falhas. Peças em `Civil/GamePieces.cs`. Falta voar à mão (decolar e pousar).
 
 ### C3. Sítio e terreno do aeroporto
 Avaliação de pistas, escolha final, terreno aplainado nos blocos e no chão fino, mundos salvos.

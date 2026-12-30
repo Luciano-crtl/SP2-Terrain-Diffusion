@@ -759,16 +759,19 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   - Medido: 6 cidades, 143 povoados, 30 pedidos de aeroporto, 1,3–3,8 s por região. Sobra: cidade em terra separada fica sem estrada (`brokenRoads`), ziguezague
     ao lado de rios, nomes juntos no nível 6. Mundo com rios desligados só tem as cidades.
   - Logs: servidor `[CIV] region (u,v) ...`. Teste no jogo: tecla M, Civilization (legenda, nomes, leitura sob o cursor); mudar "Villages" e ver que o terreno não é refeito.
-- C2 mostruário das peças de aeroporto (30/12/2026): **só compilado** (DLL no SP2_ALT); a malha da pista (`RunwayMesh`) rodou fora do jogo (área, faces e colisor batem).
-  - `Civil/GamePieces`: 24 peças (caminho do `Resources`, filho do prefab, `Sink` = metros de fundação enterrados). `Copy` copia só o filho debaixo de um pai **desligado**, tira os
+- C2 mostruário das peças de aeroporto (30/12/2026): **testado no jogo pelo autoteste** (29 de 29 sem falha, colisão em todas, 15 de 15 portas abrem e fecham, avião parado e a 20 m/s sem salto); decolar e pousar não testados.
+  - `Civil/GamePieces`: 23 peças (caminho do `Resources`, filho do prefab, `Sink` = metros de fundação enterrados). `Copy` copia só o filho debaixo de um pai **desligado**, tira os
     scripts da ilha e da rede antes de eles iniciarem (`Kept` = os que ficam), corrige camadas 0 e 11 para 23 (o jogo não olha 0 e 11), mede e tira só a
     guinada. `Mend` = material que não desenha vira cópia do `CorrugatedWhite`. `Building`/`HouseStyle` = `BuildingScript` do jogo com os estilos de Vetusta.
   - `Civil/HangarDoor`: porta por gatilho nosso (o `NetworkTriggerStateScript` exige a rede da ilha). `Civil/RunwayMesh` (só números): a pintura é recortada na malha, não sobreposta.
-  - `Civil/PieceShow`: laje plana com pista de 600 × 30 m, 5 amostras de piso (3 pavimentos, terra e cascalho com a tag `dirt`), peças e 6 prédios. Botões em "Trial: airport pieces" no painel
+  - `Civil/PieceShow`: laje plana com pista de 600 × 30 m, 5 amostras de piso (3 pavimentos, terra e grama com a tag `dirt`), peças e 6 prédios. Botões em "Trial: airport pieces" no painel
     de voo; "Put me on the runway" = `Teleport.PutDown`. As árvores somem enquanto está aberto. Os prefabs das ilhas ficam na memória até a cena mudar.
   - Pisos do jogo: `AsphaltTarmac`, `ConcreteBare` (DalandBase), `Asphalt`, `ConcreteBareLight` (KunimitsuBase); 9 m por repetição.
   - Logs: `[SHOW] loaded <prefab> in n ms`, uma linha por peça (`PROBLEM:` = falhou), `[SHOW] pieces: n tried, n fine`.
-  - Teste no jogo: planície aberta, painel de voo -> Show / hide; nomes em vermelho? pintura branca? portas abrem ao chegar perto? colisão? qual piso fica melhor? taxiar e decolar.
+  - Descartado: `WW2_Hangar2` (material camuflado sai quase preto). `Hangar_2` fica sobre um bloco de 4,9 m, enterrado por `Sink`. `Facade_A_01` traz dois andares por módulo. Casas sem porta: resolver na C6.
+- Autoteste no jogo (`Diagnostics/AutoTest`, só com `-td-autotest`; desligado de outro modo): `tools/autotest.sh [mundo]` abre o SP2_ALT, voa, teleporta ao início do mundo, monta o mostruário,
+  fotografa, mede (`[AUTO]`) e fecha o jogo em ~3 min; liga `LoadOnStart` do ScriptEngine só durante o teste e devolve tudo. Usa o mundo `c2-test` (cópia do New World 1). Abre na tela do usuário:
+  pedir antes. Etapas novas: acrescentar passos em `Steps`.
 - Material do jogo ainda sem uso (lido em `resources.assets` por um leitor próprio, 11/12/2026): texturas de capim `grass1`–`grass8` (tufos verdes,
   taboa/junco, flores, arbusto; 128–256 px, nos detailPrototypes dos terrenos Breadcrumb_Grassy1/2 e Maywar), `Ferns`, bananeira; solos `Grass`,
   `GrassHill`, `Moss0002`, areias `SoilBeach0074/0088`, terra vermelha `Gravel0160_1_S`, rocha árida `RocksArid0032`/`Cliffs0258`, `black_rock`, `Ice2`;

@@ -44,12 +44,11 @@ namespace SP2TerrainDiffusion.Civil
             new Piece("Barracks", Things + "RunwayTarpley", "Barracks"),
 
             new Piece("Small hangar", Spn + "Daland/HangarA"),
-            new Piece("Old hangar (WW2)", "Flight/Locations/Krakabloa/WW2Base", "WW2_Hangar2"),
             new Piece("Museum hangar", Spn + "NewYoke/SP1 Museum", "HangarTarpley2"),
             new Piece("Aircraft shelter", Spn + "TPE/AircraftShelter", "", 2f),
             new Piece("Rescue hangar", Spn + "TPE/Bannock", "Bannock HeliSAR/SARHangar"),
             new Piece("Large hangar", Spn + "Shepard/Shepard", "RunwayShepardHangarLarge"),
-            new Piece("Large hangar, open", "Flight/Locations/Krakabloa/AirforceBaseBuildings", "Hangar_2"),
+            new Piece("Large hangar, open", "Flight/Locations/Krakabloa/AirforceBaseBuildings", "Hangar_2", 4.85f),   // its floor is the top of a 4.9 m block
             new Piece("Fire station", Spn + "Shepard/Shepard", "RunwayShepardFireStation"),
             new Piece("Row of hangars", Spn + "Driftwood/Kunimitsu", "Kunimitsu Hangars"),
 

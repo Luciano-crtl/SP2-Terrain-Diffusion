@@ -134,6 +134,10 @@ namespace SP2TerrainDiffusion.Diagnostics
             foreach (object o in FrameTime("with the pieces")) yield return o;
 
             Transform root = PieceShow.Root;
+            FlightSceneScript.Instance.Environment.TimeOfDay = 10.5f;
+            foreach (TMPro.TextMeshPro label in root.GetComponentsInChildren<TMPro.TextMeshPro>())
+                if (label.name == "label") label.gameObject.SetActive(false);
+            yield return 4f;
             List<PieceShow.View> views = PieceShow.Views();
             float depth = views.Max(v => v.Box.max.z);
             Shoot("00-overview", new Vector3(0f, 260f, -220f), new Vector3(0f, 0f, depth * 0.45f));
@@ -184,6 +188,9 @@ namespace SP2TerrainDiffusion.Diagnostics
                 Log.Warn("[AUTO] the flight panel: " + e.Message);
             }
             yield return 3f;
+            UnityEngine.UI.ScrollRect[] scrolls = UnityEngine.Object.FindObjectsByType<UnityEngine.UI.ScrollRect>(FindObjectsSortMode.None);
+            foreach (UnityEngine.UI.ScrollRect s in scrolls) s.verticalNormalizedPosition = 0f;
+            yield return 1f;
             if (panel) ScreenCapture.CaptureScreenshot(System.IO.Path.Combine(folder, "90-panel.png"));
             yield return 2f;
 
@@ -243,6 +250,11 @@ namespace SP2TerrainDiffusion.Diagnostics
             Collider part = player.Aircraft != null ? player.Aircraft.GetComponentsInChildren<Collider>().FirstOrDefault(c => !c.isTrigger) : null;
             Dictionary<Transform, Matrix4x4> closed = Poses(root);
             List<GameObject> probes = new List<GameObject>();
+            for (int k = 0; k < doors.Length; k++)
+            {
+                ShootDoor(root, doors[k], "70-door-" + (k + 1).ToString("00") + "-1closed", true);
+                yield return null;
+            }
             foreach (HangarDoor door in doors)
             {
                 Collider trigger = door.GetComponents<Collider>().FirstOrDefault(c => c.isTrigger);
@@ -260,26 +272,59 @@ namespace SP2TerrainDiffusion.Diagnostics
                 body.constraints = RigidbodyConstraints.FreezeAll;
                 probes.Add(probe);
             }
-            yield return 25f;
+            yield return 30f;
             Dictionary<Transform, Matrix4x4> open = Poses(root);
             Report(root, doors, closed, open, "opened");
-            int n = 70;
-            foreach (HangarDoor door in doors)
+            for (int k = 0; k < doors.Length; k++)
+            {
+                ShootDoor(root, doors[k], "70-door-" + (k + 1).ToString("00") + "-2open", false);
+                yield return null;
+            }
+            foreach (GameObject probe in probes) UnityEngine.Object.Destroy(probe);
+            yield return 45f;
+            Dictionary<Transform, Matrix4x4> left = Poses(root);
+            Report(root, doors, closed, left, "away from where they started, after leaving");
+            Report(root, doors, open, left, "moved back");
+            for (int k = 0; k < doors.Length; k++)
+            {
+                ShootDoor(root, doors[k], "70-door-" + (k + 1).ToString("00") + "-3left", false);
+                yield return null;
+            }
+        }
+
+        private static readonly Dictionary<HangarDoor, KeyValuePair<Vector3, Vector3>> doorViews = new Dictionary<HangarDoor, KeyValuePair<Vector3, Vector3>>();
+
+        // Square to the door, from outside its building; the same place each time.
+        private static void ShootDoor(Transform root, HangarDoor door, string name, bool first)
+        {
+            if (first)
             {
                 Transform holder = door.transform;
                 while (holder.parent != null && holder.parent != root) holder = holder.parent;
                 PieceShow.View v = PieceShow.Views().FirstOrDefault(w => w.Holder == holder.gameObject);
-                if (v == null) continue;
-                Vector3 c = root.InverseTransformPoint(door.transform.position);
-                float r = Mathf.Max(v.Box.extents.magnitude, 4f);
-                Shoot(n + "-door-open-" + File(v.Name) + "-front", new Vector3(v.Box.center.x, r * 0.35f, v.Box.min.z - r * 1.6f), v.Box.center);
-                yield return null;
-                Shoot(n++ + "-door-open-" + File(v.Name) + "-back", new Vector3(v.Box.center.x, r * 0.35f, v.Box.max.z + r * 1.6f), v.Box.center);
-                yield return null;
+                Bounds b = new Bounds();
+                bool any = false;
+                foreach (Renderer r in door.Doors.Where(d => d != null).SelectMany(d => d.GetComponentsInChildren<Renderer>()))
+                {
+                    Bounds l = r.bounds;
+                    foreach (Vector3 q in new[] { l.min, l.max })
+                    {
+                        Vector3 p = root.InverseTransformPoint(q);
+                        if (any) b.Encapsulate(p);
+                        else b = new Bounds(p, Vector3.zero);
+                        any = true;
+                    }
+                }
+                if (!any || v == null) return;
+                Vector3 side = b.size.x < b.size.z ? Vector3.right : Vector3.forward;
+                if (Vector3.Dot(b.center - v.Box.center, side) < 0f) side = -side;
+                float far = Mathf.Max(9f, Mathf.Max(b.size.x, b.size.z) * 1.1f);
+                Vector3 from = b.center + side * far + Vector3.Cross(side, Vector3.up) * far * 0.25f;
+                from.y = 3f;
+                doorViews[door] = new KeyValuePair<Vector3, Vector3>(from, b.center);
+                Log.Info("[AUTO] picture " + name + ": " + Path(door.transform, root));
             }
-            foreach (GameObject probe in probes) UnityEngine.Object.Destroy(probe);
-            yield return 32f;
-            Report(root, doors, closed, Poses(root), "still open after leaving");
+            if (doorViews.TryGetValue(door, out KeyValuePair<Vector3, Vector3> view)) Shoot(name, view.Key, view.Value);
         }
 
         private static Dictionary<Transform, Matrix4x4> Poses(Transform root)
@@ -294,7 +339,9 @@ namespace SP2TerrainDiffusion.Diagnostics
             {
                 List<Transform> moved = door.Doors.Where(d => d != null).SelectMany(d => d.GetComponentsInChildren<Transform>(true)).Distinct()
                     .Where(t => before.ContainsKey(t) && after.ContainsKey(t) && Enumerable.Range(0, 16).Any(k => Mathf.Abs(before[t][k] - after[t][k]) > 0.01f)).ToList();
-                Log.Info("[AUTO] door " + Path(door.transform, root) + ": " + moved.Count + " part(s) " + what);
+                float most = moved.Select(t => ((Vector3)before[t].GetColumn(3) - (Vector3)after[t].GetColumn(3)).magnitude).DefaultIfEmpty().Max();
+                float turned = moved.Select(t => Quaternion.Angle(before[t].rotation, after[t].rotation)).DefaultIfEmpty().Max();
+                Log.Info("[AUTO] door " + Path(door.transform, root) + ": " + moved.Count + " part(s) " + what + ", by up to " + N2(most) + " (in its parent's units), " + N(turned) + " deg");
             }
         }
 
