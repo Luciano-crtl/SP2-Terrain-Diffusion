@@ -204,13 +204,15 @@ namespace SP2TerrainDiffusion.Ground
 
         public string Describe => "streamed ground (seed " + full.Seed + ")";
 
-        // The lower and the higher of the grounds in memory at 7.5 m and at 30 m, either of which may be on screen, as they are drawn; NaN where there is neither.
+        // The lower and the higher of the grounds in memory at 7.5, 15 and 30 m, any of which may be on screen, as they are drawn; NaN where there is neither.
         public float Lowest(double x, double z) => Of((float)x, (float)z, false);
         public float Highest(double x, double z) => Of((float)x, (float)z, true);
 
         private float Of(float x, float z, bool higher)
         {
             float h = full.HeightInMemory(x, z, true), f = fine != null ? fine.Height(x, z, true) : float.NaN;
+            if (float.IsNaN(h) || (higher ? f > h : f < h)) h = f;
+            f = fine != null ? fine.HeightHalf(x, z) : float.NaN;
             if (float.IsNaN(h) || (higher ? f > h : f < h)) h = f;
             return mask != null ? mask.Apply(x, z, h) : h;
         }

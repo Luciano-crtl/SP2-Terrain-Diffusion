@@ -155,6 +155,12 @@ namespace SP2TerrainDiffusion.Ground
                 int k = row * N + col;
                 double wx = east0 + x0 + col * (double)step, wy = north0 - y0 - row * (double)step;
                 float g = h[k], e = edge[k];
+                if (road && roads.Near((float)wx, (float)wy, 14f))
+                {
+                    // Beside a road the surface doesn't swing between the unit's samples: the road was laid on these as they are drawn at 7.5 m.
+                    float flat = Flat(unit, samples, oi, oj, sub, row, col);
+                    g = roads.Near((float)wx, (float)wy, 8f) ? flat : 0.5f * (g + flat);
+                }
                 float uneven = 0f;   // how much the 15 m levels around differ: hardly on a lake, much along a steep stream
                 float wide = rivers != null && rivers.Levels != null
                     ? Bilinear(rivers.Levels, (oi + row / (float)sub) / 2f, (oj + col / (float)sub) / 2f, out uneven) : Math.Min(g - 2f, 0f);
@@ -273,6 +279,15 @@ namespace SP2TerrainDiffusion.Ground
                 if (d < 1f) top = Math.Max(top, (0.5f + 0.7f * Hash(a, b, 25)) * (1f - d * d));
             }
             return top;
+        }
+
+        // The unit's own two triangles of a square, split from its south-west to its north-east corner.
+        private static float Flat(float[] unit, int samples, int oi, int oj, int sub, int row, int col)
+        {
+            int i = Math.Min(oi + row / sub, samples - 2), j = Math.Min(oj + col / sub, samples - 2), k = i * samples + j;
+            float ti = oi + row / (float)sub - i, tj = oj + col / (float)sub - j;
+            return ti + tj < 1f ? unit[k] + (unit[k + 1] - unit[k]) * tj + (unit[k + samples] - unit[k]) * ti
+                                : unit[k + samples + 1] + (unit[k + samples] - unit[k + samples + 1]) * (1f - tj) + (unit[k + 1] - unit[k + samples + 1]) * (1f - ti);
         }
 
         // The smooth surface (Catmull-Rom) through the unit's samples. On its edges only their own samples count, so units meet.

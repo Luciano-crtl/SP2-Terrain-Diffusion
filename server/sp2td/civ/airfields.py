@@ -365,6 +365,21 @@ def shape(fields: list, h: np.ndarray, i0: float, j0: float, step: float, spacin
     return out
 
 
+def keep(fields: list, h: np.ndarray, new: np.ndarray, i0: float, j0: float, step: float, spacing: float) -> np.ndarray:
+    """new, but on the airfields' level ground h: the road that ends there changes nothing on it."""
+    n = h.shape[0]
+    for f in fields:
+        if new is h or not touches(f, i0, j0, (n - 1) * step, spacing):
+            continue
+        dz = -(i0 + np.arange(n) * step)[:, None] * spacing - f["z"]
+        dx = (j0 + np.arange(n) * step)[None, :] * spacing - f["x"]
+        sn, cs = _frame(f)
+        u, v = dx * sn + dz * cs, dx * cs - dz * sn
+        for u0, u1, v0, v1 in f["rects"]:
+            new = np.where((u >= u0) & (u <= u1) & (v >= v0) & (v <= v1), h, new)
+    return new
+
+
 # --- a world's airfields and roads -----------------------------------------------------------------------------------------------------------
 
 class Store:
@@ -449,7 +464,9 @@ class Store:
         fields, roads = self.known(bi, bj)
         i0, j0 = bi * SIDE - SIDE // 2, bj * SIDE - SIDE // 2
         h = shape(fields, h, i0, j0, 1.0, self.spacing)
-        return roads_.shape(roads, h, np.zeros_like(h) if levels is None else levels, i0, j0, 1.0, self.spacing) if roads else h
+        if not roads:
+            return h
+        return keep(fields, h, roads_.shape(roads, h, np.zeros_like(h) if levels is None else levels, i0, j0, 1.0, self.spacing), i0, j0, 1.0, self.spacing)
 
     def shape_fine(self, h: np.ndarray, u: int, v: int, i0: int, j0: int, step: float, levels: np.ndarray | None = None) -> np.ndarray:
         """levels: the unit's water levels every half px."""
@@ -464,7 +481,7 @@ class Store:
             full[1:-1:2] = np.maximum(full[:-2:2], full[2::2])
             full[:, 1:-1:2] = np.maximum(full[:, :-2:2], full[:, 2::2])
             levels = full
-        return roads_.shape(roads, h, levels, i0, j0, step, self.spacing)
+        return keep(fields, h, roads_.shape(roads, h, levels, i0, j0, step, self.spacing), i0, j0, step, self.spacing)
 
     def places(self, u: int, v: int) -> list:
         """The blocks of region (u, v) its airfields and roads lie in."""

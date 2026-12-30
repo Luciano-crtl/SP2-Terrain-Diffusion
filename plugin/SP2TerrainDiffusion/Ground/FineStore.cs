@@ -153,6 +153,20 @@ namespace SP2TerrainDiffusion.Ground
             }
         }
 
+        // Of the ground every 15 m as Unity draws it; NaN where there is none.
+        public float HeightHalf(float x, float z)
+        {
+            const int side = Half - 1;
+            double fi = (-z / (double)BlockTerrain.Spacing + BlockTerrain.Block / 2) * Sub / 2, fj = (x / (double)BlockTerrain.Spacing + BlockTerrain.Block / 2) * Sub / 2;
+            int i = (int)Math.Floor(fi), j = (int)Math.Floor(fj), u = LowGridStore.FloorDiv(i, side), v = LowGridStore.FloorDiv(j, side);
+            float[] h = PeekHalf(u, v);
+            if (h == null) return float.NaN;
+            int k = (i - u * side) * Half + (j - v * side);
+            float ti = (float)(fi - i), tj = (float)(fj - j);
+            return ti + tj < 1f ? h[k] + (h[k + 1] - h[k]) * tj + (h[k + Half] - h[k]) * ti
+                                : h[k + Half + 1] + (h[k + Half] - h[k + Half + 1]) * (1f - tj) + (h[k + 1] - h[k + Half + 1]) * (1f - ti);
+        }
+
         // Bilinear on the units in memory; NaN where there is none.
         public float Height(float x, float z, bool drawn = false)
         {

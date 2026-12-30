@@ -96,6 +96,12 @@ class Laid(unittest.TestCase):
         if p["info"]["straight"]:
             self.skipTest("the way is closed by the airfield")
         s, c = A._frame(f)
+        self.assertNotIn("cutOff", p["info"])
+        way = p["roads"].pop()["p"]  # its own road: from the apron's edge, at its height, to another one's line
+        a = (way[0, :2] - (x, z)) @ np.array([c, -s])
+        self.assertAlmostEqual(float(a * f["side"]), f["half"] + f["apron"][1] - 1.0, 2)
+        self.assertLess(np.abs(way[:3, 2] - y).max(), 0.05)
+        self.assertLess(min(R._nearest(way[-1:, 0].copy(), way[-1:, 1].copy(), q["p"])[0][0] for q in p["roads"]), 0.01)
         for q in p["roads"]:
             u, v = (q["p"][:, 0] - x) * s + (q["p"][:, 1] - z) * c, (q["p"][:, 0] - x) * c - (q["p"][:, 1] - z) * s
             for u0, u1, v0, v1 in f["rects"]:
@@ -104,10 +110,10 @@ class Laid(unittest.TestCase):
 
 class Bed(unittest.TestCase):
     def test_flat_under_the_pavement(self):
-        r = road([(-5000.0, -4000.0, 150.0), (6000.0, 5000.0, 190.0)])
+        r = road([(-5000.0, -4000.0, 150.0), (6000.0, 5000.0, 156.0)])
         for step, i0, j0 in ((1.0, -256, -256), (0.25, -64, 0)):
             ii, jj = np.meshgrid(i0 + np.arange(513) * step, j0 + np.arange(513) * step, indexing="ij")
-            h = 150.0 + 25.0 * np.sin(ii / 21.0) * np.cos(jj / 17.0)
+            h = 156.0 + 6.0 * np.sin(ii / 21.0) * np.cos(jj / 17.0)
             s = R.shape([r], h.astype(np.float32), np.zeros((513, 513), np.float32), i0, j0, step, S)
             q = r["p"][1:-1]
             t = (r["p"][-1, :2] - r["p"][0, :2]) / np.hypot(*(r["p"][-1, :2] - r["p"][0, :2]))
@@ -145,21 +151,30 @@ class Bed(unittest.TestCase):
         level[:, 236:277] = 36.0  # goes on under the banks
         h[:, 250:263] = 37.0
         h[:, 254:259] = 34.0  # the bed
-        for y in (60.0, 20.0):  # high over it, and dug in
+        for y in (47.0, 20.0):  # high over it, and dug in
             s = R.shape([road([(-7000.0, 0.0, y), (7000.0, 0.0, y)])], h, level, -256, -256, 1.0, S)
             np.testing.assert_array_equal(s[:, 254:259], h[:, 254:259])
             self.assertTrue((s[:, 236:277][h[:, 236:277] > 36.0] >= 36.9).all())
             if y > 40.0:
-                np.testing.assert_array_equal(s[:, 250:263], h[:, 250:263])
+                np.testing.assert_array_equal(s[:, 253:260], h[:, 253:260])  # its banks; what lies farther off is filled
+                self.assertGreater(float(s[256, 251]), 45.0)
             self.assertAlmostEqual(float(s[256, 100]), y - R.DEEP, 3)
 
+    def test_deep_ground_is_bridged(self):
+        jj = np.meshgrid(np.arange(513), np.arange(513), indexing="ij")[1]
+        h = (90.0 - np.clip(60.0 - np.abs(jj - 256.0) * 3.0, 0.0, 60.0)).astype(np.float32)  # a valley 60 m deep
+        s = R.shape([road([(-7000.0, 0.0, 90.0), (7000.0, 0.0, 90.0)])], h, np.zeros_like(h), -256, -256, 1.0, S)
+        self.assertLessEqual(float((s - h).max()), R.FILL)
+        np.testing.assert_array_equal(s[:, 249:264], h[:, 249:264])
+        self.assertLess(np.abs(np.diff(s[256])).max(), 12.0)
+
     def test_two_roads_side_by_side(self):
-        a, b = road([(-7000.0, 0.0, 50.0), (7000.0, 0.0, 50.0)]), road([(-7000.0, 240.0, 80.0), (7000.0, 240.0, 80.0)])
+        a, b = road([(-7000.0, 0.0, 50.0), (7000.0, 0.0, 50.0)]), road([(-7000.0, 240.0, 66.0), (7000.0, 240.0, 66.0)])
         h, none = np.full((513, 513), 60.0, np.float32), np.zeros((513, 513), np.float32)
         s, t = (R.shape(k, h, none, -256, -256, 1.0, S) for k in ([a, b], [b, a]))
         np.testing.assert_array_equal(s, t)
         self.assertAlmostEqual(float(s[256, 256]), 49.75, 3)
-        self.assertAlmostEqual(float(s[248, 256]), 79.75, 3)
+        self.assertAlmostEqual(float(s[248, 256]), 65.75, 3)
 
 
 class Files(unittest.TestCase):

@@ -17,6 +17,28 @@ namespace SP2TerrainDiffusion.Civil
             public float[] Y, S;      // S: m from its start
             public float Half => Main ? 4f : 2.5f;
             public float Length => S[S.Length - 1];
+            public Joint Start, End;                              // null: the road just ends there
+            public readonly List<Mouth> Mouths = new List<Mouth>();
+
+            // The nearest place on it to (x, z), looked for within `around` m of `at`: m along it, m to its right (signed).
+            public void Project(double x, double z, float at, float around, out float s, out float right)
+            {
+                double best = double.MaxValue;
+                s = at;
+                right = 0f;
+                int k = Array.BinarySearch(S, at - around);
+                if (k < 0) k = ~k - 1;
+                for (k = Math.Max(k, 0); k + 1 < S.Length && (S[k] <= at + around || k == 0); k++)
+                {
+                    double ux = X[k + 1] - X[k], uz = Z[k + 1] - Z[k], q = Math.Max(ux * ux + uz * uz, 1e-9);
+                    double t = Math.Max(0.0, Math.Min(1.0, ((x - X[k]) * ux + (z - Z[k]) * uz) / q)), ex = x - X[k] - t * ux, ez = z - Z[k] - t * uz, d = ex * ex + ez * ez;
+                    if (d >= best) continue;
+                    best = d;
+                    s = S[k] + (float)t * (S[k + 1] - S[k]);
+                }
+                At(s, out double cx, out double cz, out float y, out float dx, out float dz);
+                right = (float)((x - cx) * dz - (z - cz) * dx);
+            }
 
             // The place at s m along it, on a curve through the points; (dx, dz): the unit vector along it there.
             public void At(float s, out double x, out double z, out float y, out float dx, out float dz)
@@ -40,9 +62,28 @@ namespace SP2TerrainDiffusion.Civil
             }
         }
 
+        // Where a road's end meets others: on the line of a road that goes on (Through), or an end among ends, with a round place in its middle.
+        public sealed class Joint
+        {
+            public double X, Z;
+            public Way Through;
+            public float At, Side, Edge, Flare;      // m along that road; the side the ending road comes from (1 right, -1 left); m from its end to that road's edge; how much it widens there
+            public readonly List<KeyValuePair<Way, bool>> Arms = new List<KeyValuePair<Way, bool>>();   // ends: at the road's start or not
+            public float Radius;
+            public bool Main;
+        }
+
+        // Where another road runs into this one.
+        public struct Mouth
+        {
+            public float From, To, Side;
+            public Joint Joint;
+        }
+
         public struct Chunk
         {
             public int Way, Index;
+            public int Meets;                 // changes when the roads it meets do
             public float From, To, X, Z, Y;   // m along the way; its middle
         }
 
@@ -55,6 +96,9 @@ namespace SP2TerrainDiffusion.Civil
         public RoadNet(List<Way> ways)
         {
             Ways = ways;
+            Lines();
+            foreach (Way w in ways) w.Mouths.Clear();
+            Join();
             for (int w = 0; w < ways.Count; w++)
             {
                 Way way = ways[w];
@@ -67,8 +111,107 @@ namespace SP2TerrainDiffusion.Civil
                     way.At(0.5f * (c.From + c.To), out double x, out double z, out c.Y, out float dx, out float dz);
                     c.X = (float)x;
                     c.Z = (float)z;
+                    c.Meets = Met(way, c.From - Reach, c.To + Reach);
                     Chunks.Add(c);
                 }
+            }
+        }
+
+        private const float Reach = 540f, Same = 3f;    // m: meeting places that far off matter to a stretch; ends closer than that are one place
+
+        private static int Met(Way way, float from, float to)
+        {
+            int h = 17;
+            Action<Joint, float> add = (j, s) =>
+            {
+                if (j == null || s < from || s > to) return;
+                h = unchecked(h * 31 + (int)Math.Round(j.X) * 7 + (int)Math.Round(j.Z) + j.Arms.Count * 1009 + (int)(j.Radius * 8f) + (j.Through != null ? 5003 : 0));
+            };
+            add(way.Start, 0f);
+            add(way.End, way.Length);
+            foreach (Mouth m in way.Mouths) add(m.Joint, 0.5f * (m.From + m.To));
+            return h;
+        }
+
+        // Finds the places where roads meet.
+        private void Join()
+        {
+            List<Joint> nodes = new List<Joint>();
+            foreach (Way way in Ways)
+                foreach (bool start in new[] { true, false })
+                {
+                    int e = start ? 0 : way.X.Length - 1;
+                    double x = way.X[e], z = way.Z[e];
+                    Way on = null;
+                    float at = 0f, off = Same;
+                    if (cells.TryGetValue(Key(Of(x), Of(z)), out List<int> list))
+                        for (int i = 0; i < list.Count; i += 2)
+                        {
+                            Way o = Ways[list[i]];
+                            if (o == way) continue;
+                            o.Project(x, z, o.S[list[i + 1]], 1f, out float s, out float right);
+                            o.At(s, out double ox, out double oz, out float oy, out float odx, out float odz);
+                            float d = (float)Math.Sqrt((ox - x) * (ox - x) + (oz - z) * (oz - z));   // only a part of the road was looked at
+                            if (s < 12f || s > o.Length - 12f || d >= off || on != null && on.Main && !o.Main) continue;
+                            on = o;
+                            at = s;
+                            off = Math.Min(Same, d + 0.01f);
+                        }
+                    Joint j = null;
+                    if (on != null)
+                    {
+                        // The side it comes from, and how square.
+                        way.At(start ? Math.Min(15f, way.Length) : Math.Max(way.Length - 15f, 0f), out double px, out double pz, out float y, out float dx, out float dz);
+                        on.Project(px, pz, at, 40f, out float s1, out float right);
+                        on.At(at, out double qx, out double qz, out y, out float tx, out float tz);
+                        double l = Math.Max(Math.Sqrt((px - x) * (px - x) + (pz - z) * (pz - z)), 1e-3);
+                        float sine = Math.Max(0.35f, Math.Min(1f, (float)Math.Abs(((px - x) * tz - (pz - z) * tx) / l))), cosine = (float)(((px - x) * tx + (pz - z) * tz) / l);
+                        j = new Joint { X = x, Z = z, Through = on, At = at, Side = right >= 0f ? 1f : -1f, Edge = on.Half / sine, Flare = way.Main ? 7f : 5f, Main = on.Main };
+                        float middle = at + on.Half * cosine / sine, half = (way.Half + j.Flare) / sine;
+                        on.Mouths.Add(new Mouth { From = middle - half, To = middle + half, Side = j.Side, Joint = j });
+                    }
+                    else
+                    {
+                        foreach (Joint n in nodes)
+                            if ((n.X - x) * (n.X - x) + (n.Z - z) * (n.Z - z) < Same * Same) j = n;
+                        if (j == null) nodes.Add(j = new Joint { X = x, Z = z });
+                        j.Arms.Add(new KeyValuePair<Way, bool>(way, start));
+                        j.Main |= way.Main;
+                    }
+                    if (start) way.Start = j;
+                    else way.End = j;
+                }
+            foreach (Joint n in nodes)
+            {
+                if (n.Arms.Count == 1)       // nothing to meet
+                {
+                    if (n.Arms[0].Value) n.Arms[0].Key.Start = null;
+                    else n.Arms[0].Key.End = null;
+                    continue;
+                }
+                bool plain = n.Arms.Count == 2 && n.Arms[0].Key.Main == n.Arms[1].Key.Main;
+                float half = 0f;
+                float[] tx = new float[2], tz = new float[2];
+                for (int k = 0; k < n.Arms.Count; k++)
+                {
+                    Way w = n.Arms[k].Key;
+                    half = Math.Max(half, w.Half);
+                    if (k > 1) continue;
+                    w.At(n.Arms[k].Value ? 0f : w.Length, out double x, out double z, out float y, out tx[k], out tz[k]);
+                    if (n.Arms[k].Value) continue;
+                    tx[k] = -tx[k];
+                    tz[k] = -tz[k];
+                }
+                plain &= tx[0] * tx[1] + tz[0] * tz[1] < -0.8f;       // one road going on: only the notch of its bend is filled
+                n.Radius = half + (plain ? 0f : 3f);
+            }
+        }
+
+        private void Lines()
+        {
+            for (int w = 0; w < Ways.Count; w++)
+            {
+                Way way = Ways[w];
                 for (int k = 0; k + 1 < way.X.Length; k++)
                     for (int a = Of(Math.Min(way.X[k], way.X[k + 1]) - Margin); a <= Of(Math.Max(way.X[k], way.X[k + 1]) + Margin); a++)
                     for (int b = Of(Math.Min(way.Z[k], way.Z[k + 1]) - Margin); b <= Of(Math.Max(way.Z[k], way.Z[k + 1]) + Margin); b++)

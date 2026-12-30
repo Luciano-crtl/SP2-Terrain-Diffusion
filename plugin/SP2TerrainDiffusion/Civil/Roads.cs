@@ -27,6 +27,7 @@ namespace SP2TerrainDiffusion.Civil
             public Task<RoadMesh> Making;
             public double Ground = double.NaN, MakingFrom;   // what the ground was like that it is made for
             public float Distance, NotBefore;
+            public int Refused;
         }
 
         public static volatile RoadNet Net = RoadNet.Empty;    // replaced as a whole: read by the workers
@@ -95,6 +96,8 @@ namespace SP2TerrainDiffusion.Civil
             {
                 if (now.TryGetValue(Place(old.Chunks[s.Chunk]), out int k) && !stretches.ContainsKey(k) && Net.Ways[Net.Chunks[k].Way].Main == old.Ways[old.Chunks[s.Chunk].Way].Main)
                 {
+                    if (Net.Chunks[k].Meets != old.Chunks[s.Chunk].Meets) s.Ground = double.NaN;   // it meets another road now: made again
+                    s.Making = null;
                     s.Chunk = k;
                     stretches[k] = s;
                 }
@@ -184,9 +187,53 @@ namespace SP2TerrainDiffusion.Civil
                     aircraft.Value.y - field.Height(aircraft.Value.x, aircraft.Value.z) < 30f) continue;
                 s.MakingFrom = like;
                 RoadWater water = Water(ground);
-                s.Making = Task.Run(() => RoadMesh.Build(net, c, field.Lowest, field.Highest, water.Level));
+                bool settled = s.Refused >= 4;
+                s.Making = Task.Run(() => RoadMesh.Build(net, c, field.Lowest, field.Highest, water.Level, settled));
                 making++;
             }
+        }
+
+        // The road at this place or less than `beside` m from its edge, standing now with its wheels' surface; its ground must be drawn already.
+        // x and z move to its middle line when it is a bridge there: an aircraft beside it would end up in the river. NaN: no road, or it can't be.
+        public static float StandNow(Streamer ground, ref float x, ref float z, float beside)
+        {
+            StreamField field = ground.Field as StreamField;
+            if (stopped || !TdConfig.RoadsEnabled.Value || materials == null || field == null || !Net.Near(x, z, beside)) return float.NaN;
+            float best = float.NaN, off = float.MaxValue, bx = x, bz = z;
+            for (int k = 0; k < Net.Chunks.Count; k++)
+            {
+                RoadNet.Chunk c = Net.Chunks[k];
+                if ((c.X - x) * (c.X - x) + (c.Z - z) * (c.Z - z) > RoadNet.ChunkLength * RoadNet.ChunkLength) continue;
+                RoadNet.Way way = Net.Ways[c.Way];
+                way.Project(x, z, 0.5f * (c.From + c.To), 0.5f * (c.To - c.From), out float s, out float right);
+                way.At(s, out double px, out double pz, out float y, out float dx, out float dz);
+                float d = Mathf.Sqrt((float)((px - x) * (px - x) + (pz - z) * (pz - z)));
+                if (s < c.From - 1f || s > c.To + 1f || d > way.Half + beside) continue;
+                if (!stretches.TryGetValue(k, out Stretch t)) stretches[k] = t = new Stretch { Chunk = k };
+                t.Distance = 0f;
+                if (t.Root == null)
+                {
+                    double like = Like(field, Net, c);
+                    RoadMesh m = double.IsNaN(like) ? null : RoadMesh.Build(Net, c, field.Lowest, field.Highest, Water(ground).Level, true);
+                    if (m == null) continue;
+                    t.Making = null;
+                    t.Ground = like;
+                    Show(t, m);
+                }
+                t.Root.SetActive(true);
+                Tyres(t);
+                bool bridge = t.Made.BridgeAt(s);
+                float at = t.Made.HeightAt((float)(px - c.X), (float)(pz - c.Z)) + c.Y;
+                if (float.IsNaN(at) || d >= off || !bridge && d > way.Half) continue;
+                off = d;
+                best = at;
+                bx = bridge ? (float)px : x;
+                bz = bridge ? (float)pz : z;
+            }
+            x = bx;
+            z = bz;
+            if (!float.IsNaN(best)) Physics.SyncTransforms();
+            return best;
         }
 
         // The ground is on screen at 30 m or finer all along: coarser, it may be metres off.
@@ -213,9 +260,29 @@ namespace SP2TerrainDiffusion.Civil
             // The ground past its ends counts too (the next stretch must agree), but may be missing.
             for (int k = -2; k <= 2; k++)
             {
-                float s = k < 0 ? c.From + 115f * k : c.To + 115f * k;
+                float s = k < 0 ? c.From + 230f * k : c.To + 230f * k;
                 if (k == 0 || s < 0f || s > way.Length) continue;
                 way.At(s, out double x, out double z, out float y, out float dx, out float dz);
+                float h = field.Highest(x, z);
+                sum = 1.7 * sum + (float.IsNaN(h) ? -1.0 : h);
+            }
+            // So does the ground of the roads it meets, whose heights it takes.
+            for (int k = 0; k < 2; k++)
+            {
+                RoadNet.Joint j = k == 0 ? c.From < 60f ? way.Start : null : c.To > way.Length - 60f ? way.End : null;
+                if (j == null) continue;
+                if (j.Through != null) sum = 1.7 * sum + Beyond(field, j.Through, j.At);
+                foreach (KeyValuePair<RoadNet.Way, bool> arm in j.Arms) sum = 1.7 * sum + Beyond(field, arm.Key, arm.Value ? 0f : arm.Key.Length);
+            }
+            return sum;
+        }
+
+        private static double Beyond(StreamField field, RoadNet.Way way, float at)
+        {
+            double sum = 0.0;
+            for (int k = -2; k <= 2; k++)
+            {
+                way.At(Mathf.Clamp(at + 110f * k, 0f, way.Length), out double x, out double z, out float y, out float dx, out float dz);
                 float h = field.Highest(x, z);
                 sum = 1.7 * sum + (float.IsNaN(h) ? -1.0 : h);
             }
@@ -246,6 +313,7 @@ namespace SP2TerrainDiffusion.Civil
                 {
                     s.Ground = double.NaN;
                     s.NotBefore = Time.unscaledTime + 3f;
+                    s.Refused++;
                     Free(s);
                     continue;
                 }
@@ -266,7 +334,8 @@ namespace SP2TerrainDiffusion.Civil
         private static void Show(Stretch s, RoadMesh m)
         {
             RoadNet.Chunk c = Net.Chunks[s.Chunk];
-            bool active = s.Root == null || s.Root.activeSelf;
+            bool active = s.Root != null && s.Root.activeSelf;    // a new one: when the ground on screen there is known to be fine enough
+            if (s.Root == null) nextLook = 0f;
             Free(s);
             s.Made = m;
             s.Root = new GameObject("SP2TD road " + c.Way + "/" + c.Index);
@@ -347,6 +416,14 @@ namespace SP2TerrainDiffusion.Civil
             return stretches.Values.Where(s => s.Root != null && s.Root.activeSelf && s.Wheels != null).OrderBy(s => s.Distance)
                 .Select(s => new KeyValuePair<RoadNet.Chunk, RoadMesh>(Net.Chunks[s.Chunk], s.Made)).ToList();
         }
+
+        // All that are on screen, and what is seen of them.
+        public static List<KeyValuePair<RoadNet.Chunk, RoadMesh>> Shown()
+        {
+            return stretches.Values.Where(s => s.Root != null && s.Root.activeSelf).OrderBy(s => s.Distance).Select(s => new KeyValuePair<RoadNet.Chunk, RoadMesh>(Net.Chunks[s.Chunk], s.Made)).ToList();
+        }
+
+        public static List<Renderer> Pictures() => stretches.Values.Where(s => s.Seen != null).Select(s => s.Seen.GetComponent<Renderer>()).Where(r => r != null).ToList();
 
         public static bool Busy => stretches.Values.Any(s => s.Making != null);
 

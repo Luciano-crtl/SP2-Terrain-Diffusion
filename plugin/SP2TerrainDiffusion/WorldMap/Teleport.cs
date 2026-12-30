@@ -201,6 +201,12 @@ namespace SP2TerrainDiffusion.WorldMap
                 Go(player, field.HeightAt(x, z) + 2f, Vector3.zero, player.Aircraft != null, "on " + field.Name + "'s runway" + (paved ? "" : " (not built yet)"), Heading());
                 return;
             }
+            float road = streamer == null ? float.NaN : Civil.Roads.StandNow(streamer, ref x, ref z, 12f);
+            if (!float.IsNaN(road))
+            {
+                Go(player, road + 2f, Vector3.zero, player.Aircraft != null, "on a road at " + Text(road) + " m");
+                return;
+            }
             float y;
             bool drop = false;   // the game sets the aircraft down on the ground by itself
             if (afloat)

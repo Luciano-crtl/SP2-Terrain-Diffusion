@@ -28,6 +28,7 @@ namespace SP2TerrainDiffusion.Diagnostics
         private static readonly bool wanted = Environment.GetCommandLineArgs().Contains("-td-autotest");
         private static readonly bool airportsOnly = Environment.GetCommandLineArgs().Contains("-td-airports");   // without the show of the pieces
         private static readonly bool roadsOnly = Environment.GetCommandLineArgs().Contains("-td-roads");
+        private static readonly bool coarse = Environment.GetCommandLineArgs().Contains("-td-coarse");      // roads: on coarser ground too
         private static IEnumerator<object> run;
         private static float resumeAt, deadline;
         private static Func<bool> until;
@@ -524,6 +525,45 @@ namespace SP2TerrainDiffusion.Diagnostics
                 Shoot(tag + "7-deck", l + new Vector3(-180f, 90f, -120f), l);
                 yield return null;
             }
+            foreach (KeyValuePair<RoadNet.Joint, string> j in new[] { new KeyValuePair<RoadNet.Joint, string>(way.Start, "start"), new KeyValuePair<RoadNet.Joint, string>(way.End, "end") }
+                         .Concat(way.Mouths.Select(q => new KeyValuePair<RoadNet.Joint, string>(q.Joint, "mouth"))).Where(q => q.Key != null).OrderBy(q => Math.Abs(q.Key.X - mx) + Math.Abs(q.Key.Z - mz)).Take(1))
+            {
+                if (Math.Abs(j.Key.X - mx) + Math.Abs(j.Key.Z - mz) > 900.0) break;
+                float h = standing.Select(s => s.Value.HeightAt((float)j.Key.X - s.Key.X, (float)j.Key.Z - s.Key.Z) + s.Key.Y).Where(q => !float.IsNaN(q)).DefaultIfEmpty(top).Max();
+                Vector3 l = stage.InverseTransformPoint(TdFlight.Root.transform.TransformPoint(new Vector3((float)j.Key.X, h, (float)j.Key.Z)));
+                Shoot(tag + "9-meeting-" + j.Value, l + new Vector3(-28f, 22f, -30f), l);
+                yield return null;
+                Shoot(tag + "9-meeting-low", l + new Vector3(-9f, 2.2f, -22f), l);
+                yield return null;
+            }
+            if (way.Start == null && c.From <= 0f)
+            {
+                Shoot(tag + "9-start", spot(80f - mid, 25f, 30f), spot(-mid, 0f, 0f));
+                yield return null;
+                Shoot(tag + "9-start-low", spot(30f - mid, 1f, 3f), spot(-mid, 0f, 0.5f));
+                yield return null;
+            }
+            Measure(tag + "a-as-set", spot);
+            yield return null;
+            if (coarse)
+            {
+                Presets.Apply(0);
+                yield return 5f;
+                yield return For(60f, () => !Roads.Busy);
+                yield return 15f;
+                Measure(tag + "b-low", spot);
+                yield return null;
+                TdConfig.SplitDistancesKm.Value = "2,5,12";
+                yield return 5f;
+                yield return For(60f, () => !Roads.Busy);
+                yield return 15f;
+                Measure(tag + "c-2km", spot);
+                yield return null;
+                Presets.Apply(Presets.Medium);
+                yield return 5f;
+                yield return For(60f, () => !Roads.Busy);
+                yield return 12f;
+            }
             Vector3 way3 = new Vector3(ax, 0f, az);
             Teleport.PutDown(new Vector3((float)mx, top, (float)mz), heading);
             yield return 2f;
@@ -800,7 +840,77 @@ namespace SP2TerrainDiffusion.Diagnostics
             copy.ReadPixels(new Rect(0f, 0f, 1280f, 720f), 0, 0);
             copy.Apply();
             RenderTexture.active = before;
-            System.IO.File.WriteAllBytes(System.IO.Path.Combine(folder, name + ".jpg"), copy.EncodeToJPG(88));
+            if (name != null) System.IO.File.WriteAllBytes(System.IO.Path.Combine(folder, name + ".jpg"), copy.EncodeToJPG(88));
+        }
+
+        // The roads on screen against the ground drawn there now, whatever its level; and how much of them is left to see through it from afar.
+        private static void Measure(string tag, Func<float, float, float, Vector3> spot)
+        {
+            Streamer ground = TdFlight.Ground;
+            int points = 0, over = 0, gaps = 0, none = 0;
+            float most = 0f, gap = 0f;
+            string where = "", hole = "";
+            List<KeyValuePair<RoadNet.Chunk, RoadMesh>> shown = Roads.Shown();
+            foreach (KeyValuePair<RoadNet.Chunk, RoadMesh> s in shown)
+            {
+                RoadNet.Way w = Roads.Net.Ways[s.Key.Way];
+                for (float at = s.Key.From + 2f; at < s.Key.To - 2f; at += 9f)
+                    for (int side = -1; side <= 1; side++)
+                    {
+                        w.At(at, out double x, out double z, out float y, out float dx, out float dz);
+                        float o = side * (w.Half - 0.1f), px = (float)x + o * dz, pz = (float)z - o * dx, top = s.Value.HeightAt(px - s.Key.X, pz - s.Key.Z) + s.Key.Y, g = ground.DrawnHeight(px, pz);
+                        if (float.IsNaN(top)) continue;
+                        points++;
+                        if (float.IsNaN(g))
+                        {
+                            none++;
+                            continue;
+                        }
+                        if (g > top)
+                        {
+                            over++;
+                            if (g - top > most) where = " at " + s.Key.Way + "/" + s.Key.Index + " (" + N(px) + ", " + N(pz) + ")";
+                            most = Mathf.Max(most, g - top);
+                        }
+                        if (top - g <= 3.2f || s.Value.BridgeAt(at)) continue;     // its sides reach 0.6 m under the ground it was made for
+                        gaps++;
+                        if (top - g > gap) hole = " at " + s.Key.Way + "/" + s.Key.Index + " (" + N(px) + ", " + N(pz) + ")";
+                        gap = Mathf.Max(gap, top - g);
+                    }
+            }
+            Log.Info("[AUTO] " + tag + ": " + shown.Count + " stretches on the ground drawn: " + points + " points, " + over + " under it (by up to " + N2(most) + " m" + where + "), " + gaps +
+                     " with a gap below (up to " + N2(gap) + " m" + hole + "), " + none + " where only coarser ground is drawn" + (over > points / 500 || gaps > 0 || none > points / 100 ? "; PROBLEM" : ""));
+            string seen = "";
+            Vector3[] views = { spot(-250f, 60f, 160f), spot(0f, -900f, 500f), spot(0f, -1800f, 900f), spot(0f, 3300f, 1500f), spot(0f, -30f, 400f) };
+            for (int k = 0; k < views.Length; k++)
+            {
+                Vector3 to = k == 4 ? views[k] + new Vector3(500f, -40f, 2000f) : Vector3.zero;     // the last one looks to the horizon
+                string name = tag + "-view" + (k + 1);
+                Shoot(name, views[k], to);
+                Color32[] with = copy.GetPixels32();
+                List<Renderer> roads = Roads.Pictures().Where(r => r.enabled).ToList();
+                foreach (Renderer r in roads) r.enabled = false;
+                Shoot(null, views[k], to);
+                int through = Changed(with, copy.GetPixels32());
+                List<Terrain> tiles = Terrain.activeTerrains.Where(t => t.drawHeightmap).ToList();
+                foreach (Terrain t in tiles) t.drawHeightmap = false;
+                Shoot(null, views[k], to);
+                with = copy.GetPixels32();
+                foreach (Renderer r in roads) r.enabled = true;
+                Shoot(null, views[k], to);
+                int all = Changed(with, copy.GetPixels32());
+                foreach (Terrain t in tiles) t.drawHeightmap = true;
+                seen += (k > 0 ? ", " : "") + through + "/" + all;
+            }
+            Log.Info("[AUTO] " + tag + ": pixels of road seen with the ground / without it, from 0.3, 1, 2, 3.6 km and to the horizon: " + seen);
+        }
+
+        private static int Changed(Color32[] a, Color32[] b)
+        {
+            int n = 0;
+            for (int k = 0; k < a.Length; k++)
+                if (Math.Abs(a[k].r - b[k].r) + Math.Abs(a[k].g - b[k].g) + Math.Abs(a[k].b - b[k].b) > 12) n++;
+            return n;
         }
 
         private static string File(string name) => new string(name.ToLowerInvariant().Select(c => char.IsLetterOrDigit(c) ? c : '_').ToArray());
