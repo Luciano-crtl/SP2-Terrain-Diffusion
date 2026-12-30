@@ -49,6 +49,25 @@ namespace SP2TerrainDiffusion.Civil
 
         public static bool IsOpen => root != null;
 
+        // ---- for the self-test (Diagnostics/AutoTest) ----
+
+        public sealed class View
+        {
+            public string Name;
+            public GameObject Holder;
+            public Bounds Box;       // in the show's axes: x along the runway, z away from the player
+        }
+
+        public static bool IsReady => root != null && step == Step.Done;
+        public static Transform Root => root != null ? root.transform : null;
+        public static float RunwayHeading => runwayHeading;
+        public const float RunwayTop = 0.1f;     // over the slab
+
+        public static List<View> Views()
+        {
+            return items.Where(i => i.Holder != null && i.Size != Vector3.zero).Select(i => new View { Name = i.Name, Holder = i.Holder, Box = new Bounds(i.At + Vector3.up * i.Size.y / 2f, i.Size) }).ToList();
+        }
+
         public static string Status
         {
             get

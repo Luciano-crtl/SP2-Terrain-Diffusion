@@ -52,6 +52,7 @@
   <ItemGroup>
     <Reference Include="UnityEngine.PhysicsModule" Condition="Exists('$(ManagedDir)\UnityEngine.PhysicsModule.dll')"><HintPath>$(ManagedDir)\UnityEngine.PhysicsModule.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="UnityEngine.ParticleSystemModule" Condition="Exists('$(ManagedDir)\UnityEngine.ParticleSystemModule.dll')"><HintPath>$(ManagedDir)\UnityEngine.ParticleSystemModule.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="UnityEngine.ScreenCaptureModule" Condition="Exists('$(ManagedDir)\UnityEngine.ScreenCaptureModule.dll')"><HintPath>$(ManagedDir)\UnityEngine.ScreenCaptureModule.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="UnityEngine.TerrainModule" Condition="Exists('$(ManagedDir)\UnityEngine.TerrainModule.dll')"><HintPath>$(ManagedDir)\UnityEngine.TerrainModule.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="UnityEngine.TerrainPhysicsModule" Condition="Exists('$(ManagedDir)\UnityEngine.TerrainPhysicsModule.dll')"><HintPath>$(ManagedDir)\UnityEngine.TerrainPhysicsModule.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="UnityEngine.ImageConversionModule" Condition="Exists('$(ManagedDir)\UnityEngine.ImageConversionModule.dll')"><HintPath>$(ManagedDir)\UnityEngine.ImageConversionModule.dll</HintPath><Private>False</Private></Reference>

@@ -97,6 +97,7 @@ namespace SP2TerrainDiffusion
                 WindHeightmapFeeder.FlushRetired(false);
                 VanillaFootprint.Tick();
                 WorldMap.MapOverlay.Tick();
+                Diagnostics.AutoTest.Tick();
             }
             catch (Exception e)
             {

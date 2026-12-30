@@ -1,0 +1,392 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using Assets.Scripts;
+using Assets.Scripts.Craft;
+using Assets.Scripts.Flight;
+using SP2TerrainDiffusion.Civil;
+using SP2TerrainDiffusion.Flow;
+using SP2TerrainDiffusion.Ground;
+using SP2TerrainDiffusion.Maps;
+using SP2TerrainDiffusion.Ui;
+using SP2TerrainDiffusion.WorldMap;
+using SP2TerrainDiffusion.Worlds;
+using UnityEngine;
+using UnityEngine.Rendering.Universal;
+
+namespace SP2TerrainDiffusion.Diagnostics
+{
+    // A test the game runs alone, only when it was started with "-td-autotest": flies into the current world, puts up the airport pieces, photographs
+    // and measures them, and closes the game. Pictures go to <data>\autotest\<time>, numbers to the log ([AUTO] lines). Off otherwise.
+    internal static class AutoTest
+    {
+        private const float GiveUpAfter = 900f;   // seconds for the whole run
+        private const int Mask = 9441296;         // what the game looks at when it sets an aircraft down
+
+        private static readonly bool wanted = Environment.GetCommandLineArgs().Contains("-td-autotest");
+        private static IEnumerator<object> run;
+        private static float resumeAt, deadline;
+        private static Func<bool> until;
+        private static bool started, finished, timedOut;
+        private static string folder;
+        private static Camera eye;
+        private static RenderTexture picture;
+        private static Texture2D copy;
+
+        // Called every frame by the plugin.
+        public static void Tick()
+        {
+            if (!wanted || finished) return;
+            if (!started)
+            {
+                started = true;
+                Application.runInBackground = true;
+                folder = System.IO.Path.Combine(WorldStore.DataRoot, "autotest", DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture));
+                Directory.CreateDirectory(folder);
+                Log.Info("[AUTO] self-test: pictures in " + folder);
+                run = Steps();
+            }
+            if (Time.realtimeSinceStartup > GiveUpAfter)
+            {
+                Finish("gave up after " + GiveUpAfter + " s");
+                return;
+            }
+            float now = Time.unscaledTime;
+            if (now < resumeAt) return;
+            try
+            {
+                if (until != null)
+                {
+                    timedOut = now > deadline;
+                    if (!timedOut && !until()) return;
+                    until = null;
+                }
+                if (!run.MoveNext())
+                {
+                    Finish("complete");
+                    return;
+                }
+                if (run.Current is float seconds) resumeAt = Time.unscaledTime + seconds;
+            }
+            catch (Exception e)
+            {
+                Log.Error("[AUTO] " + e);
+                Finish("stopped by an error");
+            }
+        }
+
+        private static object For(float limit, Func<bool> condition)
+        {
+            until = condition;
+            deadline = Time.unscaledTime + limit;
+            return null;
+        }
+
+        private static void Finish(string how)
+        {
+            finished = true;
+            Log.Info("[AUTO] end: " + how + ", " + N(Time.realtimeSinceStartup) + " s since the start of the game");
+            Application.Quit();
+        }
+
+        private static FlightScenePlayer Player => FlightSceneScript.Instance != null ? FlightSceneScript.Instance.LocalPlayer : null;
+
+        private static bool Ready()
+        {
+            FlightScenePlayer p = Player;
+            return p != null && !p.IsLoadingCraft && !p.IsRepositioning && (p.Aircraft != null || p.Graphics != null) && TdFlight.IsActive && TdFlight.Field != null && TdFlight.Root != null &&
+                   Camera.main != null;
+        }
+
+        private static IEnumerator<object> Steps()
+        {
+            yield return For(180f, () => UnityEngine.SceneManagement.SceneManager.GetActiveScene().name == "MainMenu" && Assets.Scripts.Game.Instance != null);
+            if (timedOut) throw new TimeoutException("no main menu");
+            yield return 8f;
+            WorldDefinition world = WorldStore.Current;
+            if (world == null) throw new InvalidOperationException("no world is selected");
+            Log.Info("[AUTO] flying into " + world.Name + " (" + world.Mode + ")");
+            WorldSession.LaunchFlight();
+            yield return For(240f, Ready);
+            if (timedOut) throw new TimeoutException("the flight is not ready: player " + (Player != null) + ", ground " + (TdFlight.Field != null) + ", camera " + (Camera.main != null));
+            yield return 10f;
+
+            SpawnInfo spawn = new TdMap(world).Spawn;
+            if (spawn == null) throw new InvalidOperationException("the world has no start point");
+            Vector3 at = new TdMap(world).StartPoint;
+            Teleport.Request(at.x, at.z, Teleport.Kind.Ground);
+            yield return For(300f, () => !Teleport.Pending);
+            if (timedOut) throw new TimeoutException("the teleport: " + Teleport.Status);
+            yield return For(60f, Ready);
+            yield return 15f;
+            FlightScenePlayer player = Player;
+            Log.Info("[AUTO] player at " + P(player.GlobalPosition) + ", aircraft " + (player.Aircraft != null ? "yes" : "NO") + ", " + Teleport.Status);
+            if (Mathf.Abs(player.GlobalPosition.x - at.x) > 2000f) throw new InvalidOperationException("the teleport did not work");
+            foreach (object o in FrameTime("before the pieces")) yield return o;
+
+            PieceShow.Toggle();
+            yield return For(300f, () => PieceShow.IsReady || !PieceShow.IsOpen);
+            if (!PieceShow.IsReady) throw new InvalidOperationException("the pieces did not go up: " + PieceShow.Status);
+            yield return 5f;
+            Log.Info("[AUTO] pieces: " + PieceShow.Status);
+            foreach (object o in FrameTime("with the pieces")) yield return o;
+
+            Transform root = PieceShow.Root;
+            List<PieceShow.View> views = PieceShow.Views();
+            float depth = views.Max(v => v.Box.max.z);
+            Shoot("00-overview", new Vector3(0f, 260f, -220f), new Vector3(0f, 0f, depth * 0.45f));
+            yield return null;
+            Shoot("01-overview-back", new Vector3(0f, 200f, depth + 150f), new Vector3(0f, 0f, depth * 0.5f));
+            yield return null;
+            Shoot("02-runway-start", new Vector3(-315f, 12f, 35f), new Vector3(-200f, 0f, 35f));
+            yield return null;
+            Shoot("03-runway-end", new Vector3(315f, 12f, 35f), new Vector3(200f, 0f, 35f));
+            yield return null;
+            Shoot("04-runway-numbers", new Vector3(-262f, 45f, 34f), new Vector3(-250f, 0f, 35f));
+            yield return null;
+            Shoot("05-runway-low", new Vector3(-240f, 1.8f, 30f), new Vector3(-140f, 0f, 36f));
+            yield return null;
+            Shoot("06-surfaces", new Vector3(0f, 60f, -10f), new Vector3(0f, 0f, 85f));
+            yield return null;
+            for (int k = 0; k < 5; k++)
+            {
+                Shoot("07-surface-" + (k + 1), new Vector3((k - 2) * 80f - 14f, 5f, 62f), new Vector3((k - 2) * 80f + 4f, 0f, 84f));
+                yield return null;
+            }
+
+            int n = 10;
+            foreach (PieceShow.View v in views)
+            {
+                Vector3 c = v.Box.center;
+                float r = Mathf.Max(v.Box.extents.magnitude, 4f);
+                string name = n++.ToString("00") + "-" + File(v.Name);
+                Shoot(name + "-a", c + new Vector3(-0.75f, 0.55f, -1f).normalized * r * 2.3f, c);
+                yield return null;
+                Shoot(name + "-b", new Vector3(c.x + r * 0.9f, 1.8f, v.Box.min.z - r * 1.5f), new Vector3(c.x, Mathf.Min(c.y, r * 0.5f), c.z));
+                yield return null;
+                Probe(root, v);
+            }
+
+            foreach (object o in Doors(root)) yield return o;
+            foreach (object o in Runway(root)) yield return o;
+
+            Log.Info("[AUTO] opening the flight panel");
+            bool panel = false;
+            try
+            {
+                FlightPanel.Toggle();
+                panel = true;
+            }
+            catch (Exception e)
+            {
+                Log.Warn("[AUTO] the flight panel: " + e.Message);
+            }
+            yield return 3f;
+            if (panel) ScreenCapture.CaptureScreenshot(System.IO.Path.Combine(folder, "90-panel.png"));
+            yield return 2f;
+
+            PieceShow.Toggle();
+            yield return 2f;
+            Log.Info("[AUTO] pieces closed: " + (PieceShow.IsOpen || root != null ? "SOMETHING IS LEFT" : "nothing left"));
+        }
+
+        // ---- the parts -----------------------------------------------------------------------------------------------------------------
+
+        private static IEnumerable<object> FrameTime(string what)
+        {
+            int from = Time.frameCount;
+            float t = Time.unscaledTime, worst = 0f;
+            yield return For(8f, () =>
+            {
+                worst = Mathf.Max(worst, Time.unscaledDeltaTime);
+                return false;
+            });
+            float each = (Time.unscaledTime - t) / Mathf.Max(1, Time.frameCount - from);
+            Log.Info("[AUTO] frame time " + what + ": " + N(each * 1000f) + " ms (" + N(1f / each) + " FPS), worst " + N(worst * 1000f) + " ms");
+        }
+
+        // What an aircraft would hit: rays from above, and level ones 1.5 m over the slab from the front.
+        private static void Probe(Transform root, PieceShow.View v)
+        {
+            Bounds b = v.Box;
+            const int Side = 7;
+            int above = 0, front = 0;
+            float highest = 0f;
+            HashSet<int> layers = new HashSet<int>();
+            for (int i = 0; i < Side; i++)
+            {
+                float fx = Mathf.Lerp(b.min.x, b.max.x, (i + 0.5f) / Side);
+                for (int j = 0; j < Side; j++)
+                {
+                    Vector3 from = new Vector3(fx, b.max.y + 5f, Mathf.Lerp(b.min.z, b.max.z, (j + 0.5f) / Side));
+                    if (!Physics.Raycast(root.TransformPoint(from), Vector3.down, out RaycastHit hit, b.max.y + 20f, Mask, QueryTriggerInteraction.Ignore) || !Of(hit, v.Holder)) continue;
+                    above++;
+                    highest = Mathf.Max(highest, root.InverseTransformPoint(hit.point).y);
+                    layers.Add(hit.collider.gameObject.layer);
+                }
+                if (Physics.Raycast(root.TransformPoint(new Vector3(fx, 1.5f, b.min.z - 5f)), root.forward, out RaycastHit ahead, b.size.z + 5f, Mask, QueryTriggerInteraction.Ignore) && Of(ahead, v.Holder)) front++;
+            }
+            Log.Info("[AUTO] collision " + v.Name + ": " + above + "/" + Side * Side + " rays from above hit it (top at " + N(highest) + " of " + N(b.max.y) + " m), " + front + "/" + Side +
+                     " from the front; layers " + string.Join(",", layers) + (above + front == 0 ? "; NO COLLISION" : ""));
+        }
+
+        private static bool Of(RaycastHit hit, GameObject holder) => holder != null && hit.collider.transform.IsChildOf(holder.transform);
+
+        private static IEnumerable<object> Doors(Transform root)
+        {
+            HangarDoor[] doors = root.GetComponentsInChildren<HangarDoor>(true);
+            Log.Info("[AUTO] doors: " + doors.Length + " trigger(s)");
+            if (doors.Length == 0) yield break;
+            FlightScenePlayer player = Player;
+            Collider part = player.Aircraft != null ? player.Aircraft.GetComponentsInChildren<Collider>().FirstOrDefault(c => !c.isTrigger) : null;
+            Dictionary<Transform, Matrix4x4> closed = Poses(root);
+            List<GameObject> probes = new List<GameObject>();
+            foreach (HangarDoor door in doors)
+            {
+                Collider trigger = door.GetComponents<Collider>().FirstOrDefault(c => c.isTrigger);
+                if (trigger == null)
+                {
+                    Log.Warn("[AUTO] door " + Path(door.transform, root) + ": NO TRIGGER");
+                    continue;
+                }
+                GameObject probe = new GameObject("SP2TD door probe");
+                probe.layer = part != null ? part.gameObject.layer : 0;
+                probe.transform.position = trigger.bounds.center;
+                probe.AddComponent<SphereCollider>().radius = 0.5f;
+                Rigidbody body = probe.AddComponent<Rigidbody>();
+                body.useGravity = false;
+                body.constraints = RigidbodyConstraints.FreezeAll;
+                probes.Add(probe);
+            }
+            yield return 25f;
+            Dictionary<Transform, Matrix4x4> open = Poses(root);
+            Report(root, doors, closed, open, "opened");
+            int n = 70;
+            foreach (HangarDoor door in doors)
+            {
+                Transform holder = door.transform;
+                while (holder.parent != null && holder.parent != root) holder = holder.parent;
+                PieceShow.View v = PieceShow.Views().FirstOrDefault(w => w.Holder == holder.gameObject);
+                if (v == null) continue;
+                Vector3 c = root.InverseTransformPoint(door.transform.position);
+                float r = Mathf.Max(v.Box.extents.magnitude, 4f);
+                Shoot(n + "-door-open-" + File(v.Name) + "-front", new Vector3(v.Box.center.x, r * 0.35f, v.Box.min.z - r * 1.6f), v.Box.center);
+                yield return null;
+                Shoot(n++ + "-door-open-" + File(v.Name) + "-back", new Vector3(v.Box.center.x, r * 0.35f, v.Box.max.z + r * 1.6f), v.Box.center);
+                yield return null;
+            }
+            foreach (GameObject probe in probes) UnityEngine.Object.Destroy(probe);
+            yield return 32f;
+            Report(root, doors, closed, Poses(root), "still open after leaving");
+        }
+
+        private static Dictionary<Transform, Matrix4x4> Poses(Transform root)
+        {
+            return root.GetComponentsInChildren<HangarDoor>(true).SelectMany(d => d.Doors).Where(d => d != null).SelectMany(d => d.GetComponentsInChildren<Transform>(true)).Distinct()
+                .ToDictionary(t => t, t => Matrix4x4.TRS(t.localPosition, t.localRotation, Vector3.one));
+        }
+
+        private static void Report(Transform root, HangarDoor[] doors, Dictionary<Transform, Matrix4x4> before, Dictionary<Transform, Matrix4x4> after, string what)
+        {
+            foreach (HangarDoor door in doors)
+            {
+                List<Transform> moved = door.Doors.Where(d => d != null).SelectMany(d => d.GetComponentsInChildren<Transform>(true)).Distinct()
+                    .Where(t => before.ContainsKey(t) && after.ContainsKey(t) && Enumerable.Range(0, 16).Any(k => Mathf.Abs(before[t][k] - after[t][k]) > 0.01f)).ToList();
+                Log.Info("[AUTO] door " + Path(door.transform, root) + ": " + moved.Count + " part(s) " + what);
+            }
+        }
+
+        private static IEnumerable<object> Runway(Transform root)
+        {
+            PieceShow.GoToRunway();
+            yield return 2f;
+            yield return For(30f, Ready);
+            yield return 8f;
+            FlightScenePlayer player = Player;
+            AircraftScript craft = player.Aircraft;
+            float surface = root.position.y + GameWorld.Instance.FloatingOriginOffset.y + PieceShow.RunwayTop;
+            Vector3 v = player.Velocity, r = player.Rotation;
+            Log.Info("[AUTO] on the runway: player " + N(player.GlobalPosition.y - surface) + " m over its surface, speed " + N(v.magnitude) + " m/s, pitch " + N(Mathf.DeltaAngle(0f, r.x)) + ", heading " +
+                     N(r.y) + " (runway " + N(PieceShow.RunwayHeading) + "), roll " + N(Mathf.DeltaAngle(0f, r.z)) + " deg");
+            Vector3 local = root.InverseTransformPoint(player.FramePosition);
+            Shoot("80-aircraft-side", local + new Vector3(2f, 5f, -22f), local);
+            yield return null;
+            Shoot("81-aircraft-behind", local + new Vector3(-25f, 7f, 0f), local + new Vector3(20f, 0f, 0f));
+            yield return null;
+            ScreenCapture.CaptureScreenshot(System.IO.Path.Combine(folder, "82-screen.png"));
+            yield return 1f;
+            if (craft == null)
+            {
+                Log.Warn("[AUTO] no aircraft: no rolling test");
+                yield break;
+            }
+            // Pushed to 20 m/s along the runway: how level does it roll?
+            Vector3 from = player.GlobalPosition;
+            craft.SetVelocity(root.right * 20f);
+            float up = 0f, low = float.MaxValue, high = float.MinValue, begin = Time.unscaledTime;
+            yield return For(8f, () =>
+            {
+                if (Time.unscaledTime - begin < 0.5f) return false;
+                up = Mathf.Max(up, Mathf.Abs(craft.Velocity.y));
+                float y = Player.GlobalPosition.y - surface;
+                low = Mathf.Min(low, y);
+                high = Mathf.Max(high, y);
+                return false;
+            });
+            Vector3 moved = Player.GlobalPosition - from;
+            Log.Info("[AUTO] pushed at 20 m/s: rolled " + N(moved.magnitude) + " m in 8 s, height over the surface " + N2(low) + ".." + N2(high) + " m, fastest up or down " + N2(up) + " m/s, now " +
+                     N(craft.Velocity.magnitude) + " m/s");
+        }
+
+        // ---- pictures ------------------------------------------------------------------------------------------------------------------
+
+        // From a point of the show towards another (its own axes: x along the runway, z away from the player).
+        private static void Shoot(string name, Vector3 from, Vector3 to)
+        {
+            Camera main = Camera.main;
+            Transform root = PieceShow.Root;
+            if (main == null || root == null) return;
+            if (eye == null)
+            {
+                eye = new GameObject("SP2TD test camera").AddComponent<Camera>();
+                eye.enabled = false;
+                eye.CopyFrom(main);
+                eye.enabled = false;
+                UniversalAdditionalCameraData ours = eye.GetUniversalAdditionalCameraData(), theirs = main.GetUniversalAdditionalCameraData();
+                ours.renderPostProcessing = theirs.renderPostProcessing;
+                ours.volumeLayerMask = theirs.volumeLayerMask;
+                ours.renderShadows = true;
+                picture = new RenderTexture(1280, 720, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+                copy = new Texture2D(1280, 720, TextureFormat.RGB24, false);
+            }
+            eye.targetTexture = picture;
+            eye.fieldOfView = 55f;
+            eye.nearClipPlane = 0.3f;
+            eye.farClipPlane = 30000f;
+            Vector3 p = root.TransformPoint(from), t = root.TransformPoint(to);
+            eye.transform.SetPositionAndRotation(p, Quaternion.LookRotation(t - p));
+            eye.Render();
+            RenderTexture before = RenderTexture.active;
+            RenderTexture.active = picture;
+            copy.ReadPixels(new Rect(0f, 0f, 1280f, 720f), 0, 0);
+            copy.Apply();
+            RenderTexture.active = before;
+            System.IO.File.WriteAllBytes(System.IO.Path.Combine(folder, name + ".jpg"), copy.EncodeToJPG(88));
+        }
+
+        private static string File(string name) => new string(name.ToLowerInvariant().Select(c => char.IsLetterOrDigit(c) ? c : '_').ToArray());
+
+        private static string Path(Transform t, Transform root)
+        {
+            string s = t.name;
+            for (t = t.parent; t != null && t != root; t = t.parent) s = t.name + "/" + s;
+            return s;
+        }
+
+        private static string N(float v) => v.ToString("0.#", CultureInfo.InvariantCulture);
+        private static string N2(float v) => v.ToString("0.00", CultureInfo.InvariantCulture);
+        private static string P(Vector3 v) => "(" + N(v.x) + ", " + N(v.y) + ", " + N(v.z) + ")";
+    }
+}
