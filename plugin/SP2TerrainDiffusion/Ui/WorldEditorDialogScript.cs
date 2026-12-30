@@ -23,6 +23,7 @@ namespace SP2TerrainDiffusion.Ui
         private string originalKey = "";
         private bool originalFine;
         private bool originalGullies;
+        private Vector3 originalCivil;
         private bool rebuildRequested;
 
         public override void OnWidgetInitialized(Widget widget)
@@ -40,6 +41,7 @@ namespace SP2TerrainDiffusion.Ui
             originalKey = isNew ? "" : world.GenerationKey();
             originalFine = draft.FineGround;
             originalGullies = draft.Gullies;
+            originalCivil = Civil();
             Title = isNew ? "NEW WORLD" : "EDIT WORLD";
             AddonRegistry.Refresh();
             BuildContent();
@@ -223,11 +225,12 @@ namespace SP2TerrainDiffusion.Ui
         private void BuildCivilization()
         {
             builder.Header("Civilization");
-            Slide("Airports", "Regional runways and dirt/mountain strips, on flat ground. They become start locations.",
+            builder.Note("", "So far these are only a plan on the map (key M, Civilization). Nothing is built in the world yet, and changing them does not generate the terrain again.");
+            Slide("Airports", "How many places ask for an airport: regional and local ones for cities and towns, dirt and mountain strips for villages. 0 = none.",
                 WorldLimits.AirportDensity, draft.AirportDensity, DensityText, x => draft.AirportDensity = x);
-            Slide("Roads", "Roads linking airports and villages.",
+            Slide("Roads", "Roads between the cities and to the villages. Less = remote villages stay without one. 0 = none.",
                 WorldLimits.RoadDensity, draft.RoadDensity, DensityText, x => draft.RoadDensity = x);
-            Slide("Villages", "Villages built from the game's own buildings.",
+            Slide("Villages", "How many cities, towns and villages there are. 0 = nobody lives here.",
                 WorldLimits.VillageDensity, draft.VillageDensity, DensityText, x => draft.VillageDensity = x);
         }
 
@@ -235,7 +238,7 @@ namespace SP2TerrainDiffusion.Ui
         {
             builder.Header("Save");
             if (!isNew)
-                builder.Note("", "Changing the seed, the mode, the island mods, the detail network or any slider makes this world's terrain be generated again. TerrainSR does not.");
+                builder.Note("", "Changing the seed, the mode, the island mods, the detail network or any slider above Civilization makes this world's terrain be generated again. TerrainSR does not.");
             builder.Buttons(new List<KeyValuePair<string, Action>>
             {
                 new KeyValuePair<string, Action>(isNew ? "Create" : "Save", Save),
@@ -255,7 +258,8 @@ namespace SP2TerrainDiffusion.Ui
                 return;
             }
 
-            bool generationChanged = !isNew && (originalKey != draft.GenerationKey() || originalFine != draft.FineGround || originalGullies != draft.Gullies);
+            bool generationChanged = !isNew && (originalKey != draft.GenerationKey() || originalFine != draft.FineGround || originalGullies != draft.Gullies ||
+                                                  originalCivil != Civil());
             if (isNew)
             {
                 WorldStore.SetCurrent(draft.Id);   // a new world is the one FLY loads
@@ -266,6 +270,11 @@ namespace SP2TerrainDiffusion.Ui
                 Pregen.Request(WorldStore.Get(draft.Id));
             }
             Close();
+        }
+
+        private Vector3 Civil()
+        {
+            return new Vector3(draft.AirportDensity, draft.RoadDensity, draft.VillageDensity);
         }
 
         // Back to the default sliders (name, seed, mode and add-ons stay).

@@ -124,7 +124,7 @@ namespace SP2TerrainDiffusion.Ground
                 return;
             }
             if (!built && FloatingOriginScript.Instance != null && ProximityLoader.Instance != null && GameWorld.Instance != null) Build();
-            if (!built) return;
+            if (!built || root == null) return;   // leaving the flight: the scene took our tiles away already
             GameTerrainRegistry.Tick();
             GroundSheen.Tick();
 

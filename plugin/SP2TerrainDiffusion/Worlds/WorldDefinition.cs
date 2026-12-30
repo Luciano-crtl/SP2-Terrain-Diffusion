@@ -109,6 +109,14 @@ namespace SP2TerrainDiffusion.Worlds
         public float AirportDensity = WorldLimits.AirportDensity.Default;
         public float RoadDensity = WorldLimits.RoadDensity.Default;
         public float VillageDensity = WorldLimits.VillageDensity.Default;
+        // The three were once part of the generation key though they changed nothing. A world keeps the values it had there, so that moving
+        // them does not make its terrain again.
+        private string civilKey = CivilKeyOf(1f, 1f, 1f);
+
+        private static string CivilKeyOf(float airports, float roads, float villages)
+        {
+            return string.Join("|", new[] { airports, roads, villages }.Select(v => v.ToString("R", CultureInfo.InvariantCulture)));
+        }
 
         public string CreatedUtc = "";
         public string LastPlayedUtc = "";
@@ -139,9 +147,11 @@ namespace SP2TerrainDiffusion.Worlds
             foreach (float v in new[]
                      {
                          HorizontalScale, VerticalExaggeration, WaterBias, LakeSizeKm, PlateSizeKm, SubPlateKm, TectonicActivity,
-                         TemperatureOffsetC, Humidity, PrevailingWindDeg, AirportDensity, RoadDensity, VillageDensity,
-                         ClimateGeography, ClimateZonesKm, StartLatitudeDeg, RockRelief,
+                         TemperatureOffsetC, Humidity, PrevailingWindDeg,
                      })
+                sb.Append('|').Append(v.ToString("R", CultureInfo.InvariantCulture));
+            sb.Append('|').Append(civilKey);
+            foreach (float v in new[] { ClimateGeography, ClimateZonesKm, StartLatitudeDeg, RockRelief })
                 sb.Append('|').Append(v.ToString("R", CultureInfo.InvariantCulture));
             sb.Append("|h:").Append(Hydrology ? 1 : 0);
             if (Hydrology && RiverSize != 1f) sb.Append("|r:").Append(RiverSize.ToString("R", CultureInfo.InvariantCulture));
@@ -220,6 +230,7 @@ namespace SP2TerrainDiffusion.Worlds
                         { "airportDensity", AirportDensity },
                         { "roadDensity", RoadDensity },
                         { "villageDensity", VillageDensity },
+                        { "key", civilKey },
                     }
                 },
                 { "createdUtc", CreatedUtc },
@@ -270,6 +281,7 @@ namespace SP2TerrainDiffusion.Worlds
             w.CreatedUtc = MiniJson.Str(json, "createdUtc", "");
             w.LastPlayedUtc = MiniJson.Str(json, "lastPlayedUtc", "");
             w.ClampAll();
+            w.civilKey = civ == null ? w.civilKey : MiniJson.Str(civ, "key", CivilKeyOf(w.AirportDensity, w.RoadDensity, w.VillageDensity));
             return w;
         }
 

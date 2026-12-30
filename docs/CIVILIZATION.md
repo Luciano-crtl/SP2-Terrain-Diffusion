@@ -1,0 +1,230 @@
+# Civilização: plano
+
+Escrito em 30/12/2026. Nada disto está implementado. Os números vêm de uma bateria de testes feita só na CPU sobre um mundo salvo
+(New World 1: 4 regiões, 246 × 246 km, e 43 blocos de 30 m). É um mundo e uma seed: use as porcentagens como indicação.
+
+## 1. Objetivo
+
+Povoados existem por um motivo, estradas ligam o que faz sentido ligar, e o aeroporto existe por causa da cidade.
+
+- **Prioridade: aeroportos.** A civilização é calculada desde o início, mas só o aeroporto ganha modelos 3D primeiro.
+- Só material do próprio jogo, sem arquivos externos.
+- O mundo é infinito: cada decisão é função da seed e do lugar, nunca da ordem em que você voa.
+- Os mundos salvos continuam. Só o chão em volta de cada aeroporto é refeito.
+
+## 2. O que os testes mostraram
+
+| Pergunta | Resposta | Efeito no plano |
+|---|---|---|
+| Há lugar para pista regional (1500 × 150 m)? | Com corte/aterro até 10 m: 6,9 % da terra. Com as duas cabeceiras livres: 1,1 %; com uma livre: 4,3 % | Aceitar pista de mão única; procurar em volta da cidade, não nela |
+| A que distância? | Regional com as duas cabeceiras livres, até 10 m: 6,5 km (metade dos casos), 13 km (90 %) | Raio de busca de 15 km |
+| E pista de terra (600 × 40 m)? | Até 6 m: 21 % da terra; a 0,5 km (metade), 2,2 km (90 %), sem exigir cabeceira livre | Quase todo povoado isolado pode ter uma |
+| O mapa de 240 m basta para escolher? | Não. Ordena bem (os 5 % melhores contêm 99 % dos bons sítios regionais), mas erra a altura: 14 m na metade dos casos, 43 m em 10 % | A escolha final usa o chão de 30 m (seção 5) |
+| Todas as funções aparecem? | Fazenda e madeira, sim. Comércio quase nunca (3 de 678), porque pedia rios grandes demais; mina, zero em 2 das 4 regiões | Regras relativas à região, pedreira além de mina (seção 4) |
+| Dá para conhecer as cidades de longe? | Em 96–99 % das melhores células do mapa grosso (por chuva ou aridez) existe um bom sítio | Cidades saem do mapa grosso |
+| Estradas em regiões vizinhas concordam? | Sim: passagens recalculadas saíram idênticas. Com 4 por trecho de divisa, o caminho fica 1,6 % mais caro (metade), 13 % (90 %); nenhum dos 190 pares falhou | Mesmo mecanismo dos rios, 4 candidatas por trecho |
+| Custo | 1,3 a 2,4 s de CPU por região para as estradas; nada de GPU | Cabe no planejamento atual |
+| Testes atuais do servidor | 79 de 79 passaram | Base limpa |
+
+Imagens: [povoados e estradas do teste](civ/map_regions.jpg) e [sítios de pista num bloco](civ/map_runways.jpg). O protótipo marca pontos demais; o plano
+usa cerca de um terço.
+
+**Segunda medição (30/12), com faixa nivelada mais estreita e pistas menores.** Parte dos 149 pontos bons para povoado, nos 43 blocos, que acha um sítio com pelo
+menos uma cabeceira livre a até 5 / 10 / 15 km:
+
+| Pista | Corte até | Centros possíveis na terra | 5 / 10 / 15 km |
+|---|---|---|---|
+| 1500 m | 10 m | 5,7 % | 69 / 89 / 100 % |
+| 1500 m | 20 m | 14,6 % | 89 / 99 / 100 % |
+| 900 m | 10 m | 11,9 % | 91 / 100 / 100 % |
+| 600 m, terra | 6 m | 13,3 % | 91 / 99 / 100 % |
+| 450 m, montanha (até 10 %) | 6 m | 22,0 % | 98 / 100 / 100 % |
+
+O limite de fato é o morro na aproximação, não o chão. Estes números valem para a tabela da seção 5.
+
+**Peças do jogo**
+- Existe um aeroporto quase pronto (`runwaytarpley`), mas a pista é uma peça única de 2,5 km. Lugar plano desse tamanho é muito mais raro, e a pista não
+  acompanha o terreno. Por isso **a pista será malha nossa, com os materiais do jogo**, e os prédios serão os do jogo.
+- Há hangares pequenos (Daland, 16 a 26 m), hangares grandes, torres de 36 e 81 m, terminal, posto de combustível, bombeiros, radar, biruta e luzes de
+  aproximação (PAPI).
+- Não há casas de vila prontas, mas o jogo tem um **gerador de prédios** (`BuildingScript`: andares, colunas, estilo e perfil do telhado). Com ele dá para
+  tentar casas pequenas e prédios. Foi lido no código, não testado.
+
+## 3. Como tudo se encaixa
+
+```
+mapa grosso (7,68 km)      -> cidades e ligações entre cidades (conhecidas de longe)
+plano da região (123 km)   -> vilas, funções, estradas, aeroportos (depois dos rios, só CPU)
+chão de 30 m da região     -> qualidade de pista, altura e direção exatas
+bloco de 30 m / chão fino  -> terreno aplainado
+plugin                     -> pista, prédios, luzes, mapa, locais de decolagem
+```
+
+Módulos novos no servidor: `sp2td/civ/` com `fields.py` (recursos), `settle.py` (povoados), `links.py` (estradas), `airfields.py` (aeroportos), `names.py`,
+`store.py` (arquivos `civ/<versão>/`). As contas de terreno plano, várzea, água e fertilidade, os custos de estrada e as curvas suaves vêm do mod do Ravenfield, reescritas
+para regiões.
+
+### Concordância entre regiões
+- **Cidades:** uma célula grossa vira cidade se tiver a maior nota num raio de 6 células (46 km). A nota só usa valores iguais dos dois lados (altura média,
+  chuva, temperatura, costa, nunca a vazão nem o p5). Qualquer região chega à mesma lista.
+- **Vilas:** a região é dividida em quadrados de 7,68 km, que cabem inteiros nela. Cada um tem no máximo um povoado, a pelo menos 1 km da sua borda, então
+  dois povoados nunca ficam a menos de 2 km, mesmo em regiões diferentes.
+- **Estradas:** só estradas entre cidades cruzam divisas. A lista de ligações sai do mapa grosso; o ponto exato é calculado numa faixa dos dois lados, só com o
+  chão de 240 m e os rios já fixados na divisa. O teste usou os rios já planejados dos dois lados; **esta versão ainda precisa ser testada**.
+- **Aeroportos:** a pista e a área aplainada ficam inteiras dentro da região, a pelo menos 3 km da borda.
+
+## 4. Povoados
+
+### Recursos (grade de 240 m)
+| Recurso | De onde vem |
+|---|---|
+| Água doce | rios (`q`) e lagos do plano; seco = acima da várzea |
+| Solo fértil | clima (`biomes.growth`), declive baixo, um pouco mais junto de rios |
+| Madeira | bioma de mata na região em volta |
+| Minério | rocha vulcânica, plutônica ou metamórfica perto de encosta, mais forte junto de bordas de placa |
+| Pedra e carvão | arenito, calcário e rocha sedimentar perto de encosta (pedreira) |
+| Pesca e porto | costa abrigada: 55 a 85 % de terra num raio de 2,5 km |
+| Travessia | foz, confluência ou trecho estreito de rio |
+
+### Função
+Cada recurso é comparado com o que é comum **naquela região**, não com um valor fixo. Assim a foz mais importante de uma região seca ainda vira ponto de comércio.
+A função é a do recurso mais acima do normal: agrícola, pesqueiro, madeireiro, mineiro, pedreira ou comercial. Sem recurso claro, não há povoado, exceto como
+parada de estrada em deserto (a cada ~40 km).
+
+### Tamanho
+| Nível | Raio reservado | Por região | População (só para o texto) |
+|---|---|---|---|
+| Cidade | 1,2 km | 1 a 4 | 20 a 200 mil |
+| Cidade pequena | 600 m | 5 a 10 | 2 a 20 mil |
+| Vila | 250 m | 30 a 60 | 100 a 2 mil |
+
+A cidade ocupa o melhor sítio fino da sua célula. Uma vila sobe para cidade pequena quando está num cruzamento de estradas, num porto ou soma dois recursos.
+
+### Nomes
+Montados pela seed a partir de sílabas nossas, com um "sotaque" por área de ~400 km e termos do lugar (foz, serra, porto). Sem nomes repetidos em 150 km.
+
+## 5. Aeroportos
+
+### Quem pede
+| Tipo | Pista | Corte/aterro | Quem recebe |
+|---|---|---|---|
+| Regional | 1500 × 30 m, asfalto, luzes; 1200 m se não couber | até 20 m | toda cidade; cidade pequena a mais de 40 km de outra regional |
+| Local | 900 × 23 m, asfalto, até 2 % | até 10 m | cidades pequenas, portos |
+| Terra | 600 × 18 m, até 4 % | até 6 m | vila isolada (estrada longa ou sem estrada), fazendas |
+| Montanha | 450 × 15 m, até 10 %, pousa subindo e decola descendo | até 6 m | mina ou vila de serra onde a de terra não cabe |
+
+Meta: 8 a 12 por região só de terra (123 × 123 km), densidade parecida com a do Brasil (um a cada ~1.600 km²).
+
+"Airports" no menu multiplica esses limites: 0 = nenhum, 2 = o dobro de pedidos aceitos.
+
+### Onde fica
+Entre 2 e 15 km do centro, fora da área reservada de qualquer povoado. Menor soma de:
+- corte e aterro, dentro do limite do tipo;
+- obstáculos na aproximação: rampa livre de 1:30 por 3 km (local 1:25, terra e montanha 1:20). Uma cabeceira livre basta: vira **pista de mão única**, com aviso no mapa;
+- ângulo com o vento predominante;
+- distância da cidade e da estrada;
+- eixo da pista apontando para a cidade (evitar).
+
+Proibido: rio, lago ou mar na área, menos de 300 m de um rio, várzea. Se nada servir, tenta o tipo menor; se ainda não servir, a cidade fica sem.
+
+### Como saber a altura certa
+O plano de rios já calcula o chão de 30 m da região inteira e guarda só o fundo dos vales. Nesse momento o servidor passa também a **avaliar pistas** e a guardar,
+por ponto a cada 480 m, a melhor direção, a altura, a inclinação e o corte. São poucos dados e nenhuma passada extra na placa em mundos novos. Assim o aeroporto fica
+decidido antes de qualquer bloco existir, e a ordem do voo não importa.
+
+Em mundos salvos esse chão precisa ser recalculado uma vez, em segundo plano, 16 pedaços por região, na placa de vídeo. Até lá a região não mostra aeroportos.
+
+### Terreno
+- Perfil da pista: linha com inclinação até 1,5 % (os outros tipos, conforme a tabela), nivelada na largura; faixa plana de 80 m e pátio de até 250 × 150 m ao lado.
+- Talude até o terreno natural de no máximo 1:4.
+- Aplicado no fim do bloco de 30 m, depois da rocha e dos rios, e de novo no chão de 7,5 m, para o TerrainSR não ondular a pista.
+- Mundos salvos: só os blocos tocados são reescritos, e o chão fino deles é refeito. O `GENERATOR` não muda.
+
+### O que se vê
+- Pista, taxiway e pátio: malha nossa com colisão, 2 cm acima do chão, pintura e números da cabeceira conforme o rumo.
+- Prédios por tipo: regional = torre, terminal, 2 a 4 hangares, combustível, bombeiros; local = hangares de Daland e combustível; terra = um hangar e a biruta.
+- Luzes de pista e PAPI à noite.
+- Árvores, capim e pedras não nascem na área aplainada.
+- Aparecem com o chão de 30 m do lugar (até ~6 km por padrão). De mais longe, só um farol à noite e a marca no mapa.
+
+### No jogo
+- Um **local de decolagem** por cabeceira útil, até 12 aeroportos mais próximos do início, em mundos "Procedural only". Lido no código: locais desse tipo não são
+  gravados nas configurações do jogador.
+- Em mundos com as ilhas originais, o caminho é o mapa: clicar no aeroporto e **teleportar para a cabeceira** ou para a **aproximação final** (5 km, 300 m).
+- Mapa (M): ícones por tipo; ao clicar, nome, altitude, comprimento, rumo, vento e mão única.
+
+## 6. Estradas
+- **Agora (invisíveis no terreno):** traçado de 240 m, desenhado no mapa; define cruzamentos, isolamento e o ponto de acesso do aeroporto.
+- Cidade a cidade: só vizinhas diretas (sem outra cidade no meio), até 150 km. Vila à rede: caminho mais barato até a estrada mais próxima. Estrada usada fica mais
+  barata, então as novas se juntam a ela.
+- No teste, uma ligação típica tem 55 km, sobe até 8 % em 90 % do trajeto e encontra ~6 rios, quase todos com menos de 30 m. São muitas pontes: o custo de
+  atravessar precisa subir, para a estrada acompanhar o vale.
+- **Depois:** leito no terreno de 30 m, pontes e asfalto.
+
+## 7. Etapas
+
+Cada etapa termina com os testes do servidor, um commit local e uma versão que dá para jogar.
+
+### C1. Plano da civilização no mapa
+Recursos, povoados, funções, nomes, ligações, pedidos de aeroporto. Camada **"Civilization"** no mapa e dados sob o cursor. Nada muda no terreno.
+- Pronto quando: mesma seed = mesmo plano em qualquer ordem; regiões vizinhas concordam; pelo menos 4 funções em cada região com terra; nenhum povoado na água;
+  até 5 s de CPU por região.
+- **Sua decisão:** olhar o mapa e dizer se o mundo faz sentido.
+
+- **Feita em 30/12/2026** (servidor testado; no jogo ainda não vista). Imagens: `civ/c1_near.png`, `civ/c1_far.png`. Diferenças do plano: toda divisa de terra sem estrada
+  de cidade ganha uma estrada vicinal, e as cidades vistas de longe usam só o mapa grosso.
+
+### C2. Mostruário das peças
+Botão no painel de voo, como o das plantas: pista de teste, prédios de aeroporto e 6 prédios do `BuildingScript`, com colisão. Pode andar junto com a C1.
+- Pronto quando: cada peça listada carrega longe das ilhas, com material certo, e o log diz quais falharam.
+
+### C3. Sítio e terreno do aeroporto
+Avaliação de pistas, escolha final, terreno aplainado nos blocos e no chão fino, mundos salvos.
+- Pronto quando: a pista não passa de 5 cm do perfil planejado em 30 e 7,5 m; emendas entre blocos iguais; blocos sem aeroporto idênticos byte a byte.
+
+### C4. Aeroporto completo
+Pista, prédios, luzes, locais de decolagem, mapa e teleporte.
+- Pronto quando: decolar, pousar e taxiar sem salto; custo por aeroporto medido em FPS; F6 e troca de mundo sem sobras.
+- **Primeira versão para os testers.**
+
+### C5. Estradas e pontes · C6. Vilas, cidades e campos · C7. Portos
+Planejadas em detalhe depois da C4. Os controles "Roads" e "Villages" ficam escondidos até lá; "Airports" aparece na C4.
+
+## 8. Bateria de testes (subagente Sonnet 5.6)
+
+Eu implemento; o subagente testa sem poder alterar o código do mod, e eu confiro os números antes de dizer que algo passou.
+
+| Quando | O que ele faz | Usa |
+|---|---|---|
+| C1 | 3 seeds, regiões em ordens diferentes, vizinhas, funções, distâncias, tempo; mapas em imagem | CPU |
+| C3 | perfil da pista, emendas, blocos intocados, mundo salvo copiado, rios perto | CPU |
+| C3 | mundo novo do zero, uma rodada curta | placa de vídeo |
+| C2, C4 | abre o SP2_ALT, mostruário, mapa, teleporte à cabeceira, capturas, log | jogo, pelo mouse virtual |
+| Todas | testes do servidor e compilação do plugin | CPU |
+
+Limites:
+- O controle do jogo pelo mouse virtual **ainda não foi provado**. Precisa do PC ligado e desbloqueado.
+- Pouso, sensação da pista e fluidez dependem de você.
+- Com você fora, nada pesado na placa de vídeo: este PC já desligou nessas horas.
+- Os testes usam uma cópia do mundo, nunca os seus.
+
+## 9. Compatibilidade
+- Hoje mexer em "Airports", "Roads" ou "Villages" manda refazer o mundo inteiro, embora eles não façam nada. Os três saem da chave de geração; o valor antigo de cada
+  mundo fica congelado nela, para nenhum mundo salvo ser refeito.
+- A civilização ganha versão própria (`civ/<versão>`). Mudar uma regra refaz o plano e os blocos com aeroporto, não o mundo.
+- API do servidor sobe de 14 para 15: `/civ?world&u&v` (povoados, estradas, aeroportos), camada `civ` no mapa.
+
+## 10. Riscos
+| Risco | Saída |
+|---|---|
+| Prédio do jogo não funciona fora da ilha (portas em rede, peças quebráveis) | C2 vem antes da C4; peça problemática é trocada, ou usada só a malha |
+| Passagem de estrada sem os rios já planejados discorda ou piora | medir na C1; na pior hipótese, a estrada para na divisa até a vizinha existir |
+| Mundo novo demora mais | avaliação de pistas roda na CPU, fora da fila da placa; limite de +10 % |
+| Aeroporto cai onde o jogador já construiu ou pousou | reescrita só quando o bloco não está à vista |
+| Muitos objetos | um aeroporto detalhado por vez, malhas juntas por material |
+
+## 11. Defeitos antigos encontrados
+- No mapa grosso, 42 células dos quatro ladrilhos salvos têm o ponto baixo (p5) entre −9 e −25 km. Causa: o ajuste de relevo multiplica a diferença por até 5 sem limite
+  (`pipeline.relief_coarse`). Pode afetar níveis de lagos. Corrigir muda o terreno de todos os mundos, então fica para uma troca de `GENERATOR`; a civilização não
+  usa esse valor.
+- Ao sair do voo, um pedaço de chão já apagado gera um erro único no log (`TerrainLook.SetSnow`). Inofensivo; corrigir junto com a C1.

@@ -1,6 +1,7 @@
 """Tiles of the in-game map (key M): a satellite-style picture of the world at any zoom, a tectonic plates view, the
 model input view (the elevation channel the coarse model is conditioned on, one colour per coarse cell), a geological
-map (the rock classes of geology.py over the terrain's shading) and a water map (runoff, rivers, lakes).
+map (the rock classes of geology.py over the terrain's shading), a water map (runoff, rivers, lakes) and the settlements, roads
+and airports planned (civ/draw.py).
 
 Rivers and lakes are drawn on the terrain and water layers: from the blocks' own water where a block is generated, else
 from the region's plan (drainage.py, 240 m; made at the lowest priority for levels up to PLAN_LEVELS), else, zoomed out,
@@ -46,7 +47,7 @@ LOWRES_LEVELS = 3
 COARSE_LEVELS = 8
 UNIT = 48  # coarse cells per side of a "mapcoarse" job
 QUALITY = ("outline", "coarse", "lowres", "full")
-LAYERS = ("terrain", "plates", "input", "geology", "water", "basins", "biomes")
+LAYERS = ("terrain", "plates", "input", "geology", "water", "basins", "biomes", "civ")
 WATER_LEVELS = 6  # the map asks for hydrology tiles up to this level (one tile = 48 x 48 coarse cells)
 BASIN_LEVELS = 7  # ... and up to this one for the basins, which are seen from afar
 PLAN_LEVELS = 3  # the map asks for the regions' plans up to this level (a region is 123 km and costs ~10 s of GPU)
@@ -292,9 +293,15 @@ def render(server, w, layer: str, level: int, tx: int, ty: int) -> dict:
         if layer == "biomes":
             img = biomes_image(w, ii, jj, elev, img, pixel_m, level)
     water_q = 0
-    if layer in ("terrain", "water", "basins", "biomes") and getattr(w, "hydro", None) is not None and level <= COARSE_LEVELS:
-        img, water_q = water_overlay(server, w, "terrain" if layer == "biomes" else layer, level, tx, ty, ii, jj, img, elev, quality, pixel_m)
+    if layer in ("terrain", "water", "basins", "biomes", "civ") and getattr(w, "hydro", None) is not None and level <= COARSE_LEVELS:
+        img, water_q = water_overlay(server, w, "terrain" if layer in ("biomes", "civ") else layer, level, tx, ty, ii, jj, img, elev, quality, pixel_m)
         queued += water_q
+    if layer == "civ":
+        from .civ import draw  # it draws with this module's data
+
+        img, civ_q, civ_done = draw.layer(server, w, level, tx, ty, img)
+        water_q += civ_q + (not civ_done)  # not final: the client asks again when more is planned
+        queued += civ_q
 
     worst = int(quality.min())
     final = (worst >= target_quality(level) or (queued == 0 and level > COARSE_LEVELS)) and water_q == 0
@@ -541,9 +548,9 @@ def ground_height(w, x: float, z: float) -> float:
     return 0.0 if a is None else float(a[0][ci % UNIT, cj % UNIT])
 
 
-def probe(w, x: float, z: float) -> dict:
+def probe(w, x: float, z: float, reach: float = 0.0) -> dict:
     """What the model input view shows at game position (x, z) metres: the cell and its conditioning elevation; the
-    rock there (every unit level); and the cell's hydrology when its tile is computed."""
+    rock there (every unit level); the cell's hydrology when its tile is computed; the settlement within `reach` metres."""
     cs = CELL_PX * w.spacing
     ci, cj = int(np.floor(-z / cs)), int(np.floor(x / cs))
     e = float(w.layout.conditioning_elevation(np.array([ci]), np.array([cj]))[0])
@@ -551,6 +558,11 @@ def probe(w, x: float, z: float) -> dict:
     out = {"cell": [ci, cj], "cellKm": cs / 1000.0, "inputM": round(e, 1),
            "modelValue": round(float(np.sign(e) * np.sqrt(abs(e))), 3), "rock": geology.NAMES[rock],
            "rockIndex": rock}
+    from .civ import draw
+
+    civ = draw.probe(w, x, z, max(reach, 1200.0))
+    if civ is not None:
+        out["civ"] = civ
     sea, tstd, rain, cv = (float(a[0]) for a in climate_at(w, np.array([-z / cs - 0.5]), np.array([x / cs - 0.5])))
     if np.isfinite(sea):
         height = ground_height(w, x, z)

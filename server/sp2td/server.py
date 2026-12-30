@@ -13,6 +13,7 @@ on disk are served by the HTTP threads directly, also while the networks are sti
     GET  /block?world=ID&bi=&bj=[&wait=0]        one block, raw float32 (see blocks.py); generated first if needed
     GET  /water?world=ID&bi=&bj=                 the block's Crest water levels, raw float32 (204: sea level everywhere)
     GET  /fine?world=ID&u=&v=                    7.5 m and 15 m ground of one unit (terrainsr.py), raw float32; made first if needed
+    GET  /civ?world=ID&u=&v=                     settlements, roads and airport requests of a region (404 while not planned)
     GET  /spawn?world=ID                         the start point picked on land (404 until known)
     POST /shutdown
 
@@ -38,12 +39,13 @@ from urllib.parse import parse_qs, urlparse
 
 import numpy as np
 
-from . import autoencoder, backend_onnx, backend_torch, blocks, cpu, drainage, gpu, hydrology, maptiles, migraphx, models, profiles, terrainsr, valleys
+from . import autoencoder, backend_onnx, backend_torch, blocks, civ, cpu, drainage, gpu, hydrology, maptiles, migraphx, models, profiles, terrainsr, valleys
+from .civ import draw as civ_draw
 from .pipeline import Layout, make_pipeline_class
 from .settings import WorldSettings
 
-VERSION = "0.24.0"
-API = 14
+VERSION = "0.25.0"
+API = 15
 log = logging.getLogger("sp2td")
 
 PRIO_WORLD, PRIO_INTERACTIVE, PRIO_PREGEN, PRIO_MAP = 0, 1, 2, 3
@@ -88,7 +90,8 @@ class Job:
 
 
 class World:
-    def __init__(self, world_id: str, seed: int, folder: str, key: dict, settings: WorldSettings, gullies: bool = True):
+    def __init__(self, world_id: str, seed: int, folder: str, key: dict, settings: WorldSettings, gullies: bool = True,
+                 civil: civ.Options = civ.Options()):
         self.id = world_id
         self.seed = int(seed)
         self.settings = settings
@@ -110,6 +113,7 @@ class World:
         self.hydro = hydrology.HydroStore(Path(folder), self.digest) if settings.hydrology > 0 else None
         self.gates = hydrology.GateStore(self.hydro.folder) if self.hydro is not None else None
         self.plans = drainage.PlanStore(self.hydro.folder) if self.hydro is not None else None
+        self.civ = civ.Store(Path(folder), self.digest, civil)  # settlements, roads, airport requests: not part of the key
 
 
 class Server:
@@ -138,6 +142,8 @@ class Server:
         for k in range(jobs):
             threading.Thread(target=self._finisher, daemon=True, name=f"finish{k}").start()
         threading.Thread(target=self._watch_memory, daemon=True, name="memory").start()
+        self.civ_queue: queue.LifoQueue = queue.LifoQueue()  # (world, u, v), the newest first
+        threading.Thread(target=self._civ_worker, daemon=True, name="civ").start()
         self.region_lock = threading.RLock()  # one river plan at a time
         self.done_lock = threading.RLock()  # the bookkeeping of finished jobs (pre-generation, spawn); taken before cond
         self.precision = getattr(args, "precision", "fp32")
@@ -624,6 +630,38 @@ class Server:
                 left -= 1
         return functools.partial(self._make_region, w, job.bi, job.bj)
 
+    def civ_job(self, w: World, u: int, v: int) -> int:
+        """Queues a region's settlements and roads. They have a thread of their own: no GPU, and the flight's blocks do not wait."""
+        with self.cond:
+            if (u, v) not in w.civ.waiting:
+                w.civ.waiting.add((u, v))
+                self.civ_queue.put((w, u, v))
+        return 1
+
+    def _civ_worker(self):
+        cpu.lowest_thread_priority()
+        while True:
+            w, u, v = self.civ_queue.get()
+            try:
+                if self.world is w:
+                    self._make_civ(w, u, v)
+            except Exception as e:
+                w.civ.failed[u, v] = str(e)
+                log.error("[CIV] region (%d,%d) of %s failed: %s\n%s", u, v, w.id, e, traceback.format_exc())
+            finally:
+                with self.cond:
+                    w.civ.waiting.discard((u, v))
+                w.map.bump()
+
+    def _make_civ(self, w: World, u: int, v: int):
+        p = w.civ.make(w, u, v)
+        s = p["settlements"]
+        log.info("[CIV] region (%d,%d) of %s in %.1fs: %d cities, %d towns, %d villages, %d roads, %d airports asked for%s", u, v,
+                 w.id, p["info"]["seconds"], *(sum(q["tier"] == t for q in s) for t in ("city", "town", "village")), len(p["roads"]),
+                 sum(q["airport"] is not None for q in s),
+                 "".join(f"; {n} {what}" for what, n in (("cities without land", p["info"]["lostCities"]),
+                                                         ("city roads cut off", p["info"]["brokenRoads"])) if n))
+
     def _prefetch_regions(self, w: World, bi: int, bj: int, near: int = 2):
         """Plans the regions within `near` blocks ahead of time (a new region costs several seconds of GPU)."""
         for u in {drainage.region_of(bi - near), drainage.region_of(bi + near)}:
@@ -904,19 +942,19 @@ class Server:
     # --- requests --------------------------------------------------------------------------------------------------
 
     def open_world(self, world_id: str, seed: int, folder: str, settings: WorldSettings | None = None,
-                   client_key: str = "", gullies: bool = True) -> World:
+                   client_key: str = "", gullies: bool = True, civil: civ.Options = civ.Options()) -> World:
         settings = settings or WorldSettings()
         key = blocks.key_for(seed, self.decoder_tile, self.decoder_stride)
         key.update(generator=settings.digest(), client=str(client_key), spacing=settings.spacing)
         with self.cond:
             w = self.world
             if (w is not None and w.id == world_id and w.seed == int(seed) and Path(folder) == w.store.world_folder
-                    and w.store.key == key and w.gullies == gullies):
+                    and w.store.key == key and w.gullies == gullies and w.civ.options == civil):
                 return w
             if w is not None:
                 self._drop_jobs(w.id)
             # Inside the lock: a block of the previous world can't be written after this one cleaned the folder.
-            self.world = w = World(world_id, seed, folder, key, settings, gullies)
+            self.world = w = World(world_id, seed, folder, key, settings, gullies, civil)
         log.info("[WORLD] %s opened (seed %d, folder %s)%s", world_id, w.seed, folder,
                  f"; {w.removed} stale file(s) removed" if w.removed else "")
         log.info("[WORLD] %s settings: %s", world_id, settings.describe())
@@ -1098,6 +1136,8 @@ def make_handler(server: Server):
                     return self._water(q)
                 if url.path == "/climate":
                     return self._climate(q)
+                if url.path == "/civ":
+                    return self._civ(q)
                 if url.path == "/rivers":
                     return self._rivers(q)
                 if url.path == "/map/tile":
@@ -1107,7 +1147,7 @@ def make_handler(server: Server):
                     if w is None:
                         return
                     with cpu.map_job():
-                        value = maptiles.probe(w, float(q["x"]), float(q["z"]))
+                        value = maptiles.probe(w, float(q["x"]), float(q["z"]), float(q.get("reach", 0.0)))
                     return self._json(200, value)
                 if url.path == "/map/info":
                     w = self._world(q.get("world"))
@@ -1276,6 +1316,21 @@ def make_handler(server: Server):
             self.end_headers()
             self.wfile.write(data)
 
+        def _civ(self, q: dict):
+            """A region's settlements, roads and airport requests (civ/settle.py). 404 while it is not planned (asking queues what
+            it needs): ask again later."""
+            w = self._world(q.get("world"))
+            if w is None:
+                return
+            u, v = int(q["u"]), int(q["v"])
+            p = w.civ.region(u, v)
+            if p is not None:
+                return self._json(200, p)
+            if w.plans is None:
+                return self._json(404, {"error": "a world without rivers has only its cities", "queued": False})
+            queued = civ_draw.request(server, w, u, v)
+            return self._json(404, {"error": w.civ.failed.get((u, v), "not planned yet"), "queued": queued > 0})
+
         def _map_tile(self, q: dict):
             """A map tile: raw RGB, TILE x TILE, rows south to north. 304 when nothing changed since `since` (the map
             version the client saw for this tile, which was not final then)."""
@@ -1316,7 +1371,8 @@ def make_handler(server: Server):
                 if url.path == "/world/open":
                     settings = WorldSettings.from_json(body.get("settings"))
                     w = server.open_world(str(body["id"]), int(body["seed"]), str(body["folder"]), settings,
-                                          str(body.get("genKey", "")), bool(body.get("gullies", True)))
+                                          str(body.get("genKey", "")), bool(body.get("gullies", True)),
+                                          civ.Options.from_json(body.get("civ")))
                     return self._json(200, {"id": w.id, "state": w.state, "spawn": w.spawn is not None,
                                             "removed": w.removed})
                 if url.path == "/world/close":

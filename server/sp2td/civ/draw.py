@@ -1,0 +1,175 @@
+"""The "civ" layer of the map and what the cursor reads there."""
+from __future__ import annotations
+
+from functools import lru_cache
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+from .. import drainage as D
+from . import links, names, settle, store
+
+TILE = 256
+PLAN_LEVELS = 3  # regions are planned for the map up to this level (as its rivers are)
+VILLAGE_LEVELS, TOWN_LEVELS = 4, 6  # and drawn up to these; the cities up to COARSE_LEVELS
+VILLAGE_NAMES, TOWN_NAMES, CITY_NAMES = 2, 4, 6
+COARSE_LEVELS = 8
+ROOM = 110  # map px around a tile whose places can reach into it with their names
+# The plugin's legend lists the same (MapOverlay.CivNames / CivColours).
+COLOURS = {"farming": (240, 208, 72), "logging": (60, 160, 72), "fishing": (64, 170, 226), "mining": (214, 92, 60),
+           "quarrying": (178, 170, 160), "trade": (196, 104, 208), settle.STOP: (250, 250, 250)}
+ROAD = {"main": (255, 170, 60), "local": (246, 236, 208)}
+AIRPORT = {"regional": 11, "local": 9, "dirt": 7, "mountain": 7}  # half the length of the sign, px
+
+
+@lru_cache(maxsize=8)
+def _font(size: int):
+    return ImageFont.load_default(size)
+
+
+def request(server, w, u: int, v: int) -> int:
+    """Queues what region (u, v)'s plan still needs; returns the jobs waiting (0: it is made, or cannot be)."""
+    c = w.civ
+    if w.plans is None or (u, v) in c.failed or c.region(u, v) is not None:
+        return 0
+    if not w.plans.has_region(u, v):
+        return server.map_job(w, "region", u, v)
+    missing = c.missing_units(w, u, v)
+    if missing:
+        return sum(server.map_job(w, "mapcoarse", *k) for k in missing)
+    return server.civ_job(w, u, v)
+
+
+def _regions(i0, j0, p, room=0):
+    n, s = D.N * D.CELL, D.region_start(0) * D.CELL
+    a = [int((k - s) // n) for k in (i0 - room * p, i0 + (TILE + room) * p - 1, j0 - room * p, j0 + (TILE + room) * p - 1)]
+    return [(u, v) for u in range(a[0], a[1] + 1) for v in range(a[2], a[3] + 1)]
+
+
+def _airport(d, x, y, kind):
+    r = AIRPORT[kind]
+    d.rounded_rectangle((x - r, y - 3, x + r, y + 3), 2, fill=(24, 26, 34), outline=(255, 255, 255))
+    if kind in ("regional", "local"):
+        d.line((x - r + 3, y, x + r - 3, y), fill=(255, 255, 255))
+
+
+def _place(d, x, y, tier, function):
+    rgb = COLOURS[function]
+    if tier == settle.CITY:
+        d.rectangle((x - 6, y - 6, x + 6, y + 6), fill=(20, 20, 24), outline=(255, 255, 255))
+        d.rectangle((x - 3, y - 3, x + 3, y + 3), fill=rgb)
+    else:
+        r = 5 if tier == settle.TOWN else 3
+        d.ellipse((x - r, y - r, x + r, y + r), fill=rgb, outline=(20, 20, 24))
+        if tier == settle.TOWN:
+            d.ellipse((x - r - 1, y - r - 1, x + r + 1, y + r + 1), outline=(255, 255, 255))
+
+
+def layer(server, w, level: int, tx: int, ty: int, img: np.ndarray) -> tuple[np.ndarray, int, bool]:
+    """The roads, places and airports over a tile (rows north to south). Returns (image, jobs queued,
+    whether later plans leave the tile as it is)."""
+    if getattr(w, "civ", None) is None or level > COARSE_LEVELS:
+        return img, 0, True
+    p = 2 ** level
+    i0, j0 = ty * TILE * p, tx * TILE * p
+    queued = 0
+    if level <= PLAN_LEVELS:
+        queued = sum(request(server, w, *k) for k in _regions(i0, j0, p))
+    around = _regions(i0, j0, p, 2 * ROOM) if level <= TOWN_LEVELS and w.plans is not None else []
+    if level <= TOWN_LEVELS:  # no GPU: whatever has its rivers
+        inside = set(_regions(i0, j0, p)) if level <= PLAN_LEVELS else set()
+        queued += sum(request(server, w, *k) for k in around if k not in inside and w.plans.has_region(*k))
+    pic = Image.fromarray((img.astype(np.float64) * 0.72 + 20.0).astype(np.uint8))
+    d = ImageDraw.Draw(pic)
+    at = lambda r, c: (((c + 0.5) * D.CELL - j0) / p - 0.5, ((r + 0.5) * D.CELL - i0) / p - 0.5)
+    plans = {k: q for k in around if (q := w.civ.region(*k)) is not None}
+    done = all(k in plans or k in w.civ.failed for k in around)
+    places = []
+    for q in plans.values():
+        places += q["settlements"]
+
+    # Cities and their roads as the coarse map has them, where no region is planned.
+    n = store.UNIT * links.SQUARE * D.CELL
+    room = ROOM * p
+    wide = []
+    for a in range((i0 - room) // n, (i0 + TILE * p + room) // n + 1):
+        for b in range((j0 - room) // n, (j0 + TILE * p + room) // n + 1):
+            unit = w.civ.unit(w, a, b)
+            if unit is not None:
+                wide.append(unit)
+            else:
+                queued += sum(server.map_job(w, "mapcoarse", x, y) for x in range(a - 1, a + 2) for y in range(b - 1, b + 2)
+                              if w.map.unit(x, y) is None)
+    region_of = lambda s: ((s[0] - store.FIRST) // links.PER_REGION, (s[1] - store.FIRST) // links.PER_REGION)
+    middle = lambda s: at((s[0] + 0.5) * links.SQUARE - 0.5, (s[1] + 0.5) * links.SQUARE - 0.5)
+    for unit in wide:
+        for way in unit["roads"]:
+            line = [middle(s) for s in way]  # corners cut: through the middles of three squares at a time
+            line = [line[0]] + [tuple((a[k] + b[k] + c[k]) / 3.0 for k in (0, 1)) for a, b, c in zip(line, line[1:], line[2:])] + [line[-1]]
+            for s, t, a, b in zip(way[:-1], way[1:], line[:-1], line[1:]):
+                if region_of(s) not in plans or region_of(t) not in plans:
+                    d.line((*a, *b), fill=ROAD["main"], width=2)
+        for si, sj, _ in unit["cities"]:
+            if region_of((si, sj)) not in plans:
+                x, y = middle((si, sj))
+                places.append({"tier": settle.CITY, "function": settle.STOP, "px": (x, y), "airport": None,
+                               "name": names.name(w.layout.seed, si, sj)})
+
+    for kind in ("local", "main"):
+        if kind == "local" and level > VILLAGE_LEVELS:
+            continue
+        width = {"main": 3 if level <= 3 else 2, "local": 2 if level <= 2 else 1}[kind]
+        for q in plans.values():
+            for r in q["roads"]:
+                if r["kind"] == kind:
+                    line = [at(*c) for c in r["cells"]]
+                    if level <= 3:
+                        d.line([z for c in line for z in c], fill=(40, 34, 30), width=width + 2, joint="curve")
+                    d.line([z for c in line for z in c], fill=ROAD[kind], width=width, joint="curve")
+
+    shown = {settle.CITY: COARSE_LEVELS, settle.TOWN: TOWN_LEVELS, settle.VILLAGE: VILLAGE_LEVELS}
+    named = {settle.CITY: CITY_NAMES, settle.TOWN: TOWN_NAMES, settle.VILLAGE: VILLAGE_NAMES}
+    size = {settle.CITY: 15, settle.TOWN: 13, settle.VILLAGE: 11}
+    where = lambda q: q["px"] if "px" in q else at(q["row"], q["col"])
+    rank = (settle.VILLAGE, settle.TOWN, settle.CITY)
+    larger = {t: [where(q) for q in places if rank.index(q["tier"]) > rank.index(t)] for t in rank}
+    for tier in (settle.VILLAGE, settle.TOWN, settle.CITY):  # the largest on top
+        if level > shown[tier]:
+            continue
+        for q in places:
+            if q["tier"] != tier:
+                continue
+            x, y = where(q)
+            if not (-ROOM < x < TILE + ROOM and -ROOM < y < TILE + ROOM):
+                continue
+            if q["airport"] and level <= TOWN_LEVELS - 1:
+                _airport(d, x, y + 14, q["airport"])
+            _place(d, x, y, tier, q["function"])
+            if level <= named[tier] and not any(abs(a - x) < 80 and abs(b - y) < 18 for a, b in larger[tier]):
+                d.text((x, y - 8), q["name"], font=_font(size[tier]), fill=(255, 255, 255), stroke_width=2, stroke_fill=(16, 18, 24), anchor="ms")
+    return np.asarray(pic).copy(), queued, done
+
+
+def probe(w, x: float, z: float, reach: float) -> dict | None:
+    """The settlement nearest to (x, z) metres within `reach` metres, else the road there; None where nothing is planned yet."""
+    if getattr(w, "civ", None) is None:
+        return None
+    m = D.CELL * w.spacing
+    r, c = -z / m - 0.5, x / m - 0.5
+    s0 = D.region_start(0)
+    u, v = int((r - s0) // D.N), int((c - s0) // D.N)
+    here = w.civ.region(u, v)
+    around = [q for a in (u - 1, u, u + 1) for b in (v - 1, v, v + 1) if (q := w.civ.region(a, b)) is not None]
+    best = min((((q["x"] - x) ** 2 + (q["z"] - z) ** 2, k, q) for k, q in enumerate(q for a in around for q in a["settlements"])),
+               default=None, key=lambda t: t[:2])
+    if best is not None and best[0] <= reach * reach:
+        q = best[2]
+        return {k: q[k] for k in ("name", "tier", "function", "also", "people", "airport", "road", "heightM", "x", "z")}
+    if here is None:
+        return None
+    near = max(reach / m, 1.5)
+    for kind in ("main", "local"):
+        for road in here["roads"]:
+            if road["kind"] == kind and (np.hypot(*(np.array(road["cells"], dtype=np.float64) - (r, c)).T) <= near).any():
+                return {"roadHere": kind}
+    return {}

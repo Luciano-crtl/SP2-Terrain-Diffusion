@@ -204,6 +204,11 @@ namespace SP2TerrainDiffusion.Worlds
                         { "id", world.Id }, { "seed", world.Seed }, { "folder", WorldStore.FolderOf(world.Id) },
                         { "settings", ReservedZones.SettingsJson(world, zones) }, { "genKey", genKey },
                         { "gullies", world.Gullies },
+                        { "civ", new Dictionary<string, object>
+                            {
+                                { "airports", world.AirportDensity }, { "roads", world.RoadDensity }, { "villages", world.VillageDensity },
+                            }
+                        },
                     }, 10f);
                     break;
                 case Step.Polling:

@@ -198,7 +198,7 @@ namespace SP2TerrainDiffusion.Ground
         // blending with the rock, pixel by pixel, stays.
         public static void SetSnow(Terrain terrain, float from)
         {
-            TileLook look = terrain.GetComponent<TileLook>();
+            TileLook look = terrain != null ? terrain.GetComponent<TileLook>() : null;
             if (look == null) return;
             look.SnowFrom = TdConfig.ShaderSnow.Value ? from : Splat.NoSnow;
             MicroSplatTerrain m = terrain.GetComponent<MicroSplatTerrain>();

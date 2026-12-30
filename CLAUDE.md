@@ -746,6 +746,19 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
     mudar o lock). O cache do pip fica em `setup-temp` até a instalação terminar.
     Correção no mesmo dia, ainda como 0.9.1: a 1ª 0.9.1 copiava o Python de outra cópia do jogo com a marca `installed.txt` e pulava as bibliotecas
     ("No module named 'numpy'"). A marca saiu: `Finder.Missing` (dist-info + RECORD) é a única resposta.
+- Civilização (30/12/2026): **plano**, em `docs/CIVILIZATION.md` (aeroportos primeiro; etapas C1–C7, bateria no subagente Sonnet). Scripts e números do
+  teste de viabilidade: `server/data/civtest/` (fora do git).
+- C1 civilização no mapa (30/12/2026): **servidor testado na CPU com as 4 regiões do New World 1; plugin só compilado** (DLL no SP2_ALT). Servidor 0.25.0, API 15,
+  `GENERATOR` igual (nada é refeito). Nada muda no terreno. 90 testes (`tests/test_civ.py`).
+  - `sp2td/civ/`: `cities.py` (cidades só pelo mapa grosso, melhor nota em 6 quadrados de 7,68 km), `links.py` (ligações entre cidades, rota pelos quadrados, ponto exato em
+    cada divisa só com o chão e os rios da divisa, Dijkstra de 240 m), `settle.py` (`Region`: recursos, vilas por função, estradas, tamanhos, pedidos de aeroporto),
+    `names.py`, `store.py` (`worlds/<id>/civ/<digest>/r_u_v.json`; `VERSION` refaz só os planos), `draw.py` (camada `civ` e `/map/probe`).
+  - Divisa sem estrada de cidade ganha uma estrada vicinal no ponto mais fácil. O plano precisa do plano de rios da região e das unidades do mapa grosso a 46 quadrados.
+  - Thread própria (`Server.civ_job`, `_civ_worker`), fora das filas da placa e do acabamento. Pedido pelo mapa (até o nível 3) ou por `GET /civ?world&u&v`.
+  - "Airports", "Roads" e "Villages" vão em `civ` no `/world/open` e saíram da chave: `WorldDefinition.civilKey` guarda os valores antigos nela.
+  - Medido: 6 cidades, 143 povoados, 30 pedidos de aeroporto, 1,3–3,8 s por região. Sobra: cidade em terra separada fica sem estrada (`brokenRoads`), ziguezague
+    ao lado de rios, nomes juntos no nível 6. Mundo com rios desligados só tem as cidades.
+  - Logs: servidor `[CIV] region (u,v) ...`. Teste no jogo: tecla M, Civilization (legenda, nomes, leitura sob o cursor); mudar "Villages" e ver que o terreno não é refeito.
 - Material do jogo ainda sem uso (lido em `resources.assets` por um leitor próprio, 11/12/2026): texturas de capim `grass1`–`grass8` (tufos verdes,
   taboa/junco, flores, arbusto; 128–256 px, nos detailPrototypes dos terrenos Breadcrumb_Grassy1/2 e Maywar), `Ferns`, bananeira; solos `Grass`,
   `GrassHill`, `Moss0002`, areias `SoilBeach0074/0088`, terra vermelha `Gravel0160_1_S`, rocha árida `RocksArid0032`/`Cliffs0258`, `black_rock`, `Ice2`;

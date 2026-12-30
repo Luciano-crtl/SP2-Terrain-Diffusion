@@ -25,13 +25,27 @@ namespace SP2TerrainDiffusion.WorldMap
     {
         private const int Tile = 256;
         private const int MaxLevel = 12;
-        private static readonly string[] Layers = { "terrain", "plates", "input", "geology", "water", "basins", "biomes" };
-        private static readonly string[] LayerNames = { "Satellite", "Plates", "Model input", "Geology", "Water", "Basins", "Biomes" };
+        private static readonly string[] Layers = { "terrain", "plates", "input", "geology", "water", "basins", "biomes", "civ" };
+        private static readonly string[] LayerNames = { "Satellite", "Plates", "Model input", "Geology", "Water", "Basins", "Biomes", "Civilization" };
         private const int InputLayer = 2;
         private const int GeologyLayer = 3;
         private const int WaterLayer = 4;
         private const int BasinLayer = 5;
         private const int BiomeLayer = 6;
+        private const int CivilLayer = 7;
+
+        // The "civ" layer: the colours of civ/draw.py on the server.
+        private static readonly string[] CivilNames =
+        {
+            "City (square), its colour = its trade", "Farming", "Logging", "Fishing", "Mining", "Quarrying", "Trade", "Roadside stop, or a city not planned yet",
+            "Road between cities", "Country road", "Asks for an airport (short = dirt strip)",
+        };
+        private static readonly Color32[] CivilColours =
+        {
+            new Color32(20, 20, 24, 255), new Color32(240, 208, 72, 255), new Color32(60, 160, 72, 255), new Color32(64, 170, 226, 255),
+            new Color32(214, 92, 60, 255), new Color32(178, 170, 160, 255), new Color32(196, 104, 208, 255), new Color32(250, 250, 250, 255),
+            new Color32(255, 170, 60, 255), new Color32(246, 236, 208, 255), new Color32(24, 26, 34, 255),
+        };
 
         // The "biomes" layer: the names and colours of biomes.NAMES / COLOURS on the server.
         private static readonly string[] BiomeNames =
@@ -152,7 +166,7 @@ namespace SP2TerrainDiffusion.WorldMap
         private static RectTransform marker;
         private static RectTransform scaleBar;
         private static Text statusText, coordText, scaleText, noticeText;
-        private static GameObject legend, inputLegend, geologyLegend, waterLegend, basinLegend, biomeLegend;
+        private static GameObject legend, inputLegend, geologyLegend, waterLegend, basinLegend, biomeLegend, civilLegend;
         private static Task<ServerReply> probeRequest;
         private static long probeAsked = long.MinValue, probeShown = long.MinValue;
         private static int probeAskedMode;
@@ -556,7 +570,7 @@ namespace SP2TerrainDiffusion.WorldMap
                 Vector2 m = mouse.position.ReadValue();
                 double x = centerX + (m.x - Screen.width * 0.5) * metresPerPixel;
                 double z = centerZ + (m.y - Screen.height * 0.5) * metresPerPixel;
-                coordText.text = "x " + Km(x) + "   z " + Km(z) + (layer == InputLayer || layer == GeologyLayer || layer == WaterLayer || layer == BasinLayer || layer == BiomeLayer ? Probe(x, z, serverOk) : "");
+                coordText.text = "x " + Km(x) + "   z " + Km(z) + (layer == InputLayer || layer == GeologyLayer || layer == WaterLayer || layer == BasinLayer || layer == BiomeLayer || layer == CivilLayer ? Probe(x, z, serverOk) : "");
             }
             double pixel = Math.Pow(2.0, level) * spacing;
             string detail = pixel >= 1000.0 ? (pixel / 1000.0).ToString("0.##", CultureInfo.InvariantCulture) + " km"
@@ -578,6 +592,7 @@ namespace SP2TerrainDiffusion.WorldMap
             waterLegend.SetActive(layer == WaterLayer);
             basinLegend.SetActive(layer == BasinLayer);
             biomeLegend.SetActive(layer == BiomeLayer);
+            civilLegend.SetActive(layer == CivilLayer);
         }
 
         // Value of the model input (or the rock, or the water) under the cursor: one /map/probe at a time, asked again when the cursor
@@ -585,10 +600,10 @@ namespace SP2TerrainDiffusion.WorldMap
         private static string Probe(double x, double z, bool serverOk)
         {
             bool rock = layer == GeologyLayer;
-            int mode = rock ? 1 : layer == WaterLayer ? 2 : layer == BasinLayer ? 3 : layer == BiomeLayer ? 4 : 0;
-            double cell = (rock || mode == 4 ? 8.0 : 256.0) * spacing;
+            int mode = rock ? 1 : layer == WaterLayer ? 2 : layer == BasinLayer ? 3 : layer == BiomeLayer ? 4 : layer == CivilLayer ? 5 : 0;
+            double cell = mode == 5 ? Math.Max(8.0 * spacing, 4.0 * metresPerPixel) : (rock || mode == 4 ? 8.0 : 256.0) * spacing;
             long ci = (long)Math.Floor(-z / cell), cj = (long)Math.Floor(x / cell);
-            long id = (ci * 1000003L + cj) * 5 + mode;
+            long id = (ci * 1000003L + cj) * 6 + mode;
             if (probeRequest != null && probeRequest.IsCompleted)
             {
                 ServerReply r = probeRequest.IsFaulted || probeRequest.IsCanceled ? null : probeRequest.Result;
@@ -601,6 +616,7 @@ namespace SP2TerrainDiffusion.WorldMap
                               : probeAskedMode == 2 ? WaterProbeText(MiniJson.Obj(j, "water"))
                               : probeAskedMode == 3 ? BasinProbeText(MiniJson.Obj(j, "water"), MiniJson.Obj(j, "basin"))
                               : probeAskedMode == 4 ? BiomeProbeText(MiniJson.Obj(j, "biome"))
+                              : probeAskedMode == 5 ? CivilProbeText(MiniJson.Obj(j, "civ"))
                               : "   model input " + MiniJson.Num(j, "inputM").ToString("0", CultureInfo.InvariantCulture) + " m" +
                                 " (sqrt " + MiniJson.Num(j, "modelValue").ToString("0.0", CultureInfo.InvariantCulture) + ")";
                 }
@@ -610,9 +626,10 @@ namespace SP2TerrainDiffusion.WorldMap
                 probeAsked = id;
                 probeAskedMode = mode;
                 probeRequest = ServerApi.Get("/map/probe" + ServerApi.Query("world", worldId, "x", x.ToString("0.#", CultureInfo.InvariantCulture),
-                                                                           "z", z.ToString("0.#", CultureInfo.InvariantCulture)), 5f);
+                                                                           "z", z.ToString("0.#", CultureInfo.InvariantCulture),
+                                                                           "reach", (12.0 * metresPerPixel).ToString("0.#", CultureInfo.InvariantCulture)), 5f);
             }
-            return probeShown == id ? probeText : rock ? "   rock ..." : mode == 2 ? "   water ..." : mode == 3 ? "   basin ..." : mode == 4 ? "   biome ..." : "   model input ...";
+            return probeShown == id ? probeText : rock ? "   rock ..." : mode == 2 ? "   water ..." : mode == 3 ? "   basin ..." : mode == 4 ? "   biome ..." : mode == 5 ? "   ..." : "   model input ...";
         }
 
         private static string WaterProbeText(Dictionary<string, object> w)
@@ -638,6 +655,25 @@ namespace SP2TerrainDiffusion.WorldMap
             CultureInfo inv = CultureInfo.InvariantCulture;
             return "   " + MiniJson.Str(b, "name", "?") + ", " + MiniJson.Num(b, "tempC").ToString("0.#", inv) + " °C, " +
                    MiniJson.Num(b, "rainMm").ToString("0", inv) + " mm of rain, trees on " + (MiniJson.Num(b, "trees") * 100.0).ToString("0", inv) + " %";
+        }
+
+        private static string CivilProbeText(Dictionary<string, object> c)
+        {
+            if (c == null) return "   not planned here yet (zoom in)";
+            string road = MiniJson.Str(c, "roadHere", "");
+            if (road.Length > 0) return road == "main" ? "   road between cities" : "   country road";
+            string name = MiniJson.Str(c, "name", "");
+            if (name.Length == 0) return "   nobody lives here";
+            CultureInfo inv = CultureInfo.InvariantCulture;
+            string function = MiniJson.Str(c, "function", "");
+            string text = "   " + name + ": " + (function == "roadside" ? "roadside stop" : MiniJson.Str(c, "tier", "") + ", " + function);
+            List<object> also = MiniJson.Arr(c, "also");
+            if (also != null && also.Count > 0) text += " and " + string.Join(", ", also.ConvertAll(a => a.ToString()));
+            text += ", " + MiniJson.Num(c, "people").ToString("#,0", inv) + " people, at " + MiniJson.Num(c, "heightM").ToString("0", inv) + " m";
+            if (!MiniJson.Bool(c, "road")) text += ", no road";
+            string airport = MiniJson.Str(c, "airport", "");
+            if (airport.Length > 0) text += ", wants a " + (airport == "dirt" ? "dirt strip" : airport == "mountain" ? "mountain strip" : airport + " airport");
+            return text;
         }
 
         private static string BasinProbeText(Dictionary<string, object> water, Dictionary<string, object> basin)
@@ -820,7 +856,7 @@ namespace SP2TerrainDiffusion.WorldMap
             bar.GetComponent<Image>().raycastTarget = false;
             scaleBar = bar;
             scaleText = MakeText("scale text", new Vector2(16f, 62f) * ui, new Vector2(300f, 24f) * ui, Mathf.RoundToInt(16 * ui), TextAnchor.LowerLeft);
-            coordText = MakeText("cursor", new Vector2(16f, 30f) * ui, new Vector2(600f, 24f) * ui, Mathf.RoundToInt(16 * ui), TextAnchor.LowerLeft);
+            coordText = MakeText("cursor", new Vector2(16f, 30f) * ui, new Vector2(1400f, 24f) * ui, Mathf.RoundToInt(16 * ui), TextAnchor.LowerLeft);
             statusText = MakeText("status", new Vector2(16f, 8f) * ui, new Vector2(1400f, 22f) * ui, Mathf.RoundToInt(14 * ui), TextAnchor.LowerLeft);
 
             // Where a teleport under way goes.
@@ -844,6 +880,8 @@ namespace SP2TerrainDiffusion.WorldMap
             BuildGeologyLegend(ui);
             biomeLegend = ClassLegend(ui, "biome legend", "Biomes: what grows by the temperature (which falls with the height), the seasons and the rain. " +
                                       "Point at a place to read its climate.", BiomeNames, BiomeColours);
+            civilLegend = ClassLegend(ui, "civilization legend", "Civilization: where people settled and what they live on. Only a plan: nothing is built yet. " +
+                                      "Point at a place to read about it.", CivilNames, CivilColours);
             BuildWaterLegend(ui);
             BuildBasinLegend(ui);
         }

@@ -22,6 +22,8 @@ $server = Join-Path $root 'server'
 Copy-Item "$server\run_server.py", "$server\install.py", "$PSScriptRoot\requirements.lock.txt" "$stage\server"
 New-Item -ItemType Directory "$stage\server\sp2td" | Out-Null
 Copy-Item "$server\sp2td\*.py", "$server\sp2td\*.json" "$stage\server\sp2td"
+New-Item -ItemType Directory "$stage\server\sp2td\civ" | Out-Null
+Copy-Item "$server\sp2td\civ\*.py" "$stage\server\sp2td\civ"
 
 $td = 'third_party\terrain-diffusion'
 New-Item -ItemType Directory -Force "$stage\server\$td\data\global" | Out-Null
