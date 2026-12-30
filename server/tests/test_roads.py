@@ -8,6 +8,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import numpy as np
@@ -29,6 +30,9 @@ def road(points, kind="main"):
 class Laid(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        lay = mock.patch.object(R.villages, "lay", lambda *a: [])  # the villages have tests of their own (test_villages.py)
+        lay.start()
+        cls.addClassCleanup(lay.stop)
         cls.p = Planned()
         cls.w = w = cls.p.world()
         n = D.GROUND
@@ -97,7 +101,6 @@ class Laid(unittest.TestCase):
             self.skipTest("the way is closed by the airfield")
         s, c = A._frame(f)
         self.assertNotIn("cutOff", p["info"])
-        p["roads"] = [r for r in p["roads"] if r["kind"] != R.CODE["street"]]
         way = p["roads"].pop()["p"]  # its own road: from the apron's edge, at its height, to another one's line
         a = (way[0, :2] - (x, z)) @ np.array([c, -s])
         self.assertAlmostEqual(float(a * f["side"]), f["half"] + f["apron"][1] - 1.0, 2)

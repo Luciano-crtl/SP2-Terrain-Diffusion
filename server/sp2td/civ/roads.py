@@ -20,14 +20,15 @@ from ..blocks import BLOCK as SIDE
 from ..fastnoise import njit
 from . import airfields, villages
 
-VERSION = 5  # goes up when a rule changes: the roads are laid again and only the ground under them changes
+VERSION = 6  # goes up when a rule changes: the roads are laid again and only the ground under them changes
 
 # half: of the pavement, m; grade: wanted at most; steep: where it saves deep cuts (more only where the two ends leave no choice); smooth: m,
 # of the curves; bend: radius at least, m
 Kind = namedtuple("Kind", "name half grade steep smooth bend")
 KINDS = (Kind("local", 2.5, 0.12, 0.16, 60.0, 45.0), Kind("main", 4.0, 0.08, 0.12, 90.0, 80.0),
-         Kind("street", 2.5, 0.12, 0.16, 60.0, 45.0))  # of a village (villages.py)
-CODE = {"local": 0, "main": 1, "street": 2}
+         Kind("street", 2.5, 0.12, 0.16, 60.0, 45.0),  # of a village (villages.py)
+         Kind("avenue", 4.0, 0.12, 0.14, 60.0, 45.0))  # of a city (cityplan.py)
+CODE = {"local": 0, "main": 1, "street": 2, "avenue": 3}
 STEP = 20.0  # m between a road's points
 STUB = 300.0  # m of straight road at each side of a border (longer in worlds of larger scale; so are the next ones)
 SMOOTH_Z = 80.0  # m, of the heights
@@ -249,6 +250,7 @@ class Laying:
         self.info = {"straight": 0, "steep": 0, "km": 0.0, "cut": 0.0}
         self.cells: set = set()
         self.civil = civil
+        self.waters = None  # villages.Waters
 
     def _banks(self, plan, vertical):
         """Raises the survey (the ground before the rivers) where a river's plan stands over it: its hollow gets filled. How deep the blocks cut
@@ -650,7 +652,9 @@ def plan(layout, plans, civil: dict, fields: list, u: int, v: int) -> dict:
     ground, around = survey(plans, u, v, layout.s.vertical_exaggeration, tiles(civil, u, v))
     if ground is None:
         raise RuntimeError(f"roads of region ({u},{v}): its survey is missing")
-    return Laying(layout, u, v, plans.region(u, v), civil, fields, ground, around).lay()
+    laying = Laying(layout, u, v, plans.region(u, v), civil, fields, ground, around)
+    laying.waters = villages.Waters(layout, plans, u, v, ground, around)
+    return laying.lay()
 
 
 # --- the ground --------------------------------------------------------------------------------------------------------

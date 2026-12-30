@@ -266,7 +266,8 @@ namespace SP2TerrainDiffusion.Civil
                 double x0 = BitConverter.ToDouble(data, at + 8), z0 = BitConverter.ToDouble(data, at + 16);
                 at += 24;
                 if (points < 2 || points > 1000000 || at + 12L * points > data.Length) throw new FormatException("a damaged file of roads");
-                Way w = new Way { Main = kind == 1, X = new double[points], Z = new double[points], Y = new float[points], S = new float[points] };
+                Way w = new Way { Main = kind == 1 || kind == 3,   // main roads and the streets of cities
+                    X = new double[points], Z = new double[points], Y = new float[points], S = new float[points] };
                 double s = 0.0;
                 for (int k = 0; k < points; k++, at += 12)
                 {

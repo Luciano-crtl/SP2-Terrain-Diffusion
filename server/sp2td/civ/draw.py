@@ -19,7 +19,7 @@ ROOM = 110  # map px around a tile whose places can reach into it with their nam
 COLOURS = {"farming": (240, 208, 72), "logging": (60, 160, 72), "fishing": (64, 170, 226), "mining": (214, 92, 60),
            "quarrying": (178, 170, 160), "trade": (196, 104, 208), settle.STOP: (250, 250, 250)}
 ROAD = {"main": (255, 170, 60), "local": (246, 236, 208), "street": (246, 236, 208)}
-BUILDINGS = ((206, 92, 74), (164, 124, 84), (250, 250, 255), (112, 128, 214))  # kinds of villages.py
+BUILDINGS = ((206, 92, 74), (164, 124, 84), (250, 250, 255), (112, 128, 214), (232, 176, 84), (120, 196, 216))  # kinds of villages.py
 STREET_LEVELS = 1
 AIRPORT = {"regional": 11, "local": 9, "dirt": 7, "mountain": 7}  # half the length of the sign, px
 
@@ -161,7 +161,7 @@ def layer(server, w, level: int, tx: int, ty: int, img: np.ndarray) -> tuple[np.
             for r in laid or q["roads"]:
                 if "stub" in r:
                     continue
-                if r["kind"] in (kind, roads.CODE[kind]):
+                if r["kind"] in (kind, roads.CODE[kind]) or kind == "street" and r["kind"] == roads.CODE["avenue"]:
                     if laid:  # as it is on the ground
                         s = r["p"][::max(1, int(p * 3 // 4))]
                         s = np.concatenate([s, r["p"][-1:]])
@@ -232,7 +232,7 @@ def probe(w, x: float, z: float, reach: float) -> dict | None:
     laid = air.roads.get((u, v)) if air is not None and (u, v) in air.plans else None
     if laid:
         best = min(((float(np.hypot(r["p"][:, 0] - x, r["p"][:, 1] - z).min()), -(r["kind"] == 1), r["kind"]) for r in laid if "stub" not in r), default=(np.inf, 0, 0))
-        return {"roadHere": roads.KINDS[best[2]].name} if best[0] <= max(reach, 100.0) else {}
+        return {"roadHere": roads.KINDS[best[2]].name.replace("avenue", "street")} if best[0] <= max(reach, 100.0) else {}
     for kind in ("main", "local"):
         for road in here["roads"]:
             if road["kind"] == kind and (np.hypot(*(np.array(road["cells"], dtype=np.float64) - (r, c)).T) <= near).any():

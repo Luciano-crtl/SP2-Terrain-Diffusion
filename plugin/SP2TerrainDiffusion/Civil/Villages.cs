@@ -4,14 +4,14 @@ using System.Text;
 
 namespace SP2TerrainDiffusion.Civil
 {
-    // The villages and small towns of the regions known, as the server laid them out (server/sp2td/civ/villages.py). Their streets are among the roads
+    // The villages, towns and cities of the regions known, as the server laid them out (server/sp2td/civ/villages.py). Their streets are among the roads
     // (RoadNet); the ground under them is levelled in the blocks. Only numbers; never changes once made, so workers may read it.
     internal sealed class Villages
     {
         public static readonly Villages Empty = new Villages(new List<Place>());
         public static volatile Villages Known = Empty;    // replaced as a whole, with the roads (Roads.Collect)
 
-        public enum What { House, Barn, Hall, Work }
+        public enum What { House, Barn, Hall, Work, Block, Depot }
 
         public struct House
         {
@@ -33,7 +33,7 @@ namespace SP2TerrainDiffusion.Civil
         public sealed class Place
         {
             public string Name, Function;
-            public bool Town;
+            public bool Town, City;
             public int People;
             public float Temp, Dry;      // °C and Holdridge's aridity there
             public double X, Z;          // its middle
@@ -41,7 +41,7 @@ namespace SP2TerrainDiffusion.Civil
         }
 
         private static readonly string[] Functions = { "farming", "logging", "fishing", "mining", "quarrying", "trade", "roadside" };
-        private const int Version = 1, Columns = 12;
+        private const int Version = 3, Columns = 12;
         private const float Cell = 64f, Margin = 40f;    // m: Distance() looks that far
         public const float Far = Margin;
 
@@ -94,6 +94,7 @@ namespace SP2TerrainDiffusion.Civil
                 Place p = new Place { X = BitConverter.ToDouble(data, at), Z = BitConverter.ToDouble(data, at + 8) };
                 int function = BitConverter.ToInt32(data, at + 16), houses = BitConverter.ToInt32(data, at + 28), side = BitConverter.ToInt32(data, at + 40), letters = BitConverter.ToInt32(data, at + 52);
                 p.Town = BitConverter.ToInt32(data, at + 20) == 1;
+                p.City = BitConverter.ToInt32(data, at + 20) == 2;
                 p.People = BitConverter.ToInt32(data, at + 24);
                 p.Temp = BitConverter.ToSingle(data, at + 44);
                 p.Dry = BitConverter.ToSingle(data, at + 48);

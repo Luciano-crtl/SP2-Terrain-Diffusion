@@ -466,13 +466,13 @@ namespace SP2TerrainDiffusion.Diagnostics
             List<Villages.Place> near = Villages.Known.Places.Where(disk).OrderBy(v => (v.X - here.x) * (v.X - here.x) + (v.Z - here.z) * (v.Z - here.z)).ToList();
             Log.Info("[AUTO] villages: " + Roads.Status + ", " + Villages.Known.Count + " buildings; " + near.Count + " with their ground on the disk");
             int visit = 0;
-            foreach (Villages.Place v in near.GroupBy(v => v.Function).Select(g => g.OrderByDescending(v => v.Houses.Length).First()).OrderByDescending(v => v.Houses.Length).Take(5).ToList())
+            foreach (Villages.Place v in near.GroupBy(v => v.City ? "city" : v.Function).Select(g => g.OrderByDescending(v => v.Houses.Length).First()).OrderByDescending(v => v.Houses.Length).Take(5).ToList())
                 foreach (object o in Stroll(v, ++visit)) yield return o;
         }
 
         private static IEnumerable<object> Stroll(Villages.Place v, int visit)
         {
-            string tag = "v" + visit + "-" + v.Function + "-";
+            string tag = "v" + visit + "-" + (v.City ? "city" : v.Function) + "-";
             float vx = (float)v.X, vz = (float)v.Z;
             Teleport.Request(vx, vz, Teleport.Kind.Ground);
             yield return For(300f, () => !Teleport.Pending);
@@ -514,9 +514,9 @@ namespace SP2TerrainDiffusion.Diagnostics
                 Renderer look = box.GetComponent<Renderer>();
                 look.material = new Material(Shader.Find("Universal Render Pipeline/Lit"));   // the default one is not drawn in this game
                 look.material.color = h.Kind == Villages.What.House ? new Color(0.75f, 0.6f, 0.5f) : h.Kind == Villages.What.Barn ? new Color(0.45f, 0.3f, 0.2f)
-                    : h.Kind == Villages.What.Hall ? Color.white : new Color(0.4f, 0.45f, 0.6f);
+                    : h.Kind == Villages.What.Hall ? Color.white : h.Kind == Villages.What.Block ? new Color(0.7f, 0.68f, 0.62f) : new Color(0.4f, 0.45f, 0.6f);
             }
-            Log.Info("[AUTO] village " + v.Name + " (" + v.Function + (v.Town ? ", town" : "") + ", " + v.People + " people) at " + N(vx) + ", " + N(vz) + ": " + Teleport.Status + "; " + Roads.Status + slow);
+            Log.Info("[AUTO] village " + v.Name + " (" + v.Function + (v.City ? ", city" : v.Town ? ", town" : "") + ", " + v.People + " people) at " + N(vx) + ", " + N(vz) + ": " + Teleport.Status + "; " + Roads.Status + slow);
             Log.Info("[AUTO] " + met + " of " + v.Houses.Length + " buildings over ground: " + under + " with ground over the planned floor, " + low + " with ground more than 1 m under the plan, " + far +
                      " off by more than 3 m, " + wet + " at the sea; worst " + N2(worst) + " m, highest foot " + N2(foot) + " m" + (far > met / 10 || met < v.Houses.Length ? "; PROBLEM" : ""));
             float middle = Physics.Raycast(new Vector3(vx, 9000f, vz) - offset, Vector3.down, out RaycastHit m, 20000f, ground, QueryTriggerInteraction.Ignore) ? m.point.y + offset.y : Player.GlobalPosition.y;
@@ -525,7 +525,7 @@ namespace SP2TerrainDiffusion.Diagnostics
             stage.localPosition = new Vector3(vx, middle, vz);
             stage.localRotation = Quaternion.Euler(0f, v.Houses.Length > 0 ? v.Houses[0].Heading * Mathf.Rad2Deg + 90f : 0f, 0f);
             Func<float, float, float, Vector3> spot = (along, right, up) => new Vector3(right, up, along);
-            float wide = v.Town ? 520f : 260f;
+            float wide = v.City ? 1000f : v.Town ? 520f : 260f;
             Shoot(tag + "1-map", spot(-1f, 0f, 1.6f * wide), Vector3.zero);
             yield return null;
             Shoot(tag + "2-above", spot(-wide, -0.5f * wide, 0.5f * wide), Vector3.zero);

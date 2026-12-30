@@ -28,7 +28,7 @@ def ground(i, j):
     return 60.0 + 4.0 * np.sin(i / 40.0) * np.cos(j / 33.0) + 1.5 * np.sin(j / 11.0) + 90.0 * np.exp(-((j - 1500.0) / 60.0) ** 2)
 
 
-def region(spacing=S):
+def region(spacing=S, city=True):
     """A region whose river runs along column 100, with places on a road and off it."""
     n = 2 * D.N * D.CELL // 4
     i, j = np.meshgrid(N0 + 2.0 * np.arange(-64, n + 64), N0 + 2.0 * np.arange(-64, n + 64), indexing="ij")
@@ -50,13 +50,15 @@ def region(spacing=S):
                                         (240, "roadside", 200, settle.VILLAGE)):
         place(r0 + 151, r0 + col, function, people, tier)
     place(r0 + 136, r0 + 220, "logging", 400)
+    if city:
+        place(r0 + 151, r0 + 208, "trade", 80000, settle.CITY)
     layout = types.SimpleNamespace(seed=7, spacing=spacing, s=types.SimpleNamespace(vertical_exaggeration=1.0))
-    civil = {"settlements": places, "gates": [], "roads": [{"kind": "local", "cells": cells}]}
+    civil = {"settlements": places, "gates": [], "roads": [{"kind": "main", "cells": cells}]}
     return layout, plan, civil, ground(i, j).astype(np.float32)
 
 
-def lay(fields=(), spacing=S):
-    layout, plan, civil, g = region(spacing)
+def lay(fields=(), spacing=S, city=True):
+    layout, plan, civil, g = region(spacing, city)
     return civil, R.Laying(layout, 0, 0, plan, civil, list(fields), g, 64).lay()
 
 
@@ -74,8 +76,19 @@ class Layout(unittest.TestCase):
         for q in self.villages:
             want = V.houses(q["people"], q["tier"])
             self.assertGreaterEqual(int((q["houses"][:, 8] == V.HOUSE).sum()), 0.6 * want, q["name"])
-            self.assertEqual(int((q["houses"][:, 8] == V.HALL).sum()), int(want >= 14), q["name"])
+            self.assertEqual(int((q["houses"][:, 8] == V.HALL).sum()), int(want >= 14), q["name"]) if q["tier"] != settle.CITY else None
         self.assertEqual(self.laid["info"]["noRoom"], [])
+
+    def test_city(self):
+        q = next(q for q in self.villages if q["tier"] == settle.CITY)
+        r = np.hypot(q["houses"][:, 0], q["houses"][:, 1])
+        kind, floors = q["houses"][:, 8], q["houses"][:, 7]
+        self.assertGreater(len(r), 400)
+        self.assertGreater(floors[r < 200.0].mean(), 4.0)
+        self.assertLess(floors[r > 700.0].mean(), 2.0)
+        self.assertLess(np.median(r[kind == V.BLOCK]), np.median(r[kind == V.HOUSE]))
+        self.assertGreater((kind == V.DEPOT).sum(), 0)
+        self.assertGreater(sum(k["kind"] == R.CODE["avenue"] for k in self.laid["roads"]), 25)
 
     def test_houses_keep_apart_and_off_the_roads(self):
         for q in self.villages:
@@ -118,7 +131,7 @@ class Layout(unittest.TestCase):
     def test_away_from_an_airfield(self):
         q = next(q for q in self.villages if q["function"] == "farming")
         f = field("local", x=q["x"] + 900.0, z=q["z"] + 200.0, height=60.0)
-        _, p = lay([f])
+        _, p = lay([f], city=False)
         s, c = A._frame(f)
         for q in p["villages"]:
             for a in self.corners(q):
@@ -148,10 +161,15 @@ class Layout(unittest.TestCase):
     def test_every_village_is_on_the_road_net(self):
         """Also the one whose place lies far from the road (it gets a road of its own)."""
         roads = [np.ascontiguousarray(r["p"]) for r in self.laid["roads"]]
+        ends = np.array([q[e, :2] for q in roads for e in (0, -1)])
+        meets = [set() for _ in roads]
+        for k, q in enumerate(roads):
+            for e in np.nonzero(R._nearest(ends[:, 0].copy(), ends[:, 1].copy(), q)[0] < 4.0)[0] // 2:
+                meets[k].add(int(e))
+                meets[int(e)].add(k)
         net, new = {0}, {0}
         while new:
-            new = {k for k, q in enumerate(roads) if k not in net and any(
-                R._nearest(a[:1, 0].copy(), a[:1, 1].copy(), b)[0][0] < 4.0 for o in net for a, b in ((q, roads[o]), (q[::-1], roads[o]), (roads[o], q), (roads[o][::-1], q)))}
+            new = {o for k in new for o in meets[k]} - net
             net |= new
         self.assertEqual(self.laid["info"]["alone"], 0)
         for q in self.villages:
@@ -218,7 +236,7 @@ class Layout(unittest.TestCase):
 class Scales(unittest.TestCase):
     def test_other_scales(self):
         for spacing in (15.0, 60.0):
-            _, p = lay(spacing=spacing)
+            _, p = lay(spacing=spacing, city=spacing < S)
             self.assertGreaterEqual(len(p["villages"]), 4)
             for q in p["villages"]:
                 self.assertTrue(np.isfinite(q["level"]).all() and np.isfinite(q["houses"]).all())
@@ -228,7 +246,7 @@ class Files(unittest.TestCase):
     def test_published_and_levelled(self):
         folder = Path(tempfile.mkdtemp(prefix="sp2td_village_"))
         try:
-            _, laid = lay()
+            _, laid = lay(city=False)
             store = blocks.BlockStore(folder, {"seed": 1})
             store.open()
             k = sorted(V.places(laid["villages"]))[0]

@@ -1,9 +1,9 @@
-"""Villages and small towns on the ground (stage C6a): their streets, the houses' places and the ground levelled for them.
+"""Villages, small towns and cities on the ground (stage C6a): their streets, the houses' places and the ground levelled for them.
 
 A village stands on the road that reaches it (without one it has a street of its own): lanes leave the road, houses line both, and what it lives
 on gives its form. The streets are roads like the others (roads.py lays them out in its own list). The ground under a village becomes one smooth
 surface, kept as a grid of the block's own samples: a 30 m ground cannot hold a level place for each house, so a house stands on a foot. lay()
-looks at the survey only; shape() depends on the place alone, so blocks, fine units and their neighbours agree. Cities are not laid out yet.
+looks at the survey only; shape() depends on the place alone, so blocks, fine units and their neighbours agree. The net of streets of a city: cityplan.py.
 """
 from __future__ import annotations
 
@@ -11,17 +11,19 @@ import struct
 
 import numpy as np
 from scipy import ndimage
+from scipy.spatial import cKDTree
 
-from .. import drainage as D
+from .. import drainage as D, valleys
 from ..blocks import BLOCK as SIDE
 from . import airfields, settle
 
-VERSION = 2  # goes up when a rule changes: the villages are laid again and only the ground under them changes
+VERSION = 3  # goes up when a rule changes: the villages are laid again and only the ground under them changes
 
-HOUSE, BARN, HALL, WORK = range(4)  # kinds of buildings; HALL: church, school or market, in the middle; WORK: what the place lives on
+HOUSE, BARN, HALL, WORK, BLOCK, DEPOT = range(6)  # kinds of buildings; HALL: church, school or market, in the middle; WORK: what the place lives
+# on; BLOCK, DEPOT: flats, offices and warehouses of cities
 FUNCTIONS = (*settle.FUNCTIONS, settle.STOP)
-TIERS = (settle.VILLAGE, settle.TOWN)
-STREET, HALF = 2, (2.5, 4.0, 2.5)  # as roads.KINDS
+TIERS = (settle.VILLAGE, settle.TOWN, settle.CITY)
+STREET, HALF = 2, (2.5, 4.0, 2.5, 4.0)  # as roads.KINDS
 # Of the ordinary lots, m: width along the street, the house's own width and depth, from the street's edge to the house, room behind it; share of
 # houses with a second floor; metres of a lane at most.
 FORM = {
@@ -39,10 +41,12 @@ WINDOW = 1950.0  # m looked at to each side of it
 CELL = 10.0  # m between the samples of that
 STEEP, STEEP_MINE = 0.16, 0.22  # ground nobody builds on
 DROP = 1.8  # m of foot under a house at most (more for mines)
+DROPS = {BLOCK: 3.0, DEPOT: 2.6}  # and under the large ones
 OVER_SEA, OVER_WATER = 3.0, 1.5  # m
 PLAIN = 2.0  # cells of 240 m from water in which the ground must lie OVER_WATER over it
 GORGE, WALL, COURSE = 15.0, 0.35, 360.0  # the blocks cut a river down to its level: no village where the ground lies GORGE m over it, and WALL more for
 #                                       each m beyond COURSE m from the middle of its 240 m cell, as far as the valley's walls may come
+ROOM, UNTOUCHED = 50.0, 1.0  # m from a river as it will run, and from ground its valley changes by more than UNTOUCHED m
 LANES_APART = 75.0  # m
 TRIES, ELSEWHERE, ENOUGH = 5, 250.0, 0.7  # middles tried, m apart; the first with this share of its houses is taken, else the one with most
 ACCESS = 5000.0  # m from a village that is on no road to the one its own joins, straight
@@ -53,6 +57,9 @@ RIM = 300.0  # m from the region's border
 
 
 def houses(people: int, tier: str) -> int:
+    if tier == settle.CITY:
+        from .cityplan import buildings
+        return buildings(people)
     return int(np.clip(round(6.0 * (people / 100.0) ** 0.75), 5, MOST[tier]))
 
 
@@ -84,11 +91,66 @@ def _outline(c):
 
 def _far(places, x, z):
     """m from each of a grid of places to the nearest of a few."""
-    return np.sqrt(np.min([(x - a) ** 2 + (z - b) ** 2 for a, b in places], axis=0))
+    return cKDTree(places).query(np.column_stack([x.ravel(), z.ravel()]))[0].reshape(x.shape)
 
 
 def _along(p):
     return np.r_[0.0, np.cumsum(np.hypot(*np.diff(p[:, :2], axis=0).T))]
+
+
+class Waters:
+    """Where the rivers will run in the blocks of a region. Its plan holds them to the blocks' edges only: inside, each block looks for the course on its
+    own 30 m ground, up to a kilometre from the plan's cells. The same is done here on the survey, which finds nearly the same courses."""
+
+    def __init__(self, layout, plans, u: int, v: int, ground, around: int):
+        self.layout, self.plans, self.at, self.ground = layout, plans, (u, v), ground
+        self.i0, self.j0 = (D.region_start(k) * D.CELL + 0.5 - 2.0 * around for k in (u, v))
+        self.made: dict = {}
+        self.gates: dict = {}
+        try:
+            self.edges = {k: plans.edge(*e) for k, e in D.region_edges(u, v).items()}
+        except (AttributeError, OSError, ValueError):
+            self.edges = {None: None}
+
+    def get(self, key):
+        return self.gates.get(key)
+
+    def put(self, key, t, level):
+        return self.gates.setdefault(key, (t, level))
+
+    def block(self, bi: int, bj: int):
+        """(water's level per sample, NaN on dry ground; how much the rivers change the ground), final m, or None."""
+        if (bi, bj) not in self.made:
+            self.made[bi, bj] = self._make(bi, bj)
+        return self.made[bi, bj]
+
+    def _make(self, bi, bj):
+        m, r, c = valleys.M, D.block_start(bi), D.block_start(bj)
+        if any(e is None for e in self.edges.values()) or (D.region_of(bi), D.region_of(bj)) != self.at:
+            return None
+        cells = self.plans.ground_window(r - m, r + D.SIDE + m, c - m, c + D.SIDE + m)
+        if cells is None:
+            return None
+        s = self.layout.s
+        i, j = np.meshgrid((bi * SIDE - SIDE // 2 + np.arange(SIDE + 1.0) - self.i0) / 2.0, (bj * SIDE - SIDE // 2 + np.arange(SIDE + 1.0) - self.j0) / 2.0, indexing="ij")
+        h = (ndimage.map_coordinates(self.ground, [i, j], order=1, mode="nearest") / s.vertical_exaggeration).astype(np.float32)
+        plan = valleys.block_plan(self.plans.region(*self.at), self.edges, cells, bi, bj, s.river_size, self.layout.spacing)
+        out = valleys.carve(h, plan, self, self.layout.spacing, self.layout.seed)
+        water = np.where(np.isfinite(out["lakes"]), out["lakes"], out["rivers"])
+        return (water * s.vertical_exaggeration).astype(np.float32), ((out["height"] - h) * s.vertical_exaggeration).astype(np.float32)
+
+    def around(self, x, z):
+        """The same at a grid of places, and where it is known."""
+        i, j = np.rint(-z / self.layout.spacing).astype(int) + SIDE // 2, np.rint(x / self.layout.spacing).astype(int) + SIDE // 2
+        bi, bj = i // SIDE, j // SIDE
+        water, change, known = np.full(x.shape, np.nan), np.zeros(x.shape), np.zeros(x.shape, bool)
+        for a in range(int(bi.min()), int(bi.max()) + 1):
+            for b in range(int(bj.min()), int(bj.max()) + 1):
+                at = (bi == a) & (bj == b)
+                made = self.block(a, b) if at.any() else None
+                if made is not None:
+                    water[at], change[at], known[at] = made[0][i[at] - a * SIDE, j[at] - b * SIDE], made[1][i[at] - a * SIDE, j[at] - b * SIDE], True
+        return water, change, known
 
 
 class _Site:
@@ -109,9 +171,21 @@ class _Site:
         river, still, far, level, deep, course = wet
         self.water = (self.g < 0.5) | still[ci, cj]  # sea and lakes
         limit = STEEP_MINE if place["function"] in ("mining", "quarrying") else STEEP
-        bad = (self.g < OVER_SEA) | still[ci, cj] | ndimage.binary_dilation(river[ci, cj], iterations=2) | (self.slope > limit)
-        bad |= (far[ci, cj] <= PLAIN) & (self.g < level[ci, cj] + OVER_WATER)
-        bad |= self.g > course[ci, cj] + GORGE + WALL * np.maximum(deep[ci, cj] * D.CELL * L.spacing - COURSE * L.big, 0.0)
+        bad = (self.g < OVER_SEA) | still[ci, cj] | (self.slope > limit)
+        by = ndimage.binary_dilation(river[ci, cj], iterations=2) | ((far[ci, cj] <= PLAIN) & (self.g < level[ci, cj] + OVER_WATER))
+        by |= self.g > course[ci, cj] + GORGE + WALL * np.maximum(deep[ci, cj] * D.CELL * L.spacing - COURSE * L.big, 0.0)
+        if L.waters is not None:
+            water, change, known = L.waters.around(x, z)
+            wet = np.isfinite(water)
+            near = np.zeros(x.shape, bool)
+            if wet.any():
+                off, (a, b) = ndimage.distance_transform_edt(~wet, return_indices=True)
+                near = (off * CELL < ROOM) | ((off * CELL < 240.0) & (self.g < water[a, b] + OVER_WATER))
+            if (np.abs(change) > UNTOUCHED).any():
+                near |= ndimage.distance_transform_edt(np.abs(change) <= UNTOUCHED) * CELL < 0.6 * ROOM
+            by = np.where(known, near, by)
+        self.brook = by & ~bad  # only a river is in the way
+        bad |= by
         bad |= np.minimum(np.minimum(i, j), L.n - 1 - np.maximum(i, j)) * L.m < RIM * L.big
         for f in L.fields:
             if (f["x"] - place["x"]) ** 2 + (f["z"] - place["z"]) ** 2 > (WINDOW * 1.5 + f["length"]) ** 2:
@@ -158,6 +232,7 @@ class _Village:
         self.streets: list = []  # (road's index, m along it nearest to the middle, m from the middle to there, m of it to each side)
         self.lots: list = []  # dicts
         self.own: list = []  # roads made for it
+        self.bases = None  # the roads it may stand on (None: any)
         self.joined = True  # to the region's roads
         self.goal = None  # the shore or the hillside it lives on
         self.kept = [k for k, r in enumerate(L.roads) if (np.hypot(r["p"][:, 0] - place["x"], r["p"][:, 1] - place["z"]) < 1.5 * WINDOW).any()]
@@ -194,7 +269,7 @@ class _Village:
         elif function in ("mining", "quarrying"):
             look = s.nearest(s.slope > 0.3)
         best = None
-        for k in self.kept:
+        for k in self.kept if self.bases is None else self.bases:
             q = self.L.roads[k]["p"]
             d = np.hypot(q[:, 0] - here[0], q[:, 1] - here[1])
             ends = np.minimum(_along(q), _along(q)[-1] - _along(q))
@@ -254,7 +329,7 @@ class _Village:
         for end in (0, -1):
             a = L.roads[own]["p"][end, :2]
             for k, r in enumerate(L.roads):
-                if r["kind"] == STREET:
+                if r["kind"] >= STREET:
                     continue
                 q = r["p"]
                 i, j = L.sample(q[:, 0], q[:, 1])
@@ -557,12 +632,12 @@ class _Village:
         most = DROP * (1.4 if self.p["function"] in ("mining", "quarrying") else 1.0)
         rows = []
         for t in self.lots:
-            for h in t["houses"]:
+            for h in t.get("houses", ()):
                 a, b = np.meshgrid(np.linspace(-0.5, 0.5, 5) * h["w"], np.linspace(-0.5, 0.5, 5) * h["d"])
                 xs = h["at"][0] + a * h["in"][1] + b * h["in"][0]
                 zs = h["at"][1] - a * h["in"][0] + b * h["in"][1]
                 y = surface(s, -zs / m - i0, xs / m - j0)
-                if y.max() - y.min() > most:
+                if y.max() - y.min() > DROPS.get(h["kind"], most):
                     continue
                 rows.append((h["at"][0] - self.at[0], h["at"][1] - self.at[1], float(np.arctan2(*h["in"])), h["w"], h["d"], y.max() + 0.2, y.min(),
                              h["floors"], h["kind"], h["seed"], t["w"], t["d"]))
@@ -605,12 +680,13 @@ def lay(L, plan: dict, vertical: float, nearest) -> list:
     for part in (np.s_[:-1, :-1], np.s_[:-1, 1:], np.s_[1:, :-1], np.s_[1:, 1:]):
         river[part] |= cut
     wet = river, still, far, level, deep, course
+    from .cityplan import City
     out, none, short, alone = [], [], 0, 0
     for p in sorted(places, key=lambda p: (-p["people"], p["square"])):
         site = _Site(L, p, wet, [q["houses"][:, :2] + np.array([q["x"], q["z"]]) for q in out])
         best, tried, first, want = None, [], len(L.roads), houses(p["people"], p["tier"])
         for _ in range(TRIES):
-            v = _Village(L, p, site, nearest, tried)
+            v = (City if p["tier"] == settle.CITY else _Village)(L, p, site, nearest, tried)
             if not v.anchor():
                 break
             tried.append(v.at)
