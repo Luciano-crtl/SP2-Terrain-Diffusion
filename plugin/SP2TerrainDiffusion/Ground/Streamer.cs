@@ -229,6 +229,8 @@ namespace SP2TerrainDiffusion.Ground
         public int Finest => finest;
         public int Wanted => desired.Count;
         public int Building => preparing.Count + ready.Count;
+        // Everything wanted at 30 m or finer is drawn as it should be (coarser ground far away may still be missing).
+        public bool Settled => Building == 0 && readAgain.Count == 0 && desired.Count > 0 && desired.All(n => n.L > 0 || shown.ContainsKey(n) && !rebuild.Contains(n));
         public int MissingBlocks { get; private set; }     // still to come from the generator: 15 km blocks of 30 m ground,
         public int MissingLow { get; private set; }        // their low-resolution grids,
         public int MissingFine { get; private set; }       // pieces of 7.5 m ground

@@ -30,10 +30,14 @@ namespace SP2TerrainDiffusion.Diagnostics
         private static readonly bool villagesOnly = Environment.GetCommandLineArgs().Contains("-td-villages");
         private static readonly bool roadsOnly = Environment.GetCommandLineArgs().Contains("-td-roads");
         private static readonly bool coarse = Environment.GetCommandLineArgs().Contains("-td-coarse");      // roads: on coarser ground too
+        private static readonly bool cost = Environment.GetCommandLineArgs().Contains("-td-cost");   // villages: the frame time without boxes, roads and trees too
         private static IEnumerator<object> run;
         private static float resumeAt, deadline;
         private static Func<bool> until;
         private static bool started, finished, timedOut;
+        private static string waiting = "", part = "start of the game";
+        private static float seen, worked;   // the last look at the clock, and the part of the time since that the test itself took
+        private static readonly Dictionary<string, float> spent = new Dictionary<string, float>(), parts = new Dictionary<string, float>(), both = new Dictionary<string, float>();
         private static string folder;
         private static Camera eye;
         private static RenderTexture picture;
@@ -58,6 +62,11 @@ namespace SP2TerrainDiffusion.Diagnostics
                 Finish("gave up after " + GiveUpAfter + " s");
                 return;
             }
+            float clock = Time.realtimeSinceStartup;
+            string teleport = Teleport.Pending ? new string(Teleport.Status.Where(c => !char.IsDigit(c)).ToArray()).Replace(" ( s)", "") : null;
+            Spend(until != null ? teleport ?? waiting : "fixed pauses", Mathf.Max(clock - seen - worked, 0f));
+            seen = clock;
+            worked = 0f;
             float now = Time.unscaledTime;
             if (now < resumeAt) return;
             try
@@ -68,7 +77,11 @@ namespace SP2TerrainDiffusion.Diagnostics
                     if (!timedOut && !until()) return;
                     until = null;
                 }
-                if (!run.MoveNext())
+                float before = Time.realtimeSinceStartup;
+                bool more = run.MoveNext();
+                worked = Time.realtimeSinceStartup - before;
+                Spend("the test's own rays, boxes and pictures", worked);
+                if (!more)
                 {
                     Finish("complete");
                     return;
@@ -82,16 +95,50 @@ namespace SP2TerrainDiffusion.Diagnostics
             }
         }
 
-        private static object For(float limit, Func<bool> condition)
+        private static object For(float limit, Func<bool> condition, string what = null, [System.Runtime.CompilerServices.CallerLineNumber] int line = 0)
         {
             until = condition;
+            waiting = what ?? "a wait (line " + line + ")";
             deadline = Time.unscaledTime + limit;
             return null;
         }
 
+        // Until the ground near is as fine as it will be, for this many seconds on end (TerrainSR brings its own piece by piece: longer).
+        private static object Settled(float still)
+        {
+            if (TdFlight.World != null && TdFlight.World.UsesFineGround) still += 4f;
+            float since = -1f;
+            return For(45f, () =>
+            {
+                if (TdFlight.Ground == null || !TdFlight.Ground.Settled || Roads.Busy) since = -1f;
+                else if (since < 0f) since = Time.unscaledTime;
+                return since >= 0f && Time.unscaledTime - since >= still;
+            }, "the ground to settle");
+        }
+
+        // Where the test's own time goes: what it waited for, and in which part of it.
+        private static void Spend(string what, float seconds)
+        {
+            Add(spent, what, seconds);
+            Add(parts, part, seconds);
+            Add(both, part + ": " + what, seconds);
+        }
+
+        private static void Add(Dictionary<string, float> to, string key, float seconds)
+        {
+            to.TryGetValue(key, out float before);
+            to[key] = before + seconds;
+        }
+
+        private static string Longest(Dictionary<string, float> of, int most) =>
+            string.Join("; ", of.OrderByDescending(k => k.Value).Take(most).Where(k => k.Value >= 0.5f).Select(k => k.Key + " " + N(k.Value) + " s"));
+
         private static void Finish(string how)
         {
             finished = true;
+            Log.Info("[AUTO] time by what it waited for: " + Longest(spent, 20));
+            Log.Info("[AUTO] time by part: " + Longest(parts, 20));
+            Log.Info("[AUTO] longest of all: " + Longest(both, 25));
             Log.Info("[AUTO] end: " + how + ", " + N(Time.realtimeSinceStartup) + " s since the start of the game");
             Application.Quit();
         }
@@ -109,27 +156,30 @@ namespace SP2TerrainDiffusion.Diagnostics
         {
             yield return For(180f, () => UnityEngine.SceneManagement.SceneManager.GetActiveScene().name == "MainMenu" && Assets.Scripts.Game.Instance != null);
             if (timedOut) throw new TimeoutException("no main menu");
-            yield return 8f;
+            yield return 3f;
             WorldDefinition world = WorldStore.Current;
             if (world == null) throw new InvalidOperationException("no world is selected");
+            part = "loading the flight";
             Log.Info("[AUTO] flying into " + world.Name + " (" + world.Mode + ")");
             WorldSession.LaunchFlight();
-            yield return For(240f, Ready);
+            yield return For(240f, Ready, "the player");
             if (timedOut) throw new TimeoutException("the flight is not ready: player " + (Player != null) + ", ground " + (TdFlight.Field != null) + ", camera " + (Camera.main != null));
-            yield return 10f;
+            yield return Settled(3f);
 
+            part = "the first teleport";
             SpawnInfo spawn = new TdMap(world).Spawn;
             if (spawn == null) throw new InvalidOperationException("the world has no start point");
             Vector3 at = new TdMap(world).StartPoint;
             Teleport.Request(at.x, at.z, Teleport.Kind.Ground);
-            yield return For(300f, () => !Teleport.Pending);
+            yield return For(300f, () => !Teleport.Pending, "the teleport");
             if (timedOut) throw new TimeoutException("the teleport: " + Teleport.Status);
-            yield return For(60f, Ready);
-            yield return 15f;
+            yield return For(60f, Ready, "the player");
+            yield return Settled(3f);
             FlightScenePlayer player = Player;
             Log.Info("[AUTO] player at " + P(player.GlobalPosition) + ", aircraft " + (player.Aircraft != null ? "yes" : "NO") + ", " + Teleport.Status);
             if (Mathf.Abs(player.GlobalPosition.x - at.x) > 2000f) throw new InvalidOperationException("the teleport did not work");
             foreach (object o in FrameTime("before the pieces")) yield return o;
+            part = "looking for places";
 
             if (villagesOnly)
             {
@@ -232,9 +282,10 @@ namespace SP2TerrainDiffusion.Diagnostics
             {
                 worst = Mathf.Max(worst, Time.unscaledDeltaTime);
                 return false;
-            });
+            }, "measuring the frame time");
             float each = (Time.unscaledTime - t) / Mathf.Max(1, Time.frameCount - from);
-            Log.Info("[AUTO] frame time " + what + ": " + N(each * 1000f) + " ms (" + N(1f / each) + " FPS), worst " + N(worst * 1000f) + " ms");
+            Log.Info("[AUTO] frame time " + what + ": " + N(each * 1000f) + " ms (" + N(1f / each) + " FPS), worst " + N(worst * 1000f) + " ms" +
+                     (TdFlight.Trees != null ? "; " + TdFlight.Trees.Trees + " trees so far, " + TdFlight.Trees.Waiting + " squares being planted" : ""));
         }
 
         // What an aircraft would hit: rays from above, and level ones 1.5 m over the slab from the front.
@@ -372,7 +423,7 @@ namespace SP2TerrainDiffusion.Diagnostics
         {
             PieceShow.GoToRunway();
             yield return 2f;
-            yield return For(30f, Ready);
+            yield return For(30f, Ready, "the player");
             yield return 8f;
             FlightScenePlayer player = Player;
             AircraftScript craft = player.Aircraft;
@@ -419,7 +470,7 @@ namespace SP2TerrainDiffusion.Diagnostics
                 Log.Warn("[AUTO] NO ROADS arrived: " + Roads.Status);
                 yield break;
             }
-            yield return 20f;   // blocks levelled only now are read again
+            yield return Settled(6f);   // blocks levelled only now are read again
             RoadNet net = Roads.Net;
             Vector3 here = Player.GlobalPosition;
             string blocks = System.IO.Path.Combine(WorldStore.FolderOf(TdFlight.World.Id), "blocks");
@@ -455,7 +506,7 @@ namespace SP2TerrainDiffusion.Diagnostics
                 Log.Warn("[AUTO] NO VILLAGES arrived: " + Roads.Status);
                 yield break;
             }
-            yield return 25f;   // blocks levelled only now are read again
+            yield return Settled(6f);   // blocks levelled only now are read again
             Vector3 here = Player.GlobalPosition;
             string blocks = System.IO.Path.Combine(WorldStore.FolderOf(TdFlight.World.Id), "blocks");
             Func<Villages.Place, bool> disk = v =>
@@ -473,13 +524,14 @@ namespace SP2TerrainDiffusion.Diagnostics
         private static IEnumerable<object> Stroll(Villages.Place v, int visit)
         {
             string tag = "v" + visit + "-" + (v.City ? "city" : v.Function) + "-";
+            part = v.Name;
             float vx = (float)v.X, vz = (float)v.Z;
             Teleport.Request(vx, vz, Teleport.Kind.Ground);
-            yield return For(300f, () => !Teleport.Pending);
-            yield return For(60f, Ready);
-            yield return For(60f, () => Roads.Standing().Count > 0 && !Roads.Busy);
+            yield return For(300f, () => !Teleport.Pending, "the teleport");
+            yield return For(60f, Ready, "the player");
+            yield return For(60f, () => Roads.Standing().Count > 0 && !Roads.Busy, "the roads");
             string slow = timedOut ? "; NO STREETS STAND" : "";
-            yield return 15f;    // finer ground
+            yield return Settled(3f);    // finer ground
             FlightSceneScript.Instance.Environment.TimeOfDay = 10.5f;
             yield return 3f;
             Vector3 offset = GameWorld.Instance.FloatingOriginOffset;
@@ -535,7 +587,7 @@ namespace SP2TerrainDiffusion.Diagnostics
             Shoot(tag + "4-street-back", spot(45f, 0f, 3f), spot(-30f, 0f, 1f));
             yield return null;
             Measure(tag + "a", spot);
-            yield return For(60f, () => TdFlight.Trees != null && TdFlight.Trees.Waiting == 0);
+            yield return For(60f, () => TdFlight.Trees != null && TdFlight.Trees.Waiting == 0, "the trees");
             foreach (Vector3 from in new[] { spot(-0.9f * wide, -0.4f * wide, 0.45f * wide), spot(-1500f, 0f, 350f) })
             {
                 UnityEngine.Events.UnityAction hold = () =>
@@ -553,7 +605,7 @@ namespace SP2TerrainDiffusion.Diagnostics
             }
             foreach (object o in FrameTime("in " + v.Name)) yield return o;
             UnityEngine.Object.Destroy(boxes);
-            if (visit == 1 || visit == 5)    // what it goes to
+            if (cost && (visit == 1 || visit == 5))    // what it goes to
             {
                 yield return 1f;
                 foreach (object o in FrameTime("in " + v.Name + " without the test's boxes")) yield return o;
@@ -561,7 +613,7 @@ namespace SP2TerrainDiffusion.Diagnostics
                 yield return 3f;
                 foreach (object o in FrameTime("in " + v.Name + " without boxes and roads")) yield return o;
                 TdConfig.RoadsEnabled.Value = true;
-                yield return For(60f, () => Roads.Standing().Count > 0 && !Roads.Busy);
+                yield return For(60f, () => Roads.Standing().Count > 0 && !Roads.Busy, "the roads");
                 bool trees = TdConfig.TreesEnabled.Value;
                 TdConfig.TreesEnabled.Value = false;
                 yield return 3f;
@@ -578,11 +630,11 @@ namespace SP2TerrainDiffusion.Diagnostics
             RoadNet.Way way = net.Ways[c.Way];
             string tag = "r" + visit + (way.Main ? "-main-" : "-country-");
             Teleport.Request(c.X, c.Z, Teleport.Kind.Ground);
-            yield return For(300f, () => !Teleport.Pending);
-            yield return For(60f, Ready);
+            yield return For(300f, () => !Teleport.Pending, "the teleport");
+            yield return For(60f, Ready, "the player");
             yield return For(60f, () => Roads.Standing().Any(s => s.Key.Way == c.Way && s.Key.Index == c.Index) && !Roads.Busy);
             string slow = timedOut ? "; THE STRETCH IS NOT THERE" : "";
-            yield return 15f;    // finer ground
+            yield return Settled(3f);    // finer ground
             FlightSceneScript.Instance.Environment.TimeOfDay = 10.5f;
             yield return 3f;
             List<KeyValuePair<RoadNet.Chunk, RoadMesh>> standing = Roads.Standing();
@@ -682,25 +734,25 @@ namespace SP2TerrainDiffusion.Diagnostics
             {
                 Presets.Apply(0);
                 yield return 5f;
-                yield return For(60f, () => !Roads.Busy);
-                yield return 15f;
+                yield return For(60f, () => !Roads.Busy, "the roads");
+                yield return Settled(3f);
                 Measure(tag + "b-low", spot);
                 yield return null;
                 TdConfig.SplitDistancesKm.Value = "2,5,12";
                 yield return 5f;
-                yield return For(60f, () => !Roads.Busy);
-                yield return 15f;
+                yield return For(60f, () => !Roads.Busy, "the roads");
+                yield return Settled(3f);
                 Measure(tag + "c-2km", spot);
                 yield return null;
                 Presets.Apply(Presets.Medium);
                 yield return 5f;
-                yield return For(60f, () => !Roads.Busy);
+                yield return For(60f, () => !Roads.Busy, "the roads");
                 yield return 12f;
             }
             Vector3 way3 = new Vector3(ax, 0f, az);
             Teleport.PutDown(new Vector3((float)mx, top, (float)mz), heading);
             yield return 2f;
-            yield return For(30f, Ready);
+            yield return For(30f, Ready, "the player");
             yield return 8f;
             Vector3 p = Player.GlobalPosition;
             Log.Info("[AUTO] set down on the road: " + N2(p.y - top) + " m over it, " + N2(Player.Velocity.magnitude) + " m/s, " + N(new Vector2(p.x - (float)mx, p.z - (float)mz).magnitude) + " m from its place");
@@ -717,7 +769,7 @@ namespace SP2TerrainDiffusion.Diagnostics
             Log.Info("[AUTO] roads on again: " + Roads.Status);
             Teleport.PutDown(new Vector3((float)mx, top, (float)mz), heading);
             yield return 2f;
-            yield return For(30f, Ready);
+            yield return For(30f, Ready, "the player");
             yield return 6f;
             AircraftScript craft = Player.Aircraft;
             if (craft == null) Log.Warn("[AUTO] no aircraft: no rolling test");
@@ -778,19 +830,19 @@ namespace SP2TerrainDiffusion.Diagnostics
                 yield break;
             }
             Teleport.Request(back, true, Teleport.Kind.Approach);
-            yield return For(60f, () => !Teleport.Pending);
+            yield return For(60f, () => !Teleport.Pending, "the teleport");
             yield return 1f;
             Log.Info("[AUTO] approach to " + back.Name + ": " + Teleport.Status + "; at " + N(Player.GlobalPosition.y - back.HeightAt(back.X, back.Z)) + " m over the runway, " +
                      N(back.Distance(Player.GlobalPosition.x, Player.GlobalPosition.z)) + " m away, " + N(Player.Velocity.magnitude) + " m/s");
             ScreenCapture.CaptureScreenshot(System.IO.Path.Combine(folder, "98-approach.png"));
             yield return 2f;
             Teleport.Request(new TdMap(TdFlight.World).StartPoint.x, new TdMap(TdFlight.World).StartPoint.z, Teleport.Kind.Ground);
-            yield return For(60f, () => !Teleport.Pending);
-            yield return For(60f, Ready);
-            yield return 15f;
+            yield return For(60f, () => !Teleport.Pending, "the teleport");
+            yield return For(60f, Ready, "the player");
+            yield return Settled(3f);
             Assets.Scripts.Flight.PositionUtility.TeleportPlayer(new Assets.Scripts.Flight.StartLocations.StartLocation(to));
             yield return 1f;
-            yield return For(60f, Ready);
+            yield return For(60f, Ready, "the player");
             yield return 5f;
             Vector3 p = Player.GlobalPosition;
             Log.Info("[AUTO] by the game's own start " + (places.Contains(to) ? "(listed) " : "(not listed, hybrid world) ") + "to " + to.DisplayName + ": " + N2(p.y - back.HeightAt(p.x, p.z)) + " m over its plane, " + N(back.Distance(p.x, p.z)) + " m off its middle line, pavement " +
@@ -803,9 +855,9 @@ namespace SP2TerrainDiffusion.Diagnostics
             float half = 0.5f * f.Length;
             bool along = (f.Free & 1) != 0;
             Teleport.Request(f, along, Teleport.Kind.Runway);
-            yield return For(300f, () => !Teleport.Pending);
+            yield return For(300f, () => !Teleport.Pending, "the teleport");
             string slow = timedOut ? "NOT READY, " : "";
-            yield return For(60f, Ready);
+            yield return For(60f, Ready, "the player");
             yield return For(90f, () => Airports.IsBuilt(f));
             Log.Info("[AUTO] airport " + f.Name + " (" + f.Kind + ", " + N(f.Length) + " x " + N(f.Width) + " m, heading " + N(f.Heading) + ", grade " + (f.Grade * 100f).ToString("0.0", CultureInfo.InvariantCulture) +
                      " %): " + slow + Teleport.Status + (timedOut ? "NOT BUILT; " : "built; ") + Airports.Status);
@@ -817,7 +869,7 @@ namespace SP2TerrainDiffusion.Diagnostics
             yield return 1f;
             Vector3 p = Player.GlobalPosition;
             Log.Info("[AUTO] set down: " + N2(p.y - f.HeightAt(p.x, p.z) - PavementMesh.Top) + " m over the pavement, " + N(f.Distance(p.x, p.z)) + " m off its middle line, speed " + N2(Player.Velocity.magnitude) + " m/s");
-            yield return For(60f, () => TdFlight.Trees != null && TdFlight.Trees.Waiting == 0);
+            yield return For(60f, () => TdFlight.Trees != null && TdFlight.Trees.Waiting == 0, "the trees");
             if (TdFlight.Trees != null) Log.Info("[AUTO] trees: " + TdFlight.Trees.Check(f));
             stage = new GameObject("SP2TD test axes").transform;   // x along the runway, z away from the apron's other side
             stage.SetParent(TdFlight.Root.transform, false);
@@ -908,7 +960,7 @@ namespace SP2TerrainDiffusion.Diagnostics
                 // Off the runway's edge onto the grass, over the ramp.
                 Teleport.PutDown(On(f, 0.25f * f.Length, 0f), f.Heading - 90f * f.Side);
                 yield return 2f;
-                yield return For(30f, Ready);
+                yield return For(30f, Ready, "the player");
                 yield return 6f;
                 craft = Player.Aircraft;
                 Vector3 away = new Vector3(f.Along.y, 0f, -f.Along.x) * -f.Side;

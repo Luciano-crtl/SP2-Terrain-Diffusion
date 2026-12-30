@@ -853,7 +853,11 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   - Medido: 5 cidades com 647, 1088, 1505, 1300 e 87 prédios (Moorheim, em montanha); 26–49 s por região (antes ~20 s), na thread de menor prioridade. Ruas: 0 pontos sob o chão, degraus <= 7 cm; blocos vizinhos iguais.
   - Sobra: em alguns blocos 10–17 % do rio real fica a mais de 150 m do previsto; Nimitinga tem um prédio à beira de um canal (62973, −19541); Langaldal tem 21 casas com o chão até 2,5 m acima do planejado (a
     C6b deve usar o chão real e tirar as impossíveis); com TerrainSR um vão de 3,3 m sob uma rua de Skogaset; ruas de até 26 % em trechos curtos.
-  - Autoteste: `tools/autotest.sh c2-test -td-villages`.
+  - FPS sem TerrainSR (árvores a 10 km, 300/ha): 31–66 na cidade e 21–69 nas vilas entre rodadas iguais; com TerrainSR 17–55. As ruas custam ~1 ms por quadro (2 com TerrainSR), as árvores 3–8 ms. As medidas pegam as
+    árvores ainda sendo plantadas (levam mais de 1 min a 10 km). A causa da variação não está provada; o gerador trabalhando ao fundo é só parte dela.
+  - Mundo salvo com TerrainSR: quando o plano de uma região chega, as unidades de 7,5 m já salvas são refeitas de uma vez e os pedidos novos esperam (~42 s medidos), uma vez por região.
+  - Autoteste: `tools/autotest.sh c2-test -td-villages` (~3,5 min; com TerrainSR ~5,5; `-td-cost` = FPS sem ruas e sem árvores). As linhas `[AUTO] time by ...` dizem onde o tempo dele vai. Esperar por `Settled`
+    (chão pronto), não por pausas fixas.
 - Autoteste no jogo (`Diagnostics/AutoTest`, só com `-td-autotest`; desligado de outro modo): `tools/autotest.sh [mundo]` abre o SP2_ALT, voa, teleporta ao início do mundo, monta o mostruário,
   fotografa, mede (`[AUTO]`) e fecha o jogo em ~3 min; liga `LoadOnStart` do ScriptEngine só durante o teste e devolve tudo. Usa o mundo `c2-test` (cópia do New World 1). Abre na tela do usuário:
   pedir antes. Etapas novas: acrescentar passos em `Steps`.
