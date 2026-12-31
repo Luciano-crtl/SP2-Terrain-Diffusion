@@ -908,7 +908,7 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
     com o jogo aberto, uma vez, na thread de menor prioridade.
   - Logs: `[LIGHTS] night falls: windows go dark one by one from ...`.
   - `server/tools/game_prefabs.py` = lista e fotografa os modelos dos prefabs do jogo (84 peças em `GamePieces`; as que sobraram estão no plano da C6e em `docs/CIVILIZATION.md`).
-- C6e instalações, rodovias grandes, túneis e ferrovias (31/12/2026): **lugares, trevos e túneis vistos no jogo pelo autoteste; ferrovias, pilhas de contêineres e vertedouro ainda não**. Servidor 0.33.0, API 22, `GENERATOR` igual; `store.VERSION` 6, `roads.VERSION` 9 (= `RoadNet.cs`), `villages.VERSION` 9 (= `Villages.cs`),
+- C6e instalações, rodovias grandes, túneis e ferrovias (31/12/2026): **testado no jogo pelo autoteste, sem e com TerrainSR** (não vistos: o controle "Railways" no menu e as cores novas do mapa). Servidor 0.33.0, API 22, `GENERATOR` igual; `store.VERSION` 6, `roads.VERSION` 9 (= `RoadNet.cs`), `villages.VERSION` 9 (= `Villages.cs`),
   `FINE_VERSION` "6". Sem pessoas, carros, trens nem aviões. Mundo: controle "Railways" (`RailDensity` 0–2). Testes: `test_sites`, `test_dams`,
   `test_junctions`, `test_rails`.
   - Lugares: `sp2td/civ/sites.py` (`choose` na escolha da região por recurso; `lay` depois de estradas e vilas): usina nuclear e a carvão, refinaria, porto, mina a céu aberto, petróleo, eólica, solar, observatório, faróis, torres de vigia,
@@ -924,6 +924,13 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
     linha nova. `bores(..., over)`: a boca de um túnel nunca fica debaixo de uma estrada que passa por cima.
   - Plugin das ferrovias: `RailMesh.cs` (parte do `RoadMesh`: brita, dormentes, trilhos; só perto, com `[Streets] PostsKm`; `Way.Beside` = trilhos ao lado, sem mureta entre eles), `RailArt.cs` (texturas por código, dormentes com o material do jogo). Pátios a mais de 60 m de rios (`_Tracks.brook`): um riacho no lote
     tirava as peças. Passagem de nível = a estrada é cortada em `RoadNet.Cross` e as pontas ficam na linha do meio dos trilhos.
+  - Água (31/12/2026, visto no jogo): o jogo deixa o nosso relevo fora dos dados de profundidade do Crest, então ondas de mar corriam sobre rios de meio metro e sobre os campos ao lado, e o nível pintado sob terra
+    seca (0,3–2 m abaixo do chão até 1,2 km da água) aparecia em montanhas distantes. `CrestWater.UseGround` liga `DepthLod.IncludeTerrainHeight` (`[Water] CalmShallows`) e enfraquece a espuma de praia perto de
+    água elevada (`ShoreFoamDepth`, `ShoreFoam`: sem isso os rios ficam com margens brancas); `LevelSink` baixa o nível sob terra seca com a distância da água (`SinkPerKm` 40, até 60 m), só no que vai para o Crest: os
+    arquivos, `LevelAt` e `RoadWater` não mudam. Em 68 blocos nenhuma margem se moveu; terra seca a menos de 1 m do nível: 122 -> 37 km². Custo: até 0,4 ms por quadro no porto com TerrainSR.
+  - Medido no jogo: ~60 mil raios em trilhos e estradas, 4 acharam chão por cima (até 14 cm, com TerrainSR), nenhum buraco. FPS sem / com TerrainSR: porto 67 / 42–54, barragem - / 59, trevo 75, usina solar 74, nuclear 62.
+    Os `PROBLEM` de 6–12 cm nos pátios de aeroporto são a rampa de 3 m com que a estrada de acesso acaba, não um degrau.
+  - Pátio de carga perto de rio: uma regra que o afastava da água foi testada e tirada (deixava a região (0,0) sem ferrovia).
   - `villages.Waters` só usa o levantamento dentro da região (`rim`): fora dela falta parte e o rio nascia num chão a zero, o que cavava desfiladeiros falsos de até 100 m no plano.
   - Um plugin com outra `Version` que os arquivos do servidor espera as estradas para sempre: depois de mudar a versão, fechar e reabrir o jogo.
   - Autoteste: `-td-look=nome,x,z,raio[,rumo,altura];...` fotografa qualquer lugar (nome começando com `tube` = túnel, `rail` = ferrovia mais próxima, com raios); `-td-cost` = FPS sem cada parte.
