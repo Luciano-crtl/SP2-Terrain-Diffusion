@@ -206,7 +206,10 @@ Pista, prédios, luzes, locais de decolagem, mapa e teleporte.
 - **C6a, traçado das cidades grandes:** malha de ruas largas que segue a estrada principal e o relevo, com pontes sobre rios estreitos. Centro com prédios altos, depois fileiras de 2 a 5 andares, casas na
   borda, galpões na saída (do lado do aeroporto, quando há). Só entram ruas ligadas à malha. Onde não cabe, a cidade fica pequena: Moorheim, num fiorde, tem 94 prédios.
 - Os rios são previstos como os blocos vão desenhá-los (a escavação dos blocos roda no chão de 60 m), porque dentro do bloco o curso real se afasta até 1 km das células do plano.
-- **C6b:** casas e prédios no jogo. **C6c:** campos em volta das vilas. **C6d:** luzes à noite, peças de cada função, controle "Villages" liberado, predefinições.
+- **C6b, casas e prédios no jogo:** malhas próprias com as texturas de prédio do jogo, juntas por quadrado de 240 m. Até 1,5 km têm janelas, portas, degraus, sombra e colisão; até 6 km são formas simples
+  da mesma cor. O estilo segue o clima e a função da vila. O piso fica 20 cm acima do chão mais alto sob a casa, com uma base até o mais baixo; onde o desnível é grande demais ou há água, a casa não
+  aparece. A colisão de um prédio espera o avião sair de cima dele.
+- **C6c:** campos em volta das vilas. **C6d:** luzes à noite, peças de cada função, controle "Villages" liberado, predefinições.
 - Limites da primeira versão: sem carros nem pessoas, sem interiores, cidades menores que a população delas.
 
 ### C7. Portos

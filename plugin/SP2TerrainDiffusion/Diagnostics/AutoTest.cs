@@ -572,6 +572,7 @@ namespace SP2TerrainDiffusion.Diagnostics
                     if (off > worst) where = " at " + N(h.X) + ", " + N(h.Z);
                     worst = Mathf.Max(worst, off);
                     foot = Mathf.Max(foot, one.Floor - bottom);
+                    if (!s.Solid) continue;     // the aircraft stands there: its walls wait
                     // From the street at the height of a window, and from above.
                     Vector3 front = new Vector3(h.SinH, 0f, h.CosH), mid = new Vector3(h.X, 0f, h.Z);
                     Vector3 eyes = mid + front * (0.5f * h.Depth + 6f) + new Vector3(0f, one.Floor + 1.6f, 0f) - offset;

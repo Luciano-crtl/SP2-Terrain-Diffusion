@@ -446,19 +446,22 @@ namespace SP2TerrainDiffusion.Civil
             }
         }
 
+        // m that a silo or a ramp stands out of the plan.
+        private static float Beyond(Villages.What kind) => kind == Villages.What.Barn ? 6f : kind == Villages.What.Work || kind == Villages.What.Depot ? 9f : 1f;
+
         // The player's aircraft stands where these walls are about to come: they wait until it has left, or they would tear it apart.
         private static bool Occupied(State s, Vector3? aircraft)
         {
             Villages.Square q = s.Square;
             if (!aircraft.HasValue || s.Near.Stands == null || Mathf.Max(Mathf.Abs(aircraft.Value.x - q.X), Mathf.Abs(aircraft.Value.z - q.Z)) > 0.5f * Villages.Square.Size + 100f) return false;
             float reach = Reach();
-            return s.Near.Stands.Any(h => h.Out == null && aircraft.Value.y - reach < h.Eaves + 15f && q.Houses[h.House].Distance(aircraft.Value.x, aircraft.Value.z) < reach);
+            return s.Near.Stands.Any(h => h.Out == null && aircraft.Value.y - reach < h.Eaves + 15f && q.Houses[h.House].Distance(aircraft.Value.x, aircraft.Value.z) < reach + Beyond(q.Houses[h.House].Kind));
         }
 
         public sealed class Shown
         {
             public Villages.Square Square;
-            public bool Near;
+            public bool Near, Solid;      // Solid: an aircraft meets its walls
             public List<HouseMesh.Stood> Stands;
             public Renderer Picture;
             public int Triangles;
@@ -469,7 +472,7 @@ namespace SP2TerrainDiffusion.Civil
             List<Shown> list = new List<Shown>();
             foreach (State s in squares.Values.OrderBy(s => s.Distance))
                 foreach (Face f in new[] { s.Near, s.Far })
-                    if (On(f)) list.Add(new Shown { Square = s.Square, Near = f == s.Near, Stands = f.Stands, Picture = f.Root.GetComponent<Renderer>(), Triangles = f.Triangles });
+                    if (On(f)) list.Add(new Shown { Square = s.Square, Near = f == s.Near, Solid = f.Walls != null && f.Walls.activeSelf, Stands = f.Stands, Picture = f.Root.GetComponent<Renderer>(), Triangles = f.Triangles });
             return list;
         }
 

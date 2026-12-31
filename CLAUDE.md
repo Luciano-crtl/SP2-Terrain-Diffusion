@@ -59,7 +59,7 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   `GroundData` (`LowGridStore` 65²/bloco, `HybridMask`, `StreamField`), `Splat` (altura/declive -> layers), `BlockTerrain`
   (blocos 513² float32) + `SpawnInfo`, `TestTerrain`, `TerrainLook` (MicroSplat do `SPNIsland`), `GameTerrainRegistry`
   (`ProximityLoader.Terrains` + eventos Loaded/Unloaded por reflection), `SpawnGuard`.
-- `Civil/` `GamePieces`, `HangarDoor`, `RunwayMesh`, `PieceShow` (mostruário), `Airfields` (aeroportos do servidor, C3), `AirportPlan`, `PavementMesh`, `Airports` (C4).
+- `Civil/` `GamePieces`, `HangarDoor`, `RunwayMesh`, `PieceShow` (mostruário), `Airfields` (aeroportos do servidor, C3), `AirportPlan`, `PavementMesh`, `Airports` (C4), `RoadNet`, `RoadMesh`, `Roads` (C5), `Villages` (C6a), `HouseMesh`, `Houses` (C6b).
 - `Ground/` (P15) `Biomes`, `TreeModels`, `TreePlanter`, `TreeStreamer`; `Buffers` (vetores reaproveitados), `DetailDistances`, `TilePicture`.
 - `Wind/` `WindHeightmapFeeder` (janela móvel do slope wind, troca por reflection, libera 3 frames depois; `OursInstalled`),
   `ThermalSpawner`, `WindProbe`.
@@ -842,7 +842,7 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   - Capim, flores e pedrinhas (`TreeKind.Pebble`) na área plana, fora de pavimento e prédios (`Field.Built`). `[Airports] TreeClearance` (0–3, 1).
   - Medido: 0 árvores acima das superfícies (antes 61–1225 por aeroporto); pista visível a 1500, 800 e 300 m numa rampa de 6 %; 66–69 FPS com 300 árvores por hectare.
   - Autoteste: fotos `*-in-<m>-screen.png` pela câmera do jogo e a linha `[AUTO] trees:`.
-- C6a traçado das vilas e cidades (30/12/2026): **testado no jogo pelo autoteste, sem e com TerrainSR** (Skogaset e 4 vilas; os prédios são só caixas do teste, os de verdade vêm na C6b). Servidor 0.29.0, API 19,
+- C6a traçado das vilas e cidades (30/12/2026): **testado no jogo pelo autoteste, sem e com TerrainSR** (Skogaset e 4 vilas; os prédios vieram na C6b). Servidor 0.29.0, API 19,
   `GENERATOR` igual; `roads.VERSION` 6, `villages.VERSION` 4 (= `Villages.cs` `Version`: mudar juntos). Testes: `tests/test_villages.py` (15).
   - `sp2td/civ/villages.py`: `lay` depois das estradas, da cidade maior à vila menor. `_Site` (onde se pode construir), `_Village` (rua, ruelas, lotes pela função, `ground` = superfície suave sob os lotes), `shape` nos
     blocos e unidades finas. Arquivo `civ/<digest>/v_<versão>_<u>_<v>.bin`. Tipos: House, Barn, Hall, Work, Block, Depot.
@@ -858,6 +858,17 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   - Mundo salvo com TerrainSR: quando o plano de uma região chega, as unidades de 7,5 m já salvas são refeitas de uma vez e os pedidos novos esperam (~42 s medidos), uma vez por região.
   - Autoteste: `tools/autotest.sh c2-test -td-villages` (~3,5 min; com TerrainSR ~5,5; `-td-cost` = FPS sem ruas e sem árvores). As linhas `[AUTO] time by ...` dizem onde o tempo dele vai. Esperar por `Settled`
     (chão pronto), não por pausas fixas.
+- C6b casas e prédios (30/12/2026): **testado no jogo pelo autoteste, sem e com TerrainSR** (2 cidades e 4 vilas). Só plugin; servidor e `GENERATOR` iguais, nada é gerado de novo.
+  - `Civil/HouseMesh.cs` (só números): malha de todos os prédios de um quadrado de 240 m (`Villages.Square`). `Part` = material. De perto: janelas, portas, degraus, rampas, silos, chaminés; de longe: caixas com telhado, uma cor
+    por parte (textura de pontos com URP Lit). Estilo pelo clima e função (`Choose`). `Roll` tem de ser chamado igual perto e longe. Piso = chão real mais alto + 0,2 m; base até o mais baixo; desnível grande ou água = não aparece.
+  - `Civil/Houses.cs`: até `[Buildings] NearKm` (1,5) completo, com sombra e colisão; até `RadiusKm` (6) simples; só com o chão de 30 m à vista; refeito quando muda o chão na memória; um quadrado por quadro. 39 materiais
+    do jogo (fachadas por `Resources`, chapas, madeira e telhas dos prefabs do `Middleton`, `BuildingA_00` e `LighthouseCabin`). `uv2` = variação de cor e janelas acesas; a emissão fica preta de dia.
+  - Colisão nova nunca nasce em cima do avião: `Walls` do quadrado fica desligado até ele sair (`Occupied`); sem isso o jogo destruiu o avião num teste. `StepOut`: o teleporte ao chão acha um lugar onde o avião cabe.
+  - Medido: 0 problemas em ~2000 prédios visitados por mundo (piso, base, paredes e telhado por raios); até 0,6 ms por quadro; 2,7 ms para criar um quadrado; ~100 mil triângulos numa cidade.
+    Fora do jogo (4470 + 3017 prédios): nada aberto por baixo, 0 invasões entre prédios, 0 portas sem degrau; 1 degrau 0,4 m dentro da rua (Skogaset, TerrainSR), 3 celeiros sem rampa porque há uma casa na frente.
+  - Sobra: o quadrado inteiro fica sem colisão enquanto o avião está encostado num prédio dele; o teleporte não olha a inclinação do lugar (avião escorrega em rua inclinada); casas simples ficam escuras à noite (C6d).
+  - Logs: `[HOUSES] materials of the buildings: ...`, `[HOUSES] n square(s) built ...`. Autoteste: `Houses.Swap` compara perto e longe; as fotos com `hold` tinham deixado a câmera do jogo 1,5 km deslocada (agora `Resting`/`Rest`).
+    As medidas de FPS das vilas na C6a foram feitas com esse defeito.
 - Autoteste no jogo (`Diagnostics/AutoTest`, só com `-td-autotest`; desligado de outro modo): `tools/autotest.sh [mundo]` abre o SP2_ALT, voa, teleporta ao início do mundo, monta o mostruário,
   fotografa, mede (`[AUTO]`) e fecha o jogo em ~3 min; liga `LoadOnStart` do ScriptEngine só durante o teste e devolve tudo. Usa o mundo `c2-test` (cópia do New World 1). Abre na tela do usuário:
   pedir antes. Etapas novas: acrescentar passos em `Steps`.

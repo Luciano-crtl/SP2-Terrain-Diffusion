@@ -47,6 +47,7 @@ namespace SP2TerrainDiffusion.Civil
             public float X, Y, Z;        // its middle, the mean of the planned floors
             public House[] Houses;
             public Place[] Places;       // of each
+            public House[] Beside;       // these and the ones just outside
         }
 
         private static readonly string[] Functions = { "farming", "logging", "fishing", "mining", "quarrying", "trade", "roadside" };
@@ -94,6 +95,12 @@ namespace SP2TerrainDiffusion.Civil
                     q.Places[k] = s.Value[k].Value;
                     q.Y += q.Houses[k].Floor / q.Houses.Length;
                 }
+                List<House> beside = new List<House>(q.Houses);
+                for (int k = 0; k < 9; k++)
+                    if (k != 4 && squares.TryGetValue(Key((int)(s.Key >> 32) + k % 3 - 1, (int)s.Key + k / 3 - 1), out List<KeyValuePair<House, Place>> others))
+                        foreach (KeyValuePair<House, Place> o in others)
+                            if (Math.Max(Math.Abs(o.Key.X - q.X), Math.Abs(o.Key.Z - q.Z)) < 0.5f * Square.Size + 60f) beside.Add(o.Key);
+                q.Beside = beside.ToArray();
                 Squares.Add(q);
             }
         }

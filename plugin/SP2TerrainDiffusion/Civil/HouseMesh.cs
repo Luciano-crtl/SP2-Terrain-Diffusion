@@ -57,7 +57,8 @@ namespace SP2TerrainDiffusion.Civil
         private Villages.House house;
         private float ox, oz, oy, sin, cos, seedA, seedB, floorAt;
         private uint dice;
-        private Func<double, double, float> highest;
+        private Func<double, double, float> highest, lowest;
+        private Villages.House[] around;
 
         private HouseMesh()
         {
@@ -76,7 +77,8 @@ namespace SP2TerrainDiffusion.Civil
             SolidTriangles.Clear();
             Stands.Clear();
             Count = 0;
-            highest = null;
+            highest = lowest = null;
+            around = null;
             if (spare.Count < 6) spare.Add(this);
         }
 
@@ -87,6 +89,8 @@ namespace SP2TerrainDiffusion.Civil
             if (!spare.TryTake(out HouseMesh m)) m = new HouseMesh();
             m.far = far;
             m.highest = highest;
+            m.lowest = lowest;
+            m.around = square.Beside ?? square.Houses;
             for (int k = 0; k < square.Houses.Length; k++)
             {
                 Villages.House h = square.Houses[k];
@@ -459,7 +463,8 @@ namespace SP2TerrainDiffusion.Civil
         // The piece of such a picture (from, to) that suits a wall: little stretched, its corners between windows, its door (front) well inside.
         private static KeyValuePair<float, float> Fit(int picture, float length, bool door)
         {
-            int key = picture + 4 * ((int)Math.Round(length * 20f) * 2 + (door ? 1 : 0));
+            int cut = (int)Math.Round(length * 20f), key = picture + 4 * (cut * 2 + (door ? 1 : 0));
+            length = cut / 20f;            // the same whoever asks first
             if (fits.TryGetValue(key, out KeyValuePair<float, float> known)) return known;
             float[] busy = Busy[picture];
             float middle = door ? picture == 0 ? 0.393f : 0.5f : 0f, best = float.MaxValue, from = door ? middle - length / 24f : 0f, span = length / 12f;
@@ -529,10 +534,14 @@ namespace SP2TerrainDiffusion.Civil
                         bool door = side == 0 && f == 0;
                         KeyValuePair<float, float> u = Fit(picture + (door ? 0 : 1), length, door);
                         Strip(door ? wall - 1 : wall, box, side, 0f, length, f * Storey, (f + 1) * Storey, u.Key, u.Value, 0f, 1f, 0f);
-                        if (door) at = length * ((picture == 0 ? 0.393f : 0.5f) - u.Key) / (u.Value - u.Key);
+                        if (!door) continue;
+                        for (float d = (float)Math.Floor(u.Key) + (picture == 0 ? 0.393f : 0.5f); d < u.Value; d += 1f)     // a long wall has the picture's door more than once
+                        {
+                            at = length * (d - u.Key) / (u.Value - u.Key);
+                            if (at > 0.5f && at < length - 0.5f) Steps(box, 0, at, picture == 0 ? 1.8f : 2.2f);
+                        }
                     }
                 }
-                Steps(box, 0, at, picture == 0 ? 1.8f : 2.2f);
                 return;
             }
             if (!timber)                     // stucco, one window a tile; the door on bare wall
@@ -646,6 +655,32 @@ namespace SP2TerrainDiffusion.Civil
         private void Opening(Box box, int side, float at, float width, float high, float y, Part p) => Strip(p, box, side, at - 0.5f * width, at + 0.5f * width, y, y + high, 0f, width / 3f, 0f, high / 3f, 0.05f);
 
         // Height of the ground over the floor at a place of the plan.
+        // The lowest ground under the four corners of what is built out from a wall, so that its sides reach it.
+        private float Under(float a, float b, float ta, float tb, float na, float nb, float half, float reach)
+        {
+            float low = float.MaxValue;
+            for (int k = 0; k < 9; k++)
+            {
+                float s = (k % 3 - 1) * half, o = k / 3 * 0.5f * reach, pa = a + ta * s + na * o, pb = b + tb * s + nb * o;
+                float h = lowest(house.X + pa * cos + pb * sin, house.Z - pa * sin + pb * cos) - floorAt;
+                if (h < low) low = h;
+            }
+            return Math.Max(low, -9f);
+        }
+
+        // m out from a wall that are free of other buildings, `most` at most.
+        private float Free(float a, float b, float ta, float tb, float na, float nb, float half, float most)
+        {
+            for (float o = 1f; o <= most; o += 0.5f)
+                for (int k = -1; k <= 1; k++)
+                {
+                    float pa = a + ta * k * half + na * o, pb = b + tb * k * half + nb * o, x = house.X + pa * cos + pb * sin, z = house.Z - pa * sin + pb * cos;
+                    foreach (Villages.House h in around)
+                        if ((h.X != house.X || h.Z != house.Z) && Math.Abs(h.X - x) < 60f && Math.Abs(h.Z - z) < 60f && h.Distance(x, z) < 1f) return o - 1f;
+                }
+            return most;
+        }
+
         private float Local(float a, float b) => highest(house.X + a * cos + b * sin, house.Z - a * sin + b * cos) - floorAt;
 
         // From a door down to the ground.
@@ -656,9 +691,15 @@ namespace SP2TerrainDiffusion.Civil
             if (!(drop > 0.16f) || drop > 4f) return;
             int n = Math.Min(16, (int)Math.Ceiling(drop / 0.19f));
             At(box, side, at, 0f, out a, out b, out ta, out tb, out na, out nb);
+            float bottom = Math.Min(-drop, Under(a, b, ta, tb, na, nb, 0.5f * width, 0.55f + 0.29f * n)) - 0.3f, run = 0.55f + 0.29f * n, wide = 0.5f * width;
+            P(a - ta * wide + na * run, -drop, b - tb * wide + nb * run, 0);       // what one walks on: a slope
+            P(a + ta * wide + na * run, -drop, b + tb * wide + nb * run, 1);
+            P(a + ta * wide, 0f, b + tb * wide, 2);
+            P(a - ta * wide, 0f, b - tb * wide, 3);
+            Hard();
             for (int k = 0; k < n; k++)
             {
-                float y = -0.02f - k * drop / n, near = k == 0 ? 0f : 0.55f + 0.29f * k, reach = 0.55f + 0.29f * (k + 1), h = 0.5f * width, down = -drop - 0.4f;
+                float y = -0.02f - k * drop / n, near = k == 0 ? 0f : 0.55f + 0.29f * k, reach = 0.55f + 0.29f * (k + 1), h = wide, down = bottom;
                 float[] c = { a - ta * h, b - tb * h, a + ta * h, b + tb * h };      // left and right, at the wall
                 P(c[0] + na * reach, y, c[1] + nb * reach, 0);
                 P(c[2] + na * reach, y, c[3] + nb * reach, 1);
@@ -688,28 +729,37 @@ namespace SP2TerrainDiffusion.Civil
             At(box, side, at, 3f, out float a, out float b, out float ta, out float tb, out float na, out float nb);
             float drop = -Local(a, b);
             if (!(drop > 0.05f) || drop > 4f) return;
-            float reach = Math.Max(2f, 4f * drop);
+            At(box, side, at, 0f, out a, out b, out ta, out tb, out na, out nb);
+            float reach = Math.Max(2f, 4f * drop), free = Free(a, b, ta, tb, na, nb, 0.5f * width + 0.2f, reach);
+            if (free < reach && free < Math.Max(1.5f, 2f * drop)) return;      // another building stands there
+            reach = free;
             At(box, side, at, reach, out a, out b, out ta, out tb, out na, out nb);
             drop = -Local(a, b);
             if (!(drop > 0.02f) || drop > 5f) return;
             At(box, side, at, 0f, out a, out b, out ta, out tb, out na, out nb);
-            float h = 0.5f * width + 0.2f, y = -drop - 0.1f;
-            P(a - ta * h + na * reach, y, b - tb * h + nb * reach, 0);
-            P(a + ta * h + na * reach, y, b + tb * h + nb * reach, 1);
+            float h = 0.5f * width + 0.2f, end = -drop - 0.1f, y = Math.Min(end, Under(a, b, ta, tb, na, nb, h, reach) - 0.2f);
+            P(a - ta * h + na * reach, end, b - tb * h + nb * reach, 0);
+            P(a + ta * h + na * reach, end, b + tb * h + nb * reach, 1);
             P(a + ta * h, -0.02f, b + tb * h, 2);
             P(a - ta * h, -0.02f, b - tb * h, 3);
             Hard();
             Face(Part.Rim, 0f, 0f, width / 4f, reach / 4f);
             P(a - ta * h, y, b - tb * h, 0);
             P(a - ta * h + na * reach, y, b - tb * h + nb * reach, 1);
-            P(a - ta * h, -0.02f, b - tb * h, 2);
+            P(a - ta * h + na * reach, end, b - tb * h + nb * reach, 2);
             P(a - ta * h, -0.02f, b - tb * h, 3);
             Face(Part.Base, 0f, 0f, 1f, 0.4f);
             P(a + ta * h + na * reach, y, b + tb * h + nb * reach, 0);
             P(a + ta * h, y, b + tb * h, 1);
             P(a + ta * h, -0.02f, b + tb * h, 2);
-            P(a + ta * h, -0.02f, b + tb * h, 3);
+            P(a + ta * h + na * reach, end, b + tb * h + nb * reach, 3);
             Face(Part.Base, 0f, 0f, 1f, 0.4f);
+            if (end - y < 0.02f) return;
+            P(a - ta * h + na * reach, y, b - tb * h + nb * reach, 0);
+            P(a + ta * h + na * reach, y, b + tb * h + nb * reach, 1);
+            P(a + ta * h + na * reach, end, b + tb * h + nb * reach, 2);
+            P(a - ta * h + na * reach, end, b - tb * h + nb * reach, 3);
+            Face(Part.Base, 0f, 0f, 1f, 0.2f);
         }
 
         // ---- roofs ------------------------------------------------------------------------------------------------------------------------------------
@@ -840,7 +890,12 @@ namespace SP2TerrainDiffusion.Civil
             const float T = 0.3f;
             Box inner = new Box(box.A, box.B, box.HA - T, box.HB - T);
             Level(inner, top + 0.05f, true, Part.Gravel, 4f);
+            P(box.A - box.HA, top + 0.05f, box.B - box.HB, 0);      // what one lands on reaches the walls
+            P(box.A + box.HA, top + 0.05f, box.B - box.HB, 1);
+            P(box.A + box.HA, top + 0.05f, box.B + box.HB, 2);
+            P(box.A - box.HA, top + 0.05f, box.B + box.HB, 3);
             Hard();
+            Solid(box, top, top + wall);
             for (int side = 0; side < 4; side++)
             {
                 float length = side % 2 == 0 ? 2f * box.HA : 2f * box.HB;
