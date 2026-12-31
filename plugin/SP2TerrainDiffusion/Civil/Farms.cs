@@ -79,7 +79,7 @@ namespace SP2TerrainDiffusion.Civil
             public Field[] Fields;
         }
 
-        private const int Version = 2, Columns = 16;
+        private const int Version = 3, Columns = 16;
         private const float Cell = 128f;
 
         public readonly List<Estate> Estates;

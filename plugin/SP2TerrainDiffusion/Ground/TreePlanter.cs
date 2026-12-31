@@ -58,6 +58,12 @@ namespace SP2TerrainDiffusion.Ground
             Civil.Farms farms = Civil.Farms.Shown;
             bool farmed = farms.Touches(a * CellSize - 2f, b * CellSize - 2f, CellSize + 4f);
             if (farmed) Farmland(farms, a, b, perHectare, fields, strict, trees);
+            if (!Town(villages, a, b, climate, fields, strict, trees))
+            {
+                cell.Climate = false;
+                cell.Trees = new Tree[0];
+                return cell;
+            }
             for (int i = 0; i < n; i++)
             for (int j = 0; j < n; j++)
             {
@@ -134,6 +140,55 @@ namespace SP2TerrainDiffusion.Ground
             }
             cell.Trees = trees.ToArray();
             return cell;
+        }
+
+        // ---- in the towns --------------------------------------------------------------------------------------------------------------------------------
+
+        // The trees along streets, in parks, gardens and graveyards. False: the climate is not known yet.
+        private bool Town(Civil.Villages villages, int a, int b, Biomes.Reader climate, Civil.Airfields.Field[] fields, float strict, List<Tree> trees)
+        {
+            List<Civil.Streets.Tree> all = Civil.Streets.Trees(Civil.Roads.Net, villages, a * CellSize, b * CellSize, CellSize);
+            if (all == null) return true;
+            foreach (Civil.Streets.Tree t in all)
+            {
+                float h = ground.Height(t.X, t.Z);
+                bool street = t.Where == Civil.Streets.Place.Street;
+                if (!(h > 0.6f) || h - WaterAt(t.X, t.Z) < 0.4f || Civil.Airfields.Level(t.X, t.Z) || villages.Clear(t.X, t.Z) < (street ? 1.4f : 2f)) continue;
+                if (street ? t.Road - h > 1.5f : Civil.Roads.Paved(t.X, t.Z, 1f)) continue;       // on a bridge; in the way
+                if (!climate.At(t.X, t.Z, 0f, 0f, out Biomes.Climate c)) return false;
+                Growth g = Biomes.Grow(c, h);
+                if (g.Temp < -3f) continue;
+                TreeKind kind = Chosen(g, c, t, h);
+                Tree tree = new Tree { X = t.X, Y = h - 0.12f, Z = t.Z, Turn = 6.2831853f * t.Other, Size = t.Size, Kind = (byte)kind, Pick = (byte)((street ? t.Luck : t.Other) * 255.99f) };
+                if (kind == TreeKind.Palm) tree.Pick = 0;       // single ones
+                if (fields != null && !Fits(ref tree, Civil.Clearance.Room(fields, t.X, t.Z, h), strict, t.Other, t.Luck)) continue;
+                trees.Add(tree);
+            }
+            return true;
+        }
+
+        private static TreeKind Chosen(Growth g, Biomes.Climate c, Civil.Streets.Tree t, float h)
+        {
+            float luck = t.Luck;
+            bool hot = g.Temp > 19f, dry = g.Dry > 1.5f && g.Temp > 12f;
+            switch (t.Where)
+            {
+                case Civil.Streets.Place.Street:
+                    if (g.Temp < 2f) return TreeKind.Conifer;
+                    if (hot) return luck < 0.6f ? TreeKind.Palm : TreeKind.Broadleaf;
+                    if (dry) return luck < 0.35f ? TreeKind.Palm : luck < 0.6f ? TreeKind.Olive : TreeKind.Broadleaf;
+                    return g.Temp > 10f && luck < 0.2f ? TreeKind.Cypress : TreeKind.Broadleaf;
+                case Civil.Streets.Place.Garden:
+                    if (g.Temp < 3f) return TreeKind.Conifer;
+                    if (hot) return luck < 0.5f ? TreeKind.Palm : TreeKind.Fruit;
+                    if (dry) return luck < 0.6f ? TreeKind.Olive : TreeKind.Cypress;
+                    return luck < 0.5f ? TreeKind.Fruit : luck < 0.85f ? TreeKind.Broadleaf : TreeKind.Conifer;
+                case Civil.Streets.Place.Graves:
+                    return g.Temp > 9f ? TreeKind.Cypress : TreeKind.Conifer;
+                default:
+                    TreeKind k = KindAt(g, c, 0.89f * luck, h);
+                    return k == TreeKind.Bush || k == TreeKind.Dead || k == TreeKind.Jungle || k == TreeKind.Gnarled ? TreeKind.Broadleaf : k;
+            }
         }
 
         // ---- farmland --------------------------------------------------------------------------------------------------------------------------------
@@ -320,7 +375,7 @@ namespace SP2TerrainDiffusion.Ground
                 long gx = (long)a * n + i, gz = (long)b * n + j;
                 float x = a * CoverSize + (i + RiverCurrent.Hash(gx, gz, 93)) * step, z = b * CoverSize + (j + RiverCurrent.Hash(gx, gz, 94)) * step;
                 float h = ground.Height(x, z);
-                if (!(h > 0.6f) || Civil.Roads.On(x, z, 0.8f) || villages.Distance(x, z) < 0.4f) continue;
+                if (!(h > 0.6f) || Civil.Roads.On(x, z, 0.8f) || Civil.Roads.Paved(x, z, 0.3f) || villages.Distance(x, z) < 0.4f) continue;
                 float shorter = 1f;
                 bool bare = false, picked = false;     // picked: the farmer took the stones away
                 if (farmed)

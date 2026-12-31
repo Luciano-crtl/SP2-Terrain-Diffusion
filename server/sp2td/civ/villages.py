@@ -15,12 +15,12 @@ from scipy.spatial import cKDTree
 
 from .. import drainage as D, valleys
 from ..blocks import BLOCK as SIDE
-from . import airfields, settle
+from . import airfields, settle, yards
 
-VERSION = 4  # goes up when a rule changes: the villages are laid again and only the ground under them changes
+VERSION = 6  # goes up when a rule changes: the villages are laid again and only the ground under them changes
 
 HOUSE, BARN, HALL, WORK, BLOCK, DEPOT = range(6)  # kinds of buildings; HALL: church, school or market, in the middle; WORK: what the place lives
-# on; BLOCK, DEPOT: flats, offices and warehouses of cities
+# on; BLOCK, DEPOT: flats, offices and warehouses of cities; the kinds after these: yards.py
 FUNCTIONS = (*settle.FUNCTIONS, settle.STOP)
 TIERS = (settle.VILLAGE, settle.TOWN, settle.CITY)
 STREET, HALF = 2, (2.5, 4.0, 2.5, 4.0, 2.2, 3.0, 1.7)  # as roads.KINDS
@@ -228,6 +228,8 @@ class _Village:
         self.L, self.p, self.nearest = L, place, nearest
         self.form = FORM[place["function"]]
         self.rng = np.random.default_rng([L.seed & 0xffffffff, 950, place["square"][0] & 0xffffffff, place["square"][1] & 0xffffffff])
+        self.more = np.random.default_rng([L.seed & 0xffffffff, 951, place["square"][0] & 0xffffffff, place["square"][1] & 0xffffffff])  # for yards.py
+        self.rows: list = []  # what stands on no lot
         self.site, self.tried = site, tried
         self.want = houses(place["people"], place["tier"])
         self.streets: list = []  # (road's index, m along it nearest to the middle, m from the middle to there, m of it to each side)
@@ -515,7 +517,7 @@ class _Village:
     def _put(self, lot, kind, w, d, setback, floors):
         """The building on a lot: w along the street, `setback` behind the lot's front."""
         at = lot["at"] + lot["in"] * (0.5 * lot["d"] - setback - 0.5 * d)
-        lot.setdefault("houses", []).append({"kind": kind, "at": at, "in": lot["in"], "w": w, "d": d, "floors": floors, "seed": float(self.rng.random())})
+        lot.setdefault("houses", []).append({"kind": kind, "at": at, "in": lot["in"], "w": w, "d": d, "floors": floors, "seed": float(self.rng.random()), "setback": setback})
 
     def fill(self):
         wide, front, deep, set_, behind, upper, _ = self.form
@@ -541,9 +543,14 @@ class _Village:
             if not works:
                 break
             if self._free(c[1], 1.2):
-                self._put(c[1], WORK, 24.0 if self.p["function"] != settle.STOP else 16.0, 13.0, 16.0, 1)
+                if self.p["function"] == settle.STOP:
+                    yards.station(self, c[1])
+                else:
+                    self._put(c[1], WORK, 24.0, 13.0, 16.0, 1)
+                    yards.works(self, c[1], 24.0, 13.0, 16.0)
                 self.lots.append(c[1])
                 works -= 1
+        yards.village(self, rows)
         n = 0
         spare = lambda: self._u(*wide) * (0.8 if town else 1.0)
         for cost, lot in rows(spare, lambda: self._u(*set_) + deep[1] + behind):
@@ -616,8 +623,14 @@ class _Village:
             a, b = np.abs(d @ np.array([t["in"][1], -t["in"][0]])) - 0.5 * t["w"], np.abs(d @ t["in"]) - 0.5 * t["d"]
             far = np.minimum(far, np.hypot(np.maximum(a, 0.0), np.maximum(b, 0.0)))
         far = far.reshape(n, n) - GROW * m
-        # As smooth as it can be between the ground there and the roads it lines.
+        # As smooth as it can be between the ground there and the roads it lines; level where something large stands.
         want, pull = g.copy(), np.full((n, n), 0.15)
+        for t in self.lots:
+            if any(yards.level(h["kind"]) for h in t.get("houses", ())):
+                d = p - t["at"]
+                on = (np.abs(d @ np.array([t["in"][1], -t["in"][0]])) < 0.5 * t["w"] + 0.6 * m) & (np.abs(d @ t["in"]) < 0.5 * t["d"] + 0.6 * m)
+                on = on.reshape(n, n)
+                want[on], pull[on] = g[on].mean(), 2.0
         for k in self.kept:
             q = np.ascontiguousarray(L.roads[k]["p"])
             d, y = self.nearest(p[:, 0].copy(), p[:, 1].copy(), q)
@@ -632,17 +645,20 @@ class _Village:
         s = roads_shape([L.roads[k] for k in self.kept], s, np.zeros_like(s), i0, j0, 1.0, m).astype(np.float32)
         most = DROP * (1.4 if self.p["function"] in ("mining", "quarrying") else 1.0)
         rows = []
-        for t in self.lots:
-            for h in t.get("houses", ()):
+        alone = [({"w": h["w"], "d": h["d"]}, h) for h in self.rows]
+        for t, h in [(t, h) for t in self.lots for h in t.get("houses", ())] + alone:
+            if h["kind"] == yards.PIER:
+                rows.append((h["at"][0] - self.at[0], h["at"][1] - self.at[1], float(np.arctan2(*h["in"])), h["w"], h["d"], 0.0, 0.0, 0, h["kind"], h["seed"], h["w"], h["d"], 0.0))
+            else:
                 a, b = np.meshgrid(np.linspace(-0.5, 0.5, 5) * h["w"], np.linspace(-0.5, 0.5, 5) * h["d"])
                 xs = h["at"][0] + a * h["in"][1] + b * h["in"][0]
                 zs = h["at"][1] - a * h["in"][0] + b * h["in"][1]
                 y = surface(s, -zs / m - i0, xs / m - j0)
-                if y.max() - y.min() > DROPS.get(h["kind"], most):
+                if y.max() - y.min() > (DROPS.get(h["kind"], most) if h["kind"] <= DEPOT else yards.fall(h["kind"])):
                     continue
                 rows.append((h["at"][0] - self.at[0], h["at"][1] - self.at[1], float(np.arctan2(*h["in"])), h["w"], h["d"], y.max() + 0.2, y.min(),
-                             h["floors"], h["kind"], h["seed"], t["w"], t["d"]))
-        if len(rows) < 3:
+                             h["floors"], h["kind"], h["seed"], t["w"], t["d"], h.get("setback", 0.0)))
+        if len(rows) < 3 or yards.counts(rows) < 3:
             return None
         return {"name": self.p["name"], "square": list(self.p["square"]), "function": self.p["function"], "tier": self.p["tier"], "people": self.p["people"],
                 "temp": self.p.get("temp", 12.0), "dry": self.p.get("dry", 1.0), "x": float(self.at[0]), "z": float(self.at[1]),
@@ -696,7 +712,7 @@ def lay(L, plan: dict, vertical: float, nearest) -> list:
                 v.fill()
                 v.prune()
             made = v.ground() if v.lots else None
-            worth = len(made["houses"]) * (1.0 if v.joined else 0.4) if made is not None else 0.0
+            worth = yards.counts(made["houses"]) * (1.0 if v.joined else 0.4) if made is not None else 0.0
             if made is not None and (best is None or worth > best[2]):
                 best = made, L.roads[first:], worth, v
             del L.roads[first:]
@@ -705,7 +721,7 @@ def lay(L, plan: dict, vertical: float, nearest) -> list:
         if best is None:
             none.append(p["name"])
             continue
-        short += len(best[0]["houses"]) < 0.6 * want
+        short += yards.counts(best[0]["houses"]) < 0.6 * want
         out.append(best[0])
         L.roads += best[1]
         alone += not best[3].joined
@@ -714,7 +730,8 @@ def lay(L, plan: dict, vertical: float, nearest) -> list:
             if 0 <= i < L.n and 0 <= j < L.n:
                 L.mult[i, j] = 0.0
     L.info["villages"], L.info["noRoom"], L.info["small"], L.info["alone"] = len(out), none, short, alone
-    L.info["houses"] = sum(len(v["houses"]) for v in out)
+    L.info["houses"] = sum(yards.counts(v["houses"]) for v in out)
+    L.info["pieces"] = sum(len(v["houses"]) for v in out) - L.info["houses"]
     return out
 
 
@@ -757,8 +774,8 @@ def places(villages: list) -> set:
 # --- files --------------------------------------------------------------------------------------------------------------
 
 MAGIC = b"SP2V"
-COLUMNS = 12  # of a house: x, z (from the village's middle), heading its front looks to (radians), width, depth, height of the floor, lowest
-#               ground under it, floors, kind, luck (0..1), its lot's width and depth
+COLUMNS = yards.ROW  # of a house: x, z (from the village's middle), heading its front looks to (radians), width, depth, height of the floor, lowest
+#               ground under it, floors, kind, luck (0..1), its lot's width and depth, from the lot's front to the house's
 _HEAD = struct.Struct("<2d7i2f")
 
 

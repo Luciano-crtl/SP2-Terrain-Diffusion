@@ -23,12 +23,19 @@ namespace SP2TerrainDiffusion.Civil
         // One of a square's two looks.
         private sealed class Face
         {
-            public GameObject Root, Walls;
-            public Mesh Seen, Solid;
+            public GameObject Root, Walls, Lying, Glow;        // Glow: lit windows from afar, lamps beside doors; Lying: lawns and pavings, lifted with the distance
+            public Mesh Seen, Solid, Flat, Night;
+            public HouseMesh.Night AtNight;                    // lit windows and lamplight on the walls
+            public int Tonight;                                // the night Glow is for
+            public float Awake;                                // the part of windows with light that is shown (StreetLights.Awake)
+            public float[] PaneTurns, LampTurns;               // when each window goes dark, the last ones first, in the order of Night's first triangles and of Lamps
+            public ParticleSystem Lamps;
+            public ParticleSystem.Particle[] Shown;
             public Task<HouseMesh> Making;
             public double Ground = double.NaN, MakingFrom;     // what the ground was like that it is made for
             public float NotBefore;
             public List<HouseMesh.Stood> Stands;
+            public float[] Vents;                              // HouseMesh.Vents
             public int Triangles;
         }
 
@@ -82,13 +89,13 @@ namespace SP2TerrainDiffusion.Civil
                 if (known != Villages.Known) Learn(Villages.Known);
                 if (known.Count == 0) return;
                 if (materials == null && !Load()) return;
-                Night();
                 if (Time.unscaledTime >= nextLook)
                 {
                     nextLook = Time.unscaledTime + Look;
                     Survey(ground, camera, aircraft);
                 }
                 Put();
+                if (Camera.main != null) Lift(Camera.main);
             }
             catch (Exception e)
             {
@@ -132,6 +139,7 @@ namespace SP2TerrainDiffusion.Civil
                 if (kv.Value.Distance > far * Leave) gone.Add(kv.Key);
             foreach (Vector2 k in gone) Remove(k);
 
+            shining = 0;
             int making = squares.Values.Sum(s => (s.Near.Making != null ? 1 : 0) + (s.Far.Making != null ? 1 : 0));
             foreach (State s in squares.Values.OrderBy(s => s.Distance))
             {
@@ -143,6 +151,8 @@ namespace SP2TerrainDiffusion.Civil
                 if (s.Distance > near * Leave) Free(s.Near);
                 Arrange(s, Drawn(ground, s.Square));
                 if (s.Near.Walls != null && !s.Near.Walls.activeSelf && !Occupied(s, aircraft)) s.Near.Walls.SetActive(true);
+                Shine(s, s.Near);
+                Shine(s, s.Far);
                 if (double.IsNaN(s.Like)) continue;
                 bool full = s.Distance < near || s.Near.Root != null;
                 making += Start(ground, field, s, full ? s.Near : s.Far, !full, making, aircraft);
@@ -155,6 +165,112 @@ namespace SP2TerrainDiffusion.Civil
         {
             if (s.Near.Root != null && s.Near.Root.activeSelf != drawn) s.Near.Root.SetActive(drawn);
             if (s.Far.Root != null && s.Far.Root.activeSelf != (drawn && s.Near.Root == null)) s.Far.Root.SetActive(drawn && s.Near.Root == null);
+        }
+
+        private static int shining;       // squares that got their lights in this look: a town lights up from near to far, not in one frame
+
+        private static void Shine(State s, Face f)
+        {
+            bool now = On(f) && StreetLights.Dark && TdConfig.LightsEnabled.Value && s.Distance < TdConfig.LightsKm.Value * 1000f && Airports.Lamp != null;
+            if (f.Glow != null && (!now || f.Tonight != StreetLights.Tonight))
+            {
+                UnityEngine.Object.Destroy(f.Glow);
+                if (f.Night != null) UnityEngine.Object.Destroy(f.Night);
+                f.Glow = null;
+                f.Night = null;
+                f.Lamps = null;
+                f.Shown = null;
+                f.PaneTurns = f.LampTurns = null;
+            }
+            if (now && f.Glow == null)
+            {
+                if (shining++ >= 3)
+                {
+                    nextLook = Mathf.Min(nextLook, Time.unscaledTime + 0.03f);
+                    return;
+                }
+                f.Tonight = StreetLights.Tonight;
+                f.Awake = -1f;
+                List<float> turns = new List<float>();
+                KeyValuePair<Vector3, Color32>[] at = StreetLights.Windows(s.Square, f.Stands, f == s.Near, turns).ToArray();
+                f.LampTurns = turns.ToArray();
+                Array.Sort(f.LampTurns, at);
+                f.Glow = at.Length > 0 ? Airports.Lamps(f.Root.transform, "Lights", at, f == s.Near ? 0.35f : 0.9f, f == s.Near ? 0.8f : 1.1f) : new GameObject("No lights");
+                if (at.Length == 0) f.Glow.transform.SetParent(f.Root.transform, false);
+                else
+                {
+                    f.Lamps = f.Glow.GetComponent<ParticleSystem>();
+                    f.Shown = new ParticleSystem.Particle[at.Length];
+                    f.Lamps.GetParticles(f.Shown);
+                }
+                KeyValuePair<Vector3, Color32>[] beacons = StreetLights.Beacons(s.Square, f.Stands).ToArray();
+                if (beacons.Length > 0) Airports.Lamps(f.Glow.transform, "Beacons", beacons, 0.9f, 2f);
+                HouseMesh.Night n = f.AtNight;
+                if (n != null && n.Vertices.Count > 0 && StreetLights.Pool != null)
+                {
+                    Vector3[] places = new Vector3[n.Vertices.Count / 3];
+                    Vector2[] uv = new Vector2[places.Length];
+                    for (int k = 0; k < places.Length; k++)
+                    {
+                        places[k] = new Vector3(n.Vertices[3 * k], n.Vertices[3 * k + 1], n.Vertices[3 * k + 2]);
+                        uv[k] = new Vector2(n.Uvs[2 * k], n.Uvs[2 * k + 1]);
+                    }
+                    Mesh mesh = f.Night = new Mesh { name = "SP2TD windows at night", indexFormat = places.Length > 65000 ? IndexFormat.UInt32 : IndexFormat.UInt16 };
+                    mesh.SetVertices(places);
+                    mesh.SetUVs(0, uv);
+                    mesh.subMeshCount = 3;
+                    f.PaneTurns = new float[n.Panes.Count / 6];
+                    int[] order = new int[f.PaneTurns.Length], windows = new int[n.Panes.Count];
+                    for (int k = 0; k < order.Length; k++)
+                    {
+                        order[k] = k;
+                        f.PaneTurns[k] = HouseMesh.Turn(n.Habits[k], (int)(s.Square.X * 7f + s.Square.Z * 13f) + k, f.Tonight);
+                    }
+                    Array.Sort(f.PaneTurns, order);
+                    for (int k = 0; k < windows.Length; k++) windows[k] = n.Panes[6 * order[k / 6] + k % 6];
+                    mesh.SetTriangles(windows, 0);
+                    mesh.SetTriangles(TdConfig.LightsBright.Value > 0f ? n.Ground : new List<int>(), 2);
+                    mesh.SetTriangles(TdConfig.LightsBright.Value > 0f ? n.Wash : new List<int>(), 1);
+                    GameObject go = new GameObject("Windows at night");
+                    go.transform.SetParent(f.Glow.transform, false);
+                    go.AddComponent<MeshFilter>().sharedMesh = mesh;
+                    MeshRenderer r = go.AddComponent<MeshRenderer>();
+                    r.sharedMaterials = new[] { StreetLights.Panes, StreetLights.Front, StreetLights.Pool };
+                    r.shadowCastingMode = ShadowCastingMode.Off;
+                    r.receiveShadows = false;
+                    KeyValuePair<Vector3, Color32>[] lanterns = new KeyValuePair<Vector3, Color32>[n.Lamps.Count / 3];
+                    for (int k = 0; k < lanterns.Length; k++) lanterns[k] = new KeyValuePair<Vector3, Color32>(new Vector3(n.Lamps[3 * k], n.Lamps[3 * k + 1], n.Lamps[3 * k + 2]), StreetLights.Pale);
+                    if (lanterns.Length > 0) Airports.Lamps(f.Glow.transform, "Lanterns", lanterns, 0.5f, 1.4f);
+                }
+            }
+            if (!now || Mathf.Abs(f.Awake - StreetLights.Awake) < 0.002f) return;
+            f.Awake = StreetLights.Awake;
+            if (f.Lamps != null) f.Lamps.SetParticles(f.Shown, Lit(f.LampTurns, f.Awake));
+            if (f.Night == null) return;
+            SubMeshDescriptor panes = f.Night.GetSubMesh(0);
+            panes.indexCount = 6 * Lit(f.PaneTurns, f.Awake);
+            f.Night.SetSubMesh(0, panes, MeshUpdateFlags.DontRecalculateBounds | MeshUpdateFlags.DontValidateIndices);
+        }
+
+        // How many of the windows are lit still: those before the first that is dark.
+        private static int Lit(float[] turns, float awake)
+        {
+            int k = Array.BinarySearch(turns, awake);
+            return k < 0 ? ~k : k;
+        }
+
+        // Windows with light now, and all that may have it, for the self-test.
+        public static string Lights()
+        {
+            int lit = 0, all = 0;
+            foreach (State s in squares.Values)
+                foreach (Face f in new[] { s.Near, s.Far })
+                    if (f.PaneTurns != null)
+                    {
+                        lit += Lit(f.PaneTurns, f.Awake);
+                        all += f.PaneTurns.Length;
+                    }
+            return lit + " of " + all + " windows lit";
         }
 
         private static int Start(Streamer ground, StreamField field, State s, Face f, bool far, int making, Vector3? aircraft)
@@ -227,7 +343,7 @@ namespace SP2TerrainDiffusion.Civil
             {
                 told = true;
                 Log.Info("[HOUSES] " + built + " square(s) built, the slowest " + worstMs.ToString("0.0", CultureInfo.InvariantCulture) + " ms on the main thread; this one: " + job.Result.Count + " of " +
-                         s.Square.Houses.Length + " building(s), " + f.Triangles + " triangles" + (far ? ", plain" : ""));
+                         s.Square.Houses.Count(h => h.Building) + " building(s), " + f.Triangles + " triangles" + (far ? ", plain" : ""));
             }
             job.Result.Recycle();
             return true;
@@ -254,38 +370,25 @@ namespace SP2TerrainDiffusion.Civil
             Free(f);
             f.Ground = f.MakingFrom;
             f.Stands = m.Stands.ToList();
-            f.Triangles = m.Indices.Count / 3;
+            f.Vents = m.Vents.ToArray();
+            f.AtNight = m.AtNight;
+            f.Triangles = (m.Indices.Count + m.FlatIndices.Count) / 3;
             if (fresh) nextLook = 0f;            // seen once the ground on screen there is known to be fine enough
             f.Root = new GameObject("SP2TD buildings" + (far ? " (plain)" : ""));
             f.Root.transform.SetParent(TdFlight.Root.transform, false);
             f.Root.transform.localPosition = new Vector3(s.Square.X, s.Square.Y, s.Square.Z);
             f.Root.SetActive(active);
-            if (m.Indices.Count == 0) return;
+            if (m.Indices.Count + m.FlatIndices.Count == 0) return;
 
             Bounds bounds = new Bounds();
             bounds.SetMinMax(new Vector3(m.Low[0], m.Low[1], m.Low[2]), new Vector3(m.High[0], m.High[1], m.High[2]));
-            Mesh mesh = f.Seen = new Mesh { name = "SP2TD buildings" };
-            mesh.SetVertexBufferParams(m.Points, far ? FarLayout : NearLayout);
-            mesh.SetVertexBufferData(m.Data, 0, 0, m.Data.Count, 0, Quick);
-            mesh.SetIndexBufferParams(m.Indices.Count, IndexFormat.UInt32);
-            mesh.SetIndexBufferData(m.Indices, 0, 0, m.Indices.Count, Quick);
-            List<Material> used = new List<Material>();
-            int at = 0, sub = 0;
-            mesh.subMeshCount = m.Triangles.Count(t => t.Count > 0);
-            for (int k = 0; k < HouseMesh.Parts; k++)
+            if (m.Indices.Count > 0) f.Seen = Fill(f.Root, m.Data, m.Width, m.Triangles, m.Indices, bounds, far, !far);
+            if (m.FlatIndices.Count > 0)
             {
-                int n = m.Triangles[k].Count;
-                if (n == 0) continue;
-                mesh.SetSubMesh(sub++, new SubMeshDescriptor(at, n) { bounds = bounds, vertexCount = m.Points }, Quick);
-                used.Add(far ? plain : materials[k]);
-                at += n;
+                f.Lying = new GameObject("Lawns and pavings");
+                f.Lying.transform.SetParent(f.Root.transform, false);
+                f.Flat = Fill(f.Lying, m.FlatData, m.Width, m.FlatTriangles, m.FlatIndices, bounds, far, false);
             }
-            mesh.bounds = bounds;
-            mesh.UploadMeshData(true);
-            f.Root.AddComponent<MeshFilter>().sharedMesh = mesh;
-            MeshRenderer r = f.Root.AddComponent<MeshRenderer>();
-            r.sharedMaterials = used.ToArray();
-            r.shadowCastingMode = far ? ShadowCastingMode.Off : ShadowCastingMode.On;
             if (far || m.SolidTriangles.Count == 0) return;
 
             f.Solid = new Mesh { name = "SP2TD buildings collider" };
@@ -299,6 +402,47 @@ namespace SP2TerrainDiffusion.Civil
             nextLook = 0f;
             solid.transform.SetParent(f.Root.transform, false);
             solid.AddComponent<MeshCollider>().sharedMesh = f.Solid;
+        }
+
+        private static Mesh Fill(GameObject go, List<float> data, int width, List<int>[] triangles, List<int> indices, Bounds bounds, bool far, bool shadows)
+        {
+            Mesh mesh = new Mesh { name = "SP2TD buildings" };
+            int points = data.Count / width, at = 0, sub = 0;
+            mesh.SetVertexBufferParams(points, far ? FarLayout : NearLayout);
+            mesh.SetVertexBufferData(data, 0, 0, data.Count, 0, Quick);
+            mesh.SetIndexBufferParams(indices.Count, IndexFormat.UInt32);
+            mesh.SetIndexBufferData(indices, 0, 0, indices.Count, Quick);
+            List<Material> used = new List<Material>();
+            mesh.subMeshCount = triangles.Count(t => t.Count > 0);
+            for (int k = 0; k < HouseMesh.Parts; k++)
+            {
+                int n = triangles[k].Count;
+                if (n == 0) continue;
+                mesh.SetSubMesh(sub++, new SubMeshDescriptor(at, n) { bounds = bounds, vertexCount = points }, Quick);
+                used.Add(far ? plain : materials[k]);
+                at += n;
+            }
+            mesh.bounds = bounds;
+            mesh.UploadMeshData(true);
+            go.AddComponent<MeshFilter>().sharedMesh = mesh;
+            MeshRenderer r = go.AddComponent<MeshRenderer>();
+            r.sharedMaterials = used.ToArray();
+            r.shadowCastingMode = shadows ? ShadowCastingMode.On : ShadowCastingMode.Off;
+            return mesh;
+        }
+
+        // Unity draws far ground with an error of some of a pixel, which would hide what lies on it: that rises by as much (as in Roads).
+        public static void Lift(Camera eye)
+        {
+            float pixel = 2f * Mathf.Tan(eye.fieldOfView * 0.5f * Mathf.Deg2Rad) / Mathf.Max(1, Screen.height) * TdConfig.RoadPixelError.Value;
+            Vector3 at = eye.transform.position;
+            foreach (State s in squares.Values)
+            {
+                Face f = On(s.Near) ? s.Near : s.Far;
+                if (f.Lying == null) continue;
+                float up = Mathf.Max(0f, (at - f.Root.transform.position).magnitude - 0.7f * Villages.Square.Size - 150f) * pixel;
+                if (Mathf.Abs(f.Lying.transform.localPosition.y - up) > 0.02f) f.Lying.transform.localPosition = new Vector3(0f, up, 0f);
+            }
         }
 
         // ---- what comes from the game's files --------------------------------------------------------------------------------------------------------
@@ -338,7 +482,7 @@ namespace SP2TerrainDiffusion.Civil
             new Source(Walls + "RoofTiles"), new Source(Cabin, "RedRoof", 0.6f, 0.62f, 0.66f, 0.5f),
             new Source(Factory, "CorrugatedWhite", 0.45f, 0.17f, 0.11f, 0.6f), new Source(Factory, "CorrugatedWhite", 0.42f, 0.43f, 0.45f, 0.6f), new Source(Factory, "CorrugatedWhite", 0.24f, 0.34f, 0.28f, 0.6f),
             new Source(Walls + "RooftopGravel"), new Source(Walls + "FacadeTop"), new Source(Tower, "BuildingCastleWall", 1f, 1f, 1f, 0.5f), new Source(Factory, "CorrugatedGate"), new Source(Tower, "WoodBeam"),
-        };
+        };       // from HouseMesh.Part.Earth on: the airports' earth and slabs, pictures drawn by CropArt, colours
 
         private static readonly Dictionary<string, UnityEngine.Object> loaded = new Dictionary<string, UnityEngine.Object>();
         private static ResourceRequest request;
@@ -360,31 +504,83 @@ namespace SP2TerrainDiffusion.Civil
                 request = s.Name == null ? Resources.LoadAsync<Material>(s.Path) : Resources.LoadAsync<GameObject>(s.Path);
                 return false;
             }
+            if (Airports.Surfaces() == null || !Paint()) return false;
             Mix();
             return true;
         }
 
+        private const int Earth = (int)HouseMesh.Part.Earth, Drawn0 = (int)HouseMesh.Part.Lawn, Drawn1 = (int)HouseMesh.Part.Paint;     // Drawn0..Drawn1 - 1 are pictures of ours
+        private static Task<Vegetation.TreeTextures.Picture[]> painting;
+        private static readonly List<Texture2D> pictures = new List<Texture2D>();
+
+        // The pictures drawn by code: made by a worker, one a frame given to the card. True once all are there.
+        private static bool Paint()
+        {
+            if (pictures.Count == Drawn1 - Drawn0) return true;
+            if (painting == null)
+            {
+                painting = Task.Run(() =>
+                {
+                    Vegetation.TreeTextures.Picture[] all = new Vegetation.TreeTextures.Picture[Drawn1 - Drawn0];
+                    Parallel.For(0, all.Length, new ParallelOptions { MaxDegreeOfParallelism = 2 }, k => all[k] = CropArt.Cover((HouseMesh.Part)(Drawn0 + k), 512));
+                    return all;
+                });
+                return false;
+            }
+            if (!painting.IsCompleted) return false;
+            if (painting.IsFaulted) throw painting.Exception.GetBaseException();
+            Vegetation.TreeTextures.Picture p = painting.Result[pictures.Count];
+            Texture2D t = new Texture2D(p.Width, p.Height, TextureFormat.RGBA32, p.Mips.Length, false) { name = "SP2TD " + (HouseMesh.Part)(Drawn0 + pictures.Count), wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Trilinear, anisoLevel = 8 };
+            for (int m = 0; m < p.Mips.Length && m < t.mipmapCount; m++) t.SetPixelData(p.Mips[m], m);
+            t.Compress(false);
+            t.Apply(false, true);
+            pictures.Add(t);
+            made.Add(t);
+            return false;
+        }
+
+        // A row of colours for uv's to point at.
+        private static Texture2D Row(string name, params float[][] colours)
+        {
+            int n = colours.Sum(c => c.Length / 3), at = 0;
+            Texture2D dots = new Texture2D(n, 1, TextureFormat.RGBA32, false) { name = name, filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
+            foreach (float[] c in colours)
+                for (int k = 0; k < c.Length / 3; k++) dots.SetPixel(at++, 0, new Color(c[3 * k], c[3 * k + 1], c[3 * k + 2]));
+            dots.Apply(false, true);
+            made.Add(dots);
+            return dots;
+        }
+
+        private static Material Lit(Shader shader, string name, Texture2D picture, Color colour)
+        {
+            Material m = new Material(shader) { name = name };
+            if (picture != null) m.SetTexture("_BaseMap", picture);
+            m.SetColor("_BaseColor", colour);
+            m.SetFloat("_Smoothness", 0f);
+            made.Add(m);
+            return m;
+        }
+
+        // Of the posts along the streets, in the order of RoadMesh.Metal and Wood; null until the buildings' materials are there.
+        public static Material[] PostMaterials { get; private set; }
+
         private static readonly List<UnityEngine.Object> made = new List<UnityEngine.Object>();
-        private static readonly Dictionary<Material, Color> lamps = new Dictionary<Material, Color>();     // those with windows that shine, and how
-        private static bool? dark;
 
         private static void Mix()
         {
             Shader shader = Shader.Find("Universal Render Pipeline/Lit");      // the same as most of the whole ones, so that both look alike in the shade
-            Texture2D dots = new Texture2D(HouseMesh.Parts, 1, TextureFormat.RGBA32, false) { name = "SP2TD colours of buildings", filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
-            for (int k = 0; k < HouseMesh.Parts; k++) dots.SetPixel(k, 0, new Color(HouseMesh.Colours[3 * k], HouseMesh.Colours[3 * k + 1], HouseMesh.Colours[3 * k + 2]));
-            dots.Apply(false, true);
-            made.Add(dots);
-            plain = new Material(shader) { name = "SP2TD buildings far away" };
-            plain.SetTexture("_BaseMap", dots);
-            plain.SetColor("_BaseColor", Color.white);
-            plain.SetFloat("_Smoothness", 0f);
-            made.Add(plain);
+            plain = Lit(shader, "SP2TD buildings far away", Row("SP2TD colours of buildings", HouseMesh.Colours, HouseMesh.TintColours), Color.white);
+            PostMaterials = new[] { Lit(shader, "SP2TD lamp posts", null, new Color(0.27f, 0.29f, 0.31f)), Lit(shader, "SP2TD wooden poles", null, new Color(0.34f, 0.27f, 0.2f)) };
 
             Material any = GamePieces.MaterialOf(loaded[Factory] as GameObject, "CorrugatedWhite");
             List<string> missing = new List<string>();
             Material[] all = new Material[HouseMesh.Parts];
-            for (int k = 0; k < all.Length; k++)
+            Material[] ground = Airports.Surfaces();
+            all[Earth] = ground[3];
+            all[Earth + 1] = ground[2];
+            for (int k = Drawn0; k < Drawn1; k++) all[k] = Lit(shader, "SP2TD " + (HouseMesh.Part)k, pictures[k - Drawn0], Color.white);
+            all[Drawn1] = Lit(shader, "SP2TD paint", Row("SP2TD paints", HouseMesh.TintColours), Color.white);
+            for (int k = 0; k < Sources.Length; k++)
             {
                 Source s = Sources[k];
                 Material from = s.Name == null ? loaded[s.Path] as Material : GamePieces.MaterialOf(loaded[s.Path] as GameObject, s.Name);
@@ -394,24 +590,14 @@ namespace SP2TerrainDiffusion.Civil
                 if (!good) m.SetColor("_BaseColor", new Color(HouseMesh.Colours[3 * k], HouseMesh.Colours[3 * k + 1], HouseMesh.Colours[3 * k + 2]));
                 else if (s.R >= 0f) m.SetColor("_BaseColor", new Color(s.R, s.G, s.B));
                 if (s.Shine < 1f && m.HasProperty("_Smoothness")) m.SetFloat("_Smoothness", m.GetFloat("_Smoothness") * s.Shine);
-                if (m.HasProperty("_EmissiveColor") && m.GetColor("_EmissiveColor").maxColorComponent > 0f) lamps[m] = m.GetColor("_EmissiveColor");
+                if (m.HasProperty("_EmissiveColor")) m.SetColor("_EmissiveColor", Color.black);       // the lit windows are ours (NightMesh)
                 made.Add(m);
                 all[k] = m;
             }
             loaded.Clear();
-            dark = null;
             materials = all;
-            Log.Info("[HOUSES] materials of the buildings: " + (all.Length - missing.Count) + " of " + all.Length + " from the game, " + lamps.Count + " with windows that shine at night" +
+            Log.Info("[HOUSES] materials of the buildings: " + (Sources.Length - missing.Count) + " of " + Sources.Length + " from the game, " + pictures.Count + " drawn" +
                      (missing.Count > 0 ? "; NOT FOUND, painted plain: " + string.Join(", ", missing) : "") + "; far ones drawn with " + shader.name);
-        }
-
-        // The windows shine after dark only.
-        private static void Night()
-        {
-            bool now = FlightSceneScript.Instance != null && FlightSceneScript.Instance.Environment != null && FlightSceneScript.Instance.Environment.IsDarkOutside;
-            if (dark == now) return;
-            dark = now;
-            foreach (KeyValuePair<Material, Color> m in lamps) m.Key.SetColor("_EmissiveColor", now ? m.Value : Color.black);
         }
 
         // ---- for the teleport and the self-test ---------------------------------------------------------------------------------------------------------
@@ -431,14 +617,14 @@ namespace SP2TerrainDiffusion.Civil
             if (stopped || !TdConfig.BuildingsEnabled.Value) return;
             float room = Mathf.Min(Reach(), Villages.Far - 1f);
             Villages all = Villages.Known;
-            if (all.Distance(x, z) >= room) return;
+            if (all.Clear(x, z) >= room) return;
             for (float r = 5f; r <= 400f; r += 5f)
             {
                 int n = Mathf.CeilToInt(r * 0.8f) + 4;
                 for (int k = 0; k < n; k++)
                 {
                     float a = 2f * Mathf.PI * k / n, px = x + r * Mathf.Cos(a), pz = z + r * Mathf.Sin(a);
-                    if (all.Distance(px, pz) < room) continue;
+                    if (all.Clear(px, pz) < room) continue;
                     x = px;
                     z = pz;
                     return;
@@ -455,7 +641,34 @@ namespace SP2TerrainDiffusion.Civil
             Villages.Square q = s.Square;
             if (!aircraft.HasValue || s.Near.Stands == null || Mathf.Max(Mathf.Abs(aircraft.Value.x - q.X), Mathf.Abs(aircraft.Value.z - q.Z)) > 0.5f * Villages.Square.Size + 100f) return false;
             float reach = Reach();
-            return s.Near.Stands.Any(h => h.Out == null && aircraft.Value.y - reach < h.Eaves + 15f && q.Houses[h.House].Distance(aircraft.Value.x, aircraft.Value.z) < reach + Beyond(q.Houses[h.House].Kind));
+            return s.Near.Stands.Any(h => h.Out == null && !q.Houses[h.House].Cover && aircraft.Value.y - reach < h.Eaves + 15f && q.Houses[h.House].Distance(aircraft.Value.x, aircraft.Value.z) < reach + Beyond(q.Houses[h.House].Kind));
+        }
+
+        // The models of the game that belong to the squares on screen.
+        public static void Pieces(List<Things.Place> into)
+        {
+            foreach (State s in squares.Values)
+            {
+                Face f = On(s.Near) ? s.Near : On(s.Far) ? s.Far : null;
+                if (f?.Stands == null) continue;
+                foreach (HouseMesh.Stood h in f.Stands)
+                    if (h.Out == null && s.Square.Houses[h.House].Kind >= Villages.What.Thing) into.Add(new Things.Place { House = s.Square.Houses[h.House], Floor = h.Floor });
+            }
+        }
+
+        // Where smoke comes out within `range` m of the camera: place, how much.
+        public static void Vents(Vector2 camera, float range, List<Vector4> into)
+        {
+            foreach (State s in squares.Values)
+            {
+                Face f = On(s.Near) ? s.Near : On(s.Far) ? s.Far : null;
+                if (f?.Vents == null || s.Distance > range) continue;
+                for (int k = 0; k < f.Vents.Length; k += 4)
+                {
+                    Vector4 v = new Vector4(s.Square.X + f.Vents[k], s.Square.Y + f.Vents[k + 1], s.Square.Z + f.Vents[k + 2], f.Vents[k + 3]);
+                    if ((v.x - camera.x) * (v.x - camera.x) + (v.z - camera.y) * (v.z - camera.y) < range * range) into.Add(v);
+                }
+            }
         }
 
         public sealed class Shown
@@ -505,10 +718,17 @@ namespace SP2TerrainDiffusion.Civil
         {
             if (f.Seen != null) UnityEngine.Object.Destroy(f.Seen);
             if (f.Solid != null) UnityEngine.Object.Destroy(f.Solid);
+            if (f.Flat != null) UnityEngine.Object.Destroy(f.Flat);
+            if (f.Night != null) UnityEngine.Object.Destroy(f.Night);
             if (f.Root != null) UnityEngine.Object.Destroy(f.Root);
-            f.Seen = f.Solid = null;
-            f.Root = f.Walls = null;
+            f.Seen = f.Solid = f.Flat = f.Night = null;
+            f.AtNight = null;
+            f.Root = f.Walls = f.Lying = f.Glow = null;
+            f.Lamps = null;
+            f.Shown = null;
+            f.PaneTurns = f.LampTurns = null;
             f.Stands = null;
+            f.Vents = null;
             f.Ground = double.NaN;
         }
 
@@ -532,12 +752,13 @@ namespace SP2TerrainDiffusion.Civil
             foreach (UnityEngine.Object m in made)
                 if (m != null) UnityEngine.Object.Destroy(m);
             made.Clear();
-            lamps.Clear();
+            pictures.Clear();
+            painting = null;
+            PostMaterials = null;
             loaded.Clear();
             request = null;
             materials = null;
             plain = null;
-            dark = null;
             known = Villages.Empty;
             waters = null;
             stopped = told = false;

@@ -7,7 +7,7 @@ namespace SP2TerrainDiffusion.Civil
     // A stretch of road as a mesh around its middle, and a plainer one for the wheels. Only numbers. The surface follows the planned heights, and goes
     // over the ground where that stands higher (beside rivers, whose banks the road must not cut); where the ground falls away under it, it is a bridge
     // with parapets and pillars. Where roads meet, both come to one height: the ending road widens into the side of the other, ends share a round place.
-    internal sealed class RoadMesh
+    internal sealed partial class RoadMesh
     {
         public const int Dark = 0, White = 1, Yellow = 2, Dirt = 3, Concrete = 4, Parts = 5;
         public const float Over = 0.12f, OverWater = 2.5f;   // m over the ground and over water at least
@@ -357,7 +357,7 @@ namespace SP2TerrainDiffusion.Civil
                     bool rail = open[r] && !a.Free && !b.Free && !(side < 0 ? left : right);
                     bool first = rail && (r == 0 ? a.S < 0.01f : !open[r - 1] || rows[r - 1].Free || AtMouth(rows[r - 1], a, side));
                     bool last = rail && (r + 2 >= n ? b.S > way.Length - 0.01f : !open[r + 1] || rows[r + 2].Free || AtMouth(b, rows[r + 2], side));
-                    Side(a, b, side, open[r], rail, first, last, main);
+                    if (!Paved(a, b, open[r], side)) Side(a, b, side, open[r], rail, first, last, main);
                 }
                 if (!open[r]) continue;
                 Below(a, b);
@@ -369,6 +369,7 @@ namespace SP2TerrainDiffusion.Civil
             foreach (Meeting m in meets)
                 if (m.On == null && m.Joint.Arms[0].Key == way && m.Joint.Arms[0].Value == m.Start && (m.Start ? chunk.From <= 0f : chunk.To >= way.Length)) Round(m);
             for (int k = (int)Math.Floor(chunk.From / Pillars) + 1; k * Pillars <= chunk.To; k++) Pillar(k);
+            Street(rows, open);
         }
 
         private bool AtMouth(Row a, Row b, int side)

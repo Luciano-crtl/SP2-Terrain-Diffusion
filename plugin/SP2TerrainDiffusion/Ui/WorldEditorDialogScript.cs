@@ -230,7 +230,7 @@ namespace SP2TerrainDiffusion.Ui
                 WorldLimits.AirportDensity, draft.AirportDensity, DensityText, x => draft.AirportDensity = x);
             Slide("Roads", "Roads between the cities and to the villages. Less = remote villages stay without one. 0 = none.",
                 WorldLimits.RoadDensity, draft.RoadDensity, DensityText, x => draft.RoadDensity = x);
-            Slide("Villages", "How many cities, towns and villages there are. 0 = nobody lives here.",
+            Slide("Villages", "How many cities, towns and villages there are, with their squares, gardens, factories and street lights. 0 = nobody lives here.",
                 WorldLimits.VillageDensity, draft.VillageDensity, DensityText, x => draft.VillageDensity = x);
             Slide("Farms", "How much of the good land is farmed: fields, orchards and pastures along the roads. 0 = none.",
                 WorldLimits.FarmDensity, draft.FarmDensity, DensityText, x => draft.FarmDensity = x);

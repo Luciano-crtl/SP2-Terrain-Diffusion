@@ -7,7 +7,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from .. import drainage as D
-from . import airfields, farms, links, names, roads, settle, store
+from . import airfields, farms, links, names, roads, settle, store, yards
 
 TILE = 256
 PLAN_LEVELS = 3  # regions are planned for the map up to this level (as its rivers are)
@@ -215,9 +215,9 @@ def layer(server, w, level: int, tx: int, ty: int, img: np.ndarray) -> tuple[np.
         for q in built.values():
             x, y = at(-(q["houses"][:, 1] + q["z"]) / m - 0.5, (q["houses"][:, 0] + q["x"]) / m - 0.5)
             for a, b, h in zip(x.tolist(), y.tolist(), q["houses"]):
-                if -4 < a < TILE + 4 and -4 < b < TILE + 4:
+                if -4 < a < TILE + 4 and -4 < b < TILE + 4 and (h[8] < len(BUILDINGS) or min(h[3], h[4]) > 15.0 and h[8] not in yards.COVERS):
                     s = 0.5 if level or h[8] < 2 else 1.0
-                    d.rectangle((a - s, b - s, a + s, b + s), fill=BUILDINGS[int(h[8])])
+                    d.rectangle((a - s, b - s, a + s, b + s), fill=BUILDINGS[int(h[8]) if h[8] < len(BUILDINGS) else 5])  # large pieces as depots
     for kind in ("street", "branch", "local", "main"):
         if level > {"street": STREET_LEVELS, "branch": BRANCH_LEVELS, "local": VILLAGE_LEVELS, "main": COARSE_LEVELS}[kind]:
             continue
@@ -282,7 +282,7 @@ def probe(w, x: float, z: float, reach: float) -> dict | None:
     around = [q for a in (u - 1, u, u + 1) for b in (v - 1, v, v + 1) if (q := w.civ.region(a, b)) is not None]
     air = getattr(w, "air", None)
     built = {tuple(q["square"]): q for k, p in (list(air.villages.items()) if air is not None else ()) if abs(k[0] - u) < 2 and abs(k[1] - v) < 2 for q in p}
-    moved = lambda q: {**q, "x": round(t["x"], 1), "z": round(t["z"], 1), "houses": len(t["houses"])} if (t := built.get(tuple(q["square"]))) else q
+    moved = lambda q: {**q, "x": round(t["x"], 1), "z": round(t["z"], 1), "houses": yards.counts(t["houses"])} if (t := built.get(tuple(q["square"]))) else q
     best = min((((q["x"] - x) ** 2 + (q["z"] - z) ** 2, k, q) for k, q in enumerate(moved(q) for a in around for q in a["settlements"])),
                default=None, key=lambda t: t[:2])
     near = min((((f["x"] - x) ** 2 + (f["z"] - z) ** 2, f["id"], f) for k, p in (air.plans.items() if air is not None else ())

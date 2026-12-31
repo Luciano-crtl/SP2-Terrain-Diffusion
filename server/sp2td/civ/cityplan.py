@@ -9,7 +9,7 @@ from __future__ import annotations
 import numpy as np
 from scipy.spatial import cKDTree
 
-from . import villages as V
+from . import villages as V, yards
 
 AVENUE = 3  # as roads.KINDS: a paved street
 LONG, SHORT = 105.0, 140.0  # m between the streets beside the main road, and between those that join them
@@ -17,6 +17,7 @@ FLAT = 0.85  # of the city's width to its length along the main road
 BRIDGE = 260.0  # m of river and valley a street may cross
 APART = 45.0  # m between two roads that do not meet
 LEVEL = 3.0  # m the ground may fall under a depot's lot
+TOWERS_FROM, TOWERS_APART = 50000, 70.0  # people; m between two towers
 CORE, ROWS, DEPOTS = 0.28, 0.6, 0.68  # of the city's radius: high buildings, lower ones up to there; depots from there on
 
 
@@ -243,16 +244,16 @@ class City(V._Village):
         spots = sorted((float(np.hypot(np.interp(m, s, q[:, 0]) - self.at[0], np.interp(m, s, q[:, 1]) - self.at[1])), n, m, side)
                        for n, (k, q, s, a, b) in enumerate(lines) for m in np.arange(a + 25.0, b - 24.0, 25.0) for side in (1, -1))
 
-        def special(want, w, d, build):
+        def special(want, w, d, build, level=None):
             for r, n, m, side in sorted(spots, key=lambda t: (abs(t[0] - want), t[1:])):
                 k, q, s = lines[n][:3]
                 lot = self._lot(k, q, s, m, side, w, d)
-                if self._free(lot, 1.2):
+                if self._free(lot, 1.2) and (level is None or np.ptp(self.L.height(V._outline(lot["corners"]))) < level):
                     if build:
                         self._put(lot, *build)
                     self._take(lot)
-                    return
-        special(0.0, 70.0, 62.0, None)  # a square
+                    return lot
+            return None
         for k in range(3 + int(people / 4e4)):
             special(R * (0.08 + 0.8 * k / (3 + people / 4e4)), 36.0, 44.0, (V.HALL, 18.0, 26.0, 8.0, 2 + (k == 0)))
         # Depots on the roads out, those towards the airfield first; then in the outer streets, near those.
@@ -263,6 +264,16 @@ class City(V._Village):
         first = air[0] if air else next((p for p, road, *_ in out if road), out[-1][0] if out else self.at)
         first = (first - self.at) / max(np.hypot(*(first - self.at)), 1.0)
         ways = sorted((not road, -float((p - self.at) @ first) / R if air or not road else 0.0, r, n, m, side) for p, road, r, n, m, side in out)
+
+        def outside(w, d):
+            for *_, n, m, side in ways:
+                k, q, s = lines[n][:3]
+                lot = self._lot(k, q, s, m, side, w, d)
+                if self._free(lot, 1.2) and np.ptp(self.L.height(V._outline(lot["corners"]))) < LEVEL:
+                    self._take(lot)
+                    return lot
+            return None
+        yards.city(self, lambda share, w, d, level: special(share * R, w, d, None, level), outside)
         left = 5 + int(people / 1.5e4)
         for wide, deep in ((52.0, 58.0), (38.0, 42.0)):
             for *_, n, m, side in ways:
@@ -272,6 +283,10 @@ class City(V._Village):
                 lot = self._lot(k, q, s, m, side, wide, deep)
                 if self._free(lot, 1.2) and np.ptp(self.L.height(lot["corners"])) < LEVEL:
                     self._put(lot, V.DEPOT, self._u(0.66, 0.88) * wide, self._u(0.35, 0.52) * deep, 0.27 * deep, 1)
+                    yards.cover(self, lot, yards.PAVED)
+                    for a in (-0.42, 0.42):
+                        if self.more.random() < 0.6:
+                            yards.put(self, lot, yards.CRATES, 5.0, 3.4, a * wide, 2.0)
                     self._take(lot)
                     left -= 1
         high = 6.0 + 8.0 * min(people / 2e5, 1.0) ** 0.5
@@ -301,7 +316,44 @@ class City(V._Village):
                         m += w
                     else:
                         m += 6.0
+        self._towers(people)
         self.count = n
+
+    def _towers(self, people):
+        """Some of the widest buildings in the middle of a larger city become towers (HouseMesh.Tiers draws those in steps): few, never two side by side."""
+        if people < TOWERS_FROM:
+            return
+        size = min(people / 2.5e5, 1.0) ** 0.5
+        want, most = min(int(round(people / 1.6e4)), 14), 14.0 + 12.0 * size
+        spots = [(h["w"] * h["d"] * self.more.uniform(0.6, 1.0), h) for t in self.lots for h in t.get("houses", ())
+                 if h["kind"] == V.BLOCK and h["w"] >= 25.0 and h["d"] >= 18.0 and np.hypot(*(np.asarray(h["at"]) - self.at)) < 0.8 * CORE * self.radius]
+        done = []
+        for _, h in sorted(spots, key=lambda k: -k[0]):
+            if len(done) >= want:
+                break
+            at = np.asarray(h["at"], dtype=float)
+            if any(np.hypot(*(at - o)) < TOWERS_APART for o in done):
+                continue
+            out = np.hypot(*(at - self.at)) / (CORE * self.radius)
+            floors = int(round(15.0 + (most - 15.0) * (1.0 - 0.6 * out) * self.more.uniform(0.45, 1.0)))
+            if 3.2 * floors + 10.0 < self._sky(at):
+                h["floors"] = floors
+                done.append(at)
+
+    def _sky(self, at) -> float:
+        """m a building there may rise and leave the ways in and out of the airfields open (the plugin's Clearance.cs, for the largest kind)."""
+        ground, room = float(self.L.height(at[None])[0]), 1e9
+        for f in self.L.fields:
+            h = np.radians(f["heading"])
+            along = np.array([np.sin(h), np.cos(h)])
+            d = at - np.array([f["x"], f["z"]])
+            u, v = float(d @ along), abs(float(d[0] * along[1] - d[1] * along[0]))
+            half = 0.5 * f["length"]
+            out = max(abs(u) - half - 60.0, 0.0)
+            if out > 5000.0:
+                continue
+            room = min(room, f["height"] + f["grade"] * float(np.clip(u, -half, half)) + out / 34.0 + max(v - 76.0 - 0.15 * out, 0.0) / 7.0 - ground)
+        return room
 
     def prune(self):
         """Streets end behind their last house or junction."""

@@ -25,13 +25,54 @@ namespace SP2TerrainDiffusion.Diagnostics
         private const float GiveUpAfter = 900f;   // seconds for the whole run
         private const int Mask = 9441296;         // what the game looks at when it sets an aircraft down
 
-        private static readonly bool wanted = Environment.GetCommandLineArgs().Contains("-td-autotest");
-        private static readonly bool airportsOnly = Environment.GetCommandLineArgs().Contains("-td-airports");   // without the show of the pieces
-        private static readonly bool villagesOnly = Environment.GetCommandLineArgs().Contains("-td-villages");
-        private static readonly bool farmsOnly = Environment.GetCommandLineArgs().Contains("-td-farms");
-        private static readonly bool roadsOnly = Environment.GetCommandLineArgs().Contains("-td-roads");
-        private static readonly bool coarse = Environment.GetCommandLineArgs().Contains("-td-coarse");      // roads: on coarser ground too
-        private static readonly bool cost = Environment.GetCommandLineArgs().Contains("-td-cost");   // villages: the frame time without boxes, roads and trees too
+        // The run's words: the command line's, or, in a game that stays open between runs (-td-stay), those of the file Next, which tools/autotest.sh writes.
+        private static readonly string[] words = Words();
+        private static readonly bool wanted = Has("-td-autotest");
+        private static readonly bool stay = Environment.GetCommandLineArgs().Contains("-td-stay");
+        private static string Next => System.IO.Path.Combine(WorldStore.DataRoot, "autotest", "next.txt");
+        private static readonly float begun = Time.realtimeSinceStartup;
+        private static float nextAsk;
+
+        private static bool Has(string word) => words.Contains(word);
+
+        private static string[] Words()
+        {
+            string[] line = Environment.GetCommandLineArgs();
+            if (!line.Contains("-td-autotest")) return new string[0];
+            const string Ran = "SP2TD self-test ran";
+            bool again = AppDomain.CurrentDomain.GetData(Ran) != null;
+            AppDomain.CurrentDomain.SetData(Ran, true);
+            if (!again) return line;
+            if (!System.IO.File.Exists(Next)) return new string[0];        // the plugin was loaded again by hand
+            string[] next = System.IO.File.ReadAllText(Next).Split(new[] { ' ', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            System.IO.File.Delete(Next);
+            return next.Concat(new[] { "-td-autotest" }).ToArray();
+        }
+
+        // The game stays open: another run when the file asks for one, with the plugin as it is on the disk by then.
+        private static void Ask()
+        {
+            if (!stay || Time.realtimeSinceStartup < nextAsk) return;
+            nextAsk = Time.realtimeSinceStartup + 0.5f;
+            if (!System.IO.File.Exists(Next)) return;
+            if (System.IO.File.ReadAllText(Next).Trim() == "quit")
+            {
+                System.IO.File.Delete(Next);
+                Application.Quit();
+                return;
+            }
+            nextAsk = float.MaxValue;
+            BepInEx.Bootstrap.Chainloader.PluginInfos["com.bepis.bepinex.scriptengine"].Instance.Invoke("ReloadPlugins", 0.1f);
+        }
+
+        private static readonly bool airportsOnly = Has("-td-airports");   // without the show of the pieces
+        private static readonly bool worksOnly = Has("-td-pieces");      // the show of the pieces of villages and industry
+        private static readonly bool villagesOnly = Has("-td-villages");
+        private static readonly bool placesOnly = Has("-td-places");     // pictures of the game's own towns, ports and works (vanilla world)
+        private static readonly bool farmsOnly = Has("-td-farms");
+        private static readonly bool roadsOnly = Has("-td-roads");
+        private static readonly bool coarse = Has("-td-coarse");      // roads: on coarser ground too
+        private static readonly bool cost = Has("-td-cost");   // villages: the frame time without boxes, roads and trees too
         private static IEnumerator<object> run;
         private static float resumeAt, deadline;
         private static Func<bool> until;
@@ -48,7 +89,11 @@ namespace SP2TerrainDiffusion.Diagnostics
         // Called every frame by the plugin.
         public static void Tick()
         {
-            if (!wanted || finished) return;
+            if (!wanted || finished)
+            {
+                Ask();
+                return;
+            }
             if (!started)
             {
                 started = true;
@@ -58,7 +103,7 @@ namespace SP2TerrainDiffusion.Diagnostics
                 Log.Info("[AUTO] self-test: pictures in " + folder);
                 run = Steps();
             }
-            if (Time.realtimeSinceStartup > GiveUpAfter)
+            if (Time.realtimeSinceStartup - begun > GiveUpAfter)
             {
                 Finish("gave up after " + GiveUpAfter + " s");
                 return;
@@ -140,8 +185,12 @@ namespace SP2TerrainDiffusion.Diagnostics
             Log.Info("[AUTO] time by what it waited for: " + Longest(spent, 20));
             Log.Info("[AUTO] time by part: " + Longest(parts, 20));
             Log.Info("[AUTO] longest of all: " + Longest(both, 25));
-            Log.Info("[AUTO] end: " + how + ", " + N(Time.realtimeSinceStartup) + " s since the start of the game");
-            Application.Quit();
+            if (eye != null) UnityEngine.Object.Destroy(eye.gameObject);
+            if (picture != null) UnityEngine.Object.Destroy(picture);
+            if (copy != null) UnityEngine.Object.Destroy(copy);
+            if (stage != null) UnityEngine.Object.Destroy(stage.gameObject);
+            Log.Info("[AUTO] end: " + how + ", " + N(Time.realtimeSinceStartup - begun) + " s since the start of the run");
+            if (!stay) Application.Quit();
         }
 
         private static FlightScenePlayer Player => FlightSceneScript.Instance != null ? FlightSceneScript.Instance.LocalPlayer : null;
@@ -155,10 +204,26 @@ namespace SP2TerrainDiffusion.Diagnostics
 
         private static IEnumerator<object> Steps()
         {
+            WorldDefinition world = WorldStore.Current;
+            if (FlightSceneScript.Instance != null && world != null)      // still in the flight of the run before
+            {
+                yield return For(60f, () => Ready() && TdFlight.World != null, "the player");
+                if (!timedOut && TdFlight.World.Id == world.Id)
+                {
+                    yield return Settled(2f);
+                    foreach (object o in Chosen()) yield return o;
+                    yield break;
+                }
+                throw new InvalidOperationException("the game that is open flies in another world");
+            }
             yield return For(180f, () => UnityEngine.SceneManagement.SceneManager.GetActiveScene().name == "MainMenu" && Assets.Scripts.Game.Instance != null);
             if (timedOut) throw new TimeoutException("no main menu");
             yield return 3f;
-            WorldDefinition world = WorldStore.Current;
+            if (placesOnly)
+            {
+                foreach (object o in Places()) yield return o;
+                yield break;
+            }
             if (world == null) throw new InvalidOperationException("no world is selected");
             part = "loading the flight";
             Log.Info("[AUTO] flying into " + world.Name + " (" + world.Mode + ")");
@@ -179,9 +244,23 @@ namespace SP2TerrainDiffusion.Diagnostics
             FlightScenePlayer player = Player;
             Log.Info("[AUTO] player at " + P(player.GlobalPosition) + ", aircraft " + (player.Aircraft != null ? "yes" : "NO") + ", " + Teleport.Status);
             if (Mathf.Abs(player.GlobalPosition.x - at.x) > 2000f) throw new InvalidOperationException("the teleport did not work");
-            foreach (object o in FrameTime("before the pieces")) yield return o;
-            part = "looking for places";
+            foreach (object o in Chosen()) yield return o;
+        }
 
+        // The part of the test that was asked for.
+        private static IEnumerable<object> Chosen()
+        {
+            part = "looking for places";
+            FlightScenePlayer player = Player;
+            Vector3 at = player.GlobalPosition;
+            if (!worksOnly && !villagesOnly && !farmsOnly && !roadsOnly)
+                foreach (object o in FrameTime("before the pieces")) yield return o;
+
+            if (worksOnly)
+            {
+                foreach (object o in Works()) yield return o;
+                yield break;
+            }
             if (villagesOnly)
             {
                 foreach (object o in VillageSteps()) yield return o;
@@ -201,6 +280,162 @@ namespace SP2TerrainDiffusion.Diagnostics
                 foreach (object o in Pieces()) yield return o;
 
             foreach (object o in Airfield()) yield return o;
+        }
+
+        // What the game's own places look like: from above, and from the ground at places picked by chance.
+        private static IEnumerable<object> Places()
+        {
+            if (WorldStore.Current != null) throw new InvalidOperationException("this one wants the vanilla world");
+            part = "loading the flight";
+            WorldSession.LaunchFlight();
+            yield return For(240f, () => Player != null && !Player.IsLoadingCraft && !Player.IsRepositioning && Player.Aircraft != null && Camera.main != null, "the player");
+            if (timedOut) throw new TimeoutException("the flight is not ready");
+            yield return 10f;
+            part = "places";
+            FlightSceneScript.Instance.Environment.TimeOfDay = 9.5f;
+            stage = new GameObject("SP2TD stage").transform;
+            Dictionary<string, Vector3> spots = new Dictionary<string, Vector3>();
+            foreach (Assets.Scripts.Flight.Proximity.ProximityLoadedObject o in UnityEngine.Object.FindObjectsByType<Assets.Scripts.Flight.Proximity.ProximityLoadedObject>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+            {
+                spots[o.Name] = o.Position + GameWorld.Instance.FloatingOriginOffset;
+                Log.Info("[AUTO] place " + o.Name + " at " + P(spots[o.Name]) + ", loads at " + N(Mathf.Sqrt(o.SynchronousLoadDistanceSquared)) + " m");
+            }
+            System.Random luck = new System.Random(5);
+            foreach (KeyValuePair<string, Vector3> spot in spots.OrderBy(q => q.Key))
+            {
+                string[] left = { "terrain", "thermal", "ocean", "reef", "race", "orb", "convoy", "cloud", "wind" };
+                if (left.Any(w => spot.Key.ToLowerInvariant().Contains(w))) continue;
+                PositionUtility.TeleportPlayer(spot.Value + Vector3.up * 700f, Vector3.zero, Vector3.forward * 90f);
+                yield return 3.5f;
+                Assets.Scripts.Flight.Proximity.ProximityLoader loader = Assets.Scripts.Flight.Proximity.ProximityLoader.Instance;
+                GameObject made = loader.GetProximityLoadedGameObject(spot.Key);
+                MeshRenderer[] drawn = made != null ? made.GetComponentsInChildren<MeshRenderer>().Where(m => m.enabled && m.bounds.size.magnitude < 900f).ToArray() : new MeshRenderer[0];
+                if (drawn.Length < 3)
+                {
+                    Log.Info("[AUTO] " + spot.Key + ": " + (made == null ? "not loaded" : drawn.Length + " meshes"));
+                    continue;
+                }
+                foreach (IGrouping<string, Transform> g in made.GetComponentsInChildren<Transform>().Where(t => t.childCount > 3).GroupBy(t => System.Text.RegularExpressions.Regex.Replace(t.name, @"[ _]*\(?\d+\)?$", "")).OrderBy(g => g.Key).Take(60))
+                    Log.Info("[AUTO] in " + spot.Key + ": " + g.Key + " x" + g.Count());
+                float x = Median(drawn.Select(m => m.bounds.center.x)), z = Median(drawn.Select(m => m.bounds.center.z)), y = Median(drawn.Select(m => m.bounds.min.y));
+                float wide = Mathf.Clamp(Median(drawn.Select(m => Mathf.Abs(m.bounds.center.x - x) + Mathf.Abs(m.bounds.center.z - z))) * 1.6f, 60f, 1100f);
+                Log.Info("[AUTO] " + spot.Key + ": " + drawn.Length + " meshes, about " + N(2f * wide) + " m wide");
+                Vector3 c = new Vector3(x, y, z);
+                string file = File(spot.Key);
+                Shoot(file + "-0", c + new Vector3(-0.9f, 0.75f, -1.1f) * wide, c);
+                yield return null;
+                Shoot(file + "-1", c + new Vector3(0.8f, 0.3f, 0.7f) * wide, c);
+                yield return null;
+                for (int k = 2, tries = 0; k < 8 && tries < 60; tries++)
+                {
+                    MeshRenderer m = drawn[luck.Next(drawn.Length)];
+                    if (m == null) continue;
+                    float turn = (float)luck.NextDouble() * 6.283f, off = m.bounds.extents.magnitude * 0.6f + 22f;
+                    Vector3 to = m.bounds.center, from = new Vector3(to.x + off * Mathf.Cos(turn), y + 400f, to.z + off * Mathf.Sin(turn));
+                    if (!Physics.Raycast(from, Vector3.down, out RaycastHit hit, 900f, Mask, QueryTriggerInteraction.Ignore)) continue;
+                    from.y = Mathf.Max(hit.point.y, y - 30f) + (k % 2 == 0 ? 3f : 14f);
+                    if (hit.point.y > m.bounds.max.y + 4f || Physics.Linecast(from, Vector3.Lerp(from, to, 0.35f), Mask, QueryTriggerInteraction.Ignore)) continue;
+                    to.y = Mathf.Min(to.y, from.y + off * 0.25f);
+                    Shoot(file + "-" + k++, from, to);
+                    yield return null;
+                }
+                if (drawn.Length < 150) continue;
+                FlightSceneScript.Instance.Environment.TimeOfDay = 22.5f;
+                yield return 2f;
+                x = Median(drawn.Where(m => m != null).Select(m => m.bounds.center.x));     // the origin may have moved
+                z = Median(drawn.Where(m => m != null).Select(m => m.bounds.center.z));
+                y = Median(drawn.Where(m => m != null).Select(m => m.bounds.min.y));
+                c = new Vector3(x, y, z);
+                Shoot(file + "-8-night", c + new Vector3(-500f, 330f, -600f), c);
+                yield return null;
+                Shoot(file + "-9-night", c + new Vector3(120f, 45f, 140f), c);
+                yield return null;
+                FlightSceneScript.Instance.Environment.TimeOfDay = 9.5f;
+                yield return 1f;
+            }
+        }
+
+        private static float Median(IEnumerable<float> of)
+        {
+            float[] v = of.OrderBy(q => q).ToArray();
+            return v[v.Length / 2];
+        }
+
+        private static IEnumerable<object> Works()
+        {
+            PieceShow.OfWorks = true;
+            PieceShow.Toggle();
+            yield return For(300f, () => PieceShow.IsReady || !PieceShow.IsOpen);
+            if (!PieceShow.IsReady) throw new InvalidOperationException("the pieces did not go up: " + PieceShow.Status);
+            yield return 5f;
+            Log.Info("[AUTO] pieces: " + PieceShow.Status);
+            foreach (object o in FrameTime("with the pieces")) yield return o;
+            Transform root = PieceShow.Root;
+            FlightSceneScript.Instance.Environment.TimeOfDay = 10.5f;
+            foreach (TMPro.TextMeshPro label in root.GetComponentsInChildren<TMPro.TextMeshPro>())
+                if (label.name == "label") label.gameObject.SetActive(false);
+            yield return 4f;
+            List<PieceShow.View> views = PieceShow.Views();
+            float depth = views.Max(v => v.Box.max.z);
+            Shoot("00-overview", new Vector3(0f, 260f, -220f), new Vector3(0f, 0f, depth * 0.45f));
+            yield return null;
+            int n = 10;
+            foreach (PieceShow.View v in views)
+            {
+                Vector3 c = v.Box.center;
+                float r = Mathf.Max(v.Box.extents.magnitude, 4f);
+                Shoot(n++.ToString("00") + "-" + File(v.Name), c + new Vector3(-0.75f, 0.45f, -1f).normalized * r * 2.1f, c);
+                yield return null;
+                Probe(root, v);
+            }
+            // What the game's renderer does with lamps.
+            UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset urp = UnityEngine.Rendering.Universal.UniversalRenderPipeline.asset;
+            Log.Info("[AUTO] lamps: additional lights " + urp.additionalLightsRenderingMode + ", " + urp.maxAdditionalLightsCount + " for each object; " + SystemInfo.graphicsDeviceType);
+            FlightSceneScript.Instance.Environment.TimeOfDay = 23f;
+            yield return 4f;
+            Shoot("91-night", new Vector3(-60f, 25f, -60f), new Vector3(0f, 0f, 30f));
+            yield return null;
+            List<GameObject> lamps = new List<GameObject>();
+            for (int k = 0; k < 12; k++)
+            {
+                GameObject go = new GameObject("lamp");
+                go.transform.SetParent(root, false);
+                go.transform.localPosition = new Vector3(-90f + k * 16f, 7f, k % 2 == 0 ? 4f : 60f);
+                Light l = go.AddComponent<Light>();
+                l.type = LightType.Point;
+                l.range = 24f;
+                l.color = new Color(1f, 0.78f, 0.5f);
+                l.intensity = 40f;
+                lamps.Add(go);
+            }
+            yield return 1f;
+            foreach (object o in FrameTime("with 12 lamps")) yield return o;
+            Shoot("92-lamps", new Vector3(-60f, 25f, -60f), new Vector3(0f, 0f, 30f));
+            yield return null;
+            Shoot("93-lamps-low", new Vector3(-80f, 6f, -30f), new Vector3(-40f, 0f, 60f));
+            yield return null;
+            foreach (GameObject go in lamps) UnityEngine.Object.Destroy(go);
+            Vector3 g = Player.GlobalPosition + new Vector3(40f, 0f, 40f);        // and with the ground
+            for (int k = 0; k < 12; k++)
+            {
+                GameObject go = new GameObject("lamp");
+                go.transform.SetParent(TdFlight.Root.transform, false);
+                float x = g.x + (k % 4) * 30f, z = g.z + k / 4 * 30f;
+                go.transform.localPosition = new Vector3(x, TdFlight.Field.Height(x, z) + 7f, z);
+                Light l = go.AddComponent<Light>();
+                l.type = LightType.Point;
+                l.range = 24f;
+                l.color = new Color(1f, 0.78f, 0.5f);
+                l.intensity = 40f;
+                lamps.Add(go);
+            }
+            yield return 1f;
+            Vector3 from = root.InverseTransformPoint(TdFlight.Root.transform.TransformPoint(g + new Vector3(-50f, 45f, -50f))), to = root.InverseTransformPoint(TdFlight.Root.transform.TransformPoint(g + new Vector3(40f, 0f, 30f)));
+            Shoot("94-lamps-ground", from, to);
+            yield return null;
+            foreach (GameObject go in lamps) UnityEngine.Object.Destroy(go);
+            PieceShow.Toggle();
+            yield return 2f;
         }
 
         private static IEnumerable<object> Pieces()
@@ -284,14 +519,21 @@ namespace SP2TerrainDiffusion.Diagnostics
         {
             int from = Time.frameCount;
             float t = Time.unscaledTime, worst = 0f;
-            yield return For(8f, () =>
+            TdFlight.Costs.Clear();
+            List<float> took = new List<float>();
+            yield return For(3f, () =>
             {
                 worst = Mathf.Max(worst, Time.unscaledDeltaTime);
+                took.Add(Time.unscaledDeltaTime);
                 return false;
             }, "measuring the frame time");
-            float each = (Time.unscaledTime - t) / Mathf.Max(1, Time.frameCount - from);
-            Log.Info("[AUTO] frame time " + what + ": " + N(each * 1000f) + " ms (" + N(1f / each) + " FPS), worst " + N(worst * 1000f) + " ms" +
-                     (TdFlight.Trees != null ? "; " + TdFlight.Trees.Trees + " trees so far, " + TdFlight.Trees.Waiting + " squares being planted" : ""));
+            took.Sort();
+            float usual = took[took.Count / 2];
+            int frames = Mathf.Max(1, Time.frameCount - from);
+            float each = (Time.unscaledTime - t) / frames;
+            string costs = string.Join(", ", TdFlight.Costs.OrderByDescending(c => c.Value).Take(4).Select(c => c.Key + " " + N2((float)c.Value / frames)));
+            Log.Info("[AUTO] frame time " + what + ": " + N(usual * 1000f) + " ms (" + N(1f / usual) + " FPS) the usual one, " + N(each * 1000f) + " on average, worst " + N(worst * 1000f) + " ms" +
+                     (TdFlight.Trees != null ? "; " + TdFlight.Trees.Trees + " trees so far, " + TdFlight.Trees.Waiting + " squares being planted" : "") + "; our ms a frame: " + costs);
         }
 
         // What an aircraft would hit: rays from above, and level ones 1.5 m over the slab from the front.
@@ -488,7 +730,7 @@ namespace SP2TerrainDiffusion.Diagnostics
             List<RoadNet.Chunk> near = net.Chunks.Where(disk).OrderBy(c => (c.X - here.x) * (c.X - here.x) + (c.Z - here.z) * (c.Z - here.z)).ToList();
             Log.Info("[AUTO] roads: " + Roads.Status + "; " + near.Count + " stretches with their ground on the disk");
             int visit = 0;
-            string[] asked = Environment.GetCommandLineArgs().Where(a => a.StartsWith("-td-road=", StringComparison.Ordinal)).Select(a => a.Substring(9)).ToArray();   // way/stretch
+            string[] asked = words.Where(a => a.StartsWith("-td-road=", StringComparison.Ordinal)).Select(a => a.Substring(9)).ToArray();   // way/stretch
             foreach (string a in asked)
                 foreach (RoadNet.Chunk c in net.Chunks.Where(c => c.Way + "/" + c.Index == a).ToList())
                     foreach (object o in Drive(c, ++visit)) yield return o;
@@ -523,7 +765,10 @@ namespace SP2TerrainDiffusion.Diagnostics
             List<Villages.Place> near = Villages.Known.Places.Where(v => !v.Farm).Where(disk).OrderBy(v => (v.X - here.x) * (v.X - here.x) + (v.Z - here.z) * (v.Z - here.z)).ToList();
             Log.Info("[AUTO] villages: " + Roads.Status + ", " + Villages.Known.Count + " buildings; " + near.Count + " with their ground on the disk");
             int visit = 0;
-            foreach (Villages.Place v in near.GroupBy(v => v.City ? "city" : v.Function).Select(g => g.OrderByDescending(v => v.Houses.Length).First()).OrderByDescending(v => v.Houses.Length).Take(5).ToList())
+            string[] asked = words.Where(w => w.StartsWith("-td-at=", StringComparison.Ordinal)).SelectMany(w => w.Substring(7).Split(',')).ToArray();     // these places only
+            List<Villages.Place> visits = asked.Length > 0 ? near.Where(v => asked.Contains(v.Name)).ToList()
+                : near.GroupBy(v => v.City ? "city" : v.Function).Select(g => g.OrderByDescending(v => v.Houses.Length).First()).OrderByDescending(v => v.Houses.Length).Take(5).ToList();
+            foreach (Villages.Place v in visits)
                 foreach (object o in Stroll(v, ++visit)) yield return o;
         }
 
@@ -549,7 +794,7 @@ namespace SP2TerrainDiffusion.Diagnostics
             Log.Info("[AUTO] farms: " + Fields.Status + "; " + all.Count + " larger fields with their ground on the disk: " + string.Join(", ", all.GroupBy(f => f.Crop).OrderBy(g => g.Key).Select(g => g.Key + " " + g.Count())));
             HashSet<Crop> seen = new HashSet<Crop>();
             int visit = 0;
-            while (visit < 9 && Time.realtimeSinceStartup < GiveUpAfter - 170f)
+            while (visit < 9 && Time.realtimeSinceStartup - begun < GiveUpAfter - 170f)
             {
                 // The place with the most crops not seen yet around it.
                 Farms.Field best = null;
@@ -687,6 +932,34 @@ namespace SP2TerrainDiffusion.Diagnostics
             Rest(rest);
         }
 
+        // The streets after dark, by the game's camera, with several strengths of the lamps' light on the ground.
+        private static IEnumerable<object> Lamplight(string tag, Func<Vector3, Vector3> whole)
+        {
+            float was = TdConfig.LightsBright.Value;
+            foreach (float bright in new[] { 1f, 1.6f })
+            {
+                TdConfig.LightsBright.Value = bright;
+                yield return 0.7f;
+                foreach (object o in Screen(tag + "9-lamps-" + N(bright), On(whole(new Vector3(0f, 0f, -45f)), 3.2f), On(whole(new Vector3(0f, 0f, 30f)), 1.5f), 0.7f)) yield return o;
+                foreach (object o in Screen(tag + "9-lamps-above-" + N(bright), On(whole(new Vector3(-60f, 0f, -200f)), 70f), On(whole(new Vector3(0f, 0f, 60f)), 0f), 0.7f)) yield return o;
+            }
+            TdConfig.LightsBright.Value = was;
+            foreach (object o in FrameTime("with lights")) yield return o;
+            TdConfig.LightsBright.Value = 0f;
+            yield return 1f;
+            foreach (object o in FrameTime("with lamps that light nothing")) yield return o;
+            TdConfig.LightsBright.Value = was;
+            TdConfig.LightsEnabled.Value = false;
+            yield return 1f;
+            foreach (object o in FrameTime("without lights")) yield return o;
+            TdConfig.LightsEnabled.Value = true;
+            yield return 1f;
+            foreach (object o in FrameTime("with lights again")) yield return o;
+            FlightSceneScript.Instance.Environment.TimeOfDay = 10.5f;
+            yield return 2f;
+            foreach (object o in FrameTime("by day again")) yield return o;
+        }
+
         private static IEnumerable<object> Stroll(Villages.Place v, int visit)
         {
             string tag = "v" + visit + "-" + (v.City ? "city" : v.Function) + "-";
@@ -699,18 +972,30 @@ namespace SP2TerrainDiffusion.Diagnostics
             string slow = timedOut ? "; NO STREETS STAND" : "";
             yield return Settled(3f);    // finer ground
             FlightSceneScript.Instance.Environment.TimeOfDay = 10.5f;
+            yield return For(60f, () => !Houses.Busy && !Things.Busy, "the buildings and pieces");
             yield return 3f;
             Vector3 offset = GameWorld.Instance.FloatingOriginOffset;
             int ground = 1 << TdFlight.GroundLayer, walls = 1 << GamePieces.StructureLayer, met = 0, buried = 0, hollow = 0, noWall = 0, noRoof = 0, steep = 0, wet = 0, plain = 0;
             float worst = 0f, foot = 0f;
             string where = "";
             List<Houses.Shown> squares = Houses.All();
-            List<Villages.House> doors = new List<Villages.House>();
+            List<Villages.House> doors = new List<Villages.House>(), samples = new List<Villages.House>();
+            SortedDictionary<string, int> others = new SortedDictionary<string, int>(), missed = new SortedDictionary<string, int>();
             foreach (Houses.Shown s in squares)
                 foreach (HouseMesh.Stood one in s.Stands)
                 {
-                    if (s.Square.Places[one.House] != v) continue;
+                    Villages.Place its = s.Square.Places[one.House];      // its region may have been read again since
+                    if (its.Name != v.Name || Math.Abs(its.X - v.X) > 9.0) continue;
                     Villages.House h = s.Square.Houses[one.House];
+                    if (!h.Building)
+                    {
+                        string named = h.Kind >= Villages.What.Thing ? Things.Named(h.Kind) : h.Kind.ToString();
+                        SortedDictionary<string, int> into = one.Out == null ? others : missed;
+                        if (one.Out != null) named += " (" + one.Out + ")";
+                        into[named] = (into.TryGetValue(named, out int had) ? had : 0) + 1;
+                        if (one.Out == null && s.Near && samples.All(d => d.Kind != h.Kind)) samples.Add(h);
+                        continue;
+                    }
                     if (one.Out != null)
                     {
                         if (one.Out == "water") wet++;
@@ -748,9 +1033,30 @@ namespace SP2TerrainDiffusion.Diagnostics
                     if (doors.All(d => d.Kind != h.Kind) || doors.Count(d => d.Kind == h.Kind) < 2 && doors.All(d => Mathf.Abs(d.X - h.X) > 60f)) doors.Add(h);
                 }
             Log.Info("[AUTO] village " + v.Name + " (" + v.Function + (v.City ? ", city" : v.Town ? ", town" : "") + ", " + v.People + " people) at " + N(vx) + ", " + N(vz) + ": " + Teleport.Status + "; " + Roads.Status + slow);
-            Log.Info("[AUTO] buildings: " + Houses.Status + "; " + squares.Sum(s => s.Triangles) + " triangles. Of the " + v.Houses.Length + " of " + v.Name + ": " + met + " in full, " + plain + " plain, " + steep + " left out for the slope, " +
+            Log.Info("[AUTO] buildings: " + Houses.Status + "; " + squares.Sum(s => s.Triangles) + " triangles. Of the " + v.Houses.Count(h => h.Building) + " of " + v.Name + ": " + met + " in full, " + plain + " plain, " + steep + " left out for the slope, " +
                      wet + " for water; " + buried + " with ground over the floor, " + hollow + " with a gap under the base, worst " + N2(worst) + " m" + where + ", highest base " + N2(foot) + " m; " + noWall + " without a wall to hit, " + noRoof +
-                     " without a roof" + (Houses.Lagging().Length > 0 ? "; STILL PLAIN NEAR: " + Houses.Lagging() : "") + (met == 0 || buried + hollow + noWall + noRoof > 0 || met + plain + steep + wet < v.Houses.Length * 9 / 10 ? "; PROBLEM" : ""));
+                     " without a roof" + (Houses.Lagging().Length > 0 ? "; STILL PLAIN NEAR: " + Houses.Lagging() : "") + (met == 0 || buried + hollow + noWall + noRoof > 0 || met + plain + steep + wet < v.Houses.Count(h => h.Building) * 9 / 10 ? "; PROBLEM" : ""));
+            List<string> bad = new List<string>();
+            List<Things.Shown> models = Things.All();
+            foreach (Things.Shown t in models)
+            {
+                Villages.House h = t.House;
+                if (t.Distance > 1200f) continue;
+                Vector3 mid = new Vector3(h.X, t.Floor, h.Z) - offset;
+                float g = TdFlight.Field.Height(h.X, h.Z), high = float.MinValue;
+                for (int k = 0; k < 25; k++)
+                {
+                    Vector3 at = mid + new Vector3(((k % 5 - 2) * 0.2f * h.Width) * h.CosH + ((k / 5 - 2) * 0.2f * h.Depth) * h.SinH, 300f, -((k % 5 - 2) * 0.2f * h.Width) * h.SinH + ((k / 5 - 2) * 0.2f * h.Depth) * h.CosH);
+                    if (Physics.Raycast(at, Vector3.down, out RaycastHit roof, 400f, walls, QueryTriggerInteraction.Ignore)) high = Mathf.Max(high, roof.point.y - mid.y);
+                }
+                Renderer[] seen = t.Root.GetComponentsInChildren<Renderer>().Where(r => !(r is ParticleSystemRenderer)).ToArray();
+                float low = seen.Length > 0 ? seen.Min(r => r.bounds.min.y) - mid.y : 0f, tall = seen.Length > 0 ? seen.Max(r => r.bounds.max.y) - mid.y : 0f;
+                if (seen.Length == 0 || tall < 1f || !t.Solid || high < 1f || low < -6f || low > 0.7f || t.Floor - g > 9f || g > t.Floor + 0.1f)
+                    bad.Add(t.Name + " at " + N(h.X) + ", " + N(h.Z) + ": " + seen.Length + " renderers, from " + N2(low) + " to " + N(tall) + " m over its floor, hit at " + N(high) + " m, floor " + N2(t.Floor - g) + " m over the ground" + (t.Solid ? "" : ", not solid"));
+            }
+            Log.Info("[AUTO] besides the buildings: " + string.Join(", ", others.Select(o => o.Value + " " + o.Key)) + (missed.Count > 0 ? "; left out: " + string.Join(", ", missed.Select(o => o.Value + " " + o.Key)) : "") + "; models " + Things.Status +
+                     (bad.Count > 0 ? "; PROBLEM with " + bad.Count + ": " + string.Join("; ", bad.Take(8)) : ", all as they should be"));
+            Log.Info("[AUTO] streets: " + N(Roads.Shown().Sum(r => r.Value.WalkLength)) + " m of pavement, " + Roads.Shown().Sum(r => r.Value.Lamps.Count / 4) + " lamps, " + Smoke.Count + " chimneys smoking; " + Roads.Net.Ways.Sum(w => w.Trees.Count) + " trees along the streets of the world");
             float middle = Physics.Raycast(new Vector3(vx, 9000f, vz) - offset, Vector3.down, out RaycastHit m, 20000f, ground, QueryTriggerInteraction.Ignore) ? m.point.y + offset.y : Player.GlobalPosition.y;
             stage = new GameObject("SP2TD test axes").transform;    // z along the street
             stage.SetParent(TdFlight.Root.transform, false);
@@ -770,6 +1076,16 @@ namespace SP2TerrainDiffusion.Diagnostics
             yield return null;
             Shoot(tag + "4-street-back", spot(45f, 0f, 3f), spot(-30f, 0f, 1f));
             yield return null;
+            foreach (Villages.House h in samples.OrderByDescending(h => h.Width * h.Depth).Take(9))
+            {
+                float size = Mathf.Max(h.Width, h.Depth, Things.High(h.Kind));
+                Vector3 look = new Vector3(h.X, 0f, h.Z), at = look + Quaternion.Euler(0f, h.Heading * Mathf.Rad2Deg + 32f, 0f) * Vector3.forward * (0.95f * size + 8f);
+                look.y = TdFlight.Field.Height(look.x, look.z) + 0.3f * Things.High(h.Kind);
+                at.y = Mathf.Max(TdFlight.Field.Height(at.x, at.z), look.y) + 2.5f + 0.35f * size;
+                string named = h.Kind >= Villages.What.Thing ? Things.Named(h.Kind) : h.Kind.ToString();
+                Shoot(tag + "piece-" + new string(named.Where(char.IsLetterOrDigit).ToArray()).ToLowerInvariant(), stage.InverseTransformPoint(at - offset), stage.InverseTransformPoint(look - offset));
+                yield return null;
+            }
             foreach (Villages.House h in doors.Take(6))
             {
                 Vector3 look = new Vector3(h.X, 0f, h.Z), at = look + Quaternion.Euler(0f, h.Heading * Mathf.Rad2Deg + 28f, 0f) * Vector3.forward * (0.5f * h.Depth + 9f + 0.7f * h.Width + 2f * h.Floors);
@@ -780,6 +1096,25 @@ namespace SP2TerrainDiffusion.Diagnostics
             }
             Measure(tag + "a", spot);
             yield return For(60f, () => TdFlight.Trees != null && TdFlight.Trees.Waiting == 0, "the trees");
+            // By the game's camera: the only one that sees the plants.
+            Func<Vector3, Vector3> whole = p => stage.localPosition + stage.localRotation * p;
+            Villages.House highest = v.Houses.Where(h => h.Kind == Villages.What.Block).OrderByDescending(h => h.Floors).FirstOrDefault();
+            if (highest.Floors >= HouseMesh.TowerFrom)
+            {
+                Log.Info("[AUTO] towers: " + v.Houses.Count(h => h.Kind == Villages.What.Block && h.Floors >= HouseMesh.TowerFrom) + ", the highest of " + highest.Floors + " storeys; " +
+                         v.Houses.Count(h => h.Kind == Villages.What.Block && h.Floors < HouseMesh.TowerFrom && HouseMesh.Tiers(h).Length > 1) + " others with their last storeys set back");
+                Vector3 mid = new Vector3(highest.X, 0f, highest.Z), front = new Vector3(highest.SinH, 0f, highest.CosH), right = new Vector3(highest.CosH, 0f, -highest.SinH);
+                foreach (object o in Screen(tag + "tower-a", On(mid + 130f * front + 90f * right, 50f), On(mid, 1.5f * highest.Floors))) yield return o;
+                foreach (object o in Screen(tag + "tower-b", On(mid + 45f * front - 25f * right, 2f), On(mid, 1.9f * highest.Floors))) yield return o;
+                foreach (object o in Screen(tag + "tower-c", On(mid + 900f * front + 500f * right, 160f), On(mid, 20f))) yield return o;
+            }
+            foreach (object o in Screen(tag + "3-street-screen", On(whole(spot(-45f, 0f, 0f)), 3.2f), On(whole(spot(30f, 0f, 0f)), 1.5f))) yield return o;
+            if (v.City || v.Town)
+            {
+                foreach (object o in Screen(tag + "3-low-screen", On(whole(spot(-160f, -60f, 0f)), 45f), On(whole(spot(60f, 0f, 0f)), 0f))) yield return o;
+                Villages.House green = samples.FirstOrDefault(h => h.Kind == Villages.What.Park);
+                if (green.Width > 0f) foreach (object o in Screen(tag + "park-screen", On(new Vector3(green.X - 0.7f * green.Width, 0f, green.Z - 0.7f * green.Depth), 9f), On(new Vector3(green.X, 0f, green.Z), 1f))) yield return o;
+            }
             foreach (Vector3 from in new[] { spot(-0.9f * wide, -0.4f * wide, 0.45f * wide), spot(-1500f, 0f, 350f) })
             {
                 UnityEngine.Events.UnityAction hold = () =>
@@ -798,7 +1133,7 @@ namespace SP2TerrainDiffusion.Diagnostics
                 Rest(rest);
             }
             foreach (object o in FrameTime("in " + v.Name)) yield return o;
-            if (visit <= 2 || cost)
+            if (visit == 1 || cost)
             {
                 TdConfig.BuildingsEnabled.Value = false;
                 yield return 2f;
@@ -806,16 +1141,42 @@ namespace SP2TerrainDiffusion.Diagnostics
                 TdConfig.BuildingsEnabled.Value = true;
                 yield return For(30f, () => Houses.All().Count > 0 && !Houses.Busy, "the buildings");
                 yield return 1f;
+                if (cost) foreach (object o in FrameTime("in " + v.Name + " with buildings again")) yield return o;
                 AircraftScript craft = Player.Aircraft;
                 Log.Info("[AUTO] the buildings came around the aircraft: " + Houses.Status + "; " + (craft == null ? "NO AIRCRAFT left; PROBLEM" : "it stands, " + N2(Villages.Known.Distance(Player.GlobalPosition.x, Player.GlobalPosition.z)) + " m from walls, reach " + N(Houses.Reach()) + " m"));
             }
-            if (visit <= 2)
             {
                 FlightSceneScript.Instance.Environment.TimeOfDay = 22f;
                 yield return 3f;
                 Shoot(tag + "7-night-street", spot(-45f, 0f, 4f), spot(30f, 0f, 3f));
                 yield return null;
                 Shoot(tag + "8-night-above", spot(-wide * 0.5f, -0.25f * wide, 0.25f * wide), Vector3.zero);
+                yield return null;
+                foreach (object o in Screen(tag + "7-night-street-screen", On(whole(spot(-45f, 0f, 0f)), 3.2f), On(whole(spot(30f, 0f, 0f)), 1.5f))) yield return o;
+                foreach (object o in Screen(tag + "8-night-far-screen", whole(spot(-2.2f * wide, 0f, 0.5f * wide)), whole(Vector3.zero))) yield return o;
+                if (visit == 1) foreach (object o in FrameTime("in " + v.Name + " at night")) yield return o;
+                foreach (Villages.What kind in new[] { Villages.What.Park, Villages.What.Market, Villages.What.Pitch, Villages.What.Play })
+                {
+                    Villages.House h = v.Houses.Where(k => k.Kind == kind).OrderByDescending(k => k.Width * k.Depth).FirstOrDefault();
+                    if (h.Width > 0f && visit <= 2) foreach (object o in Screen(tag + "9-night-" + kind.ToString().ToLowerInvariant(), On(new Vector3(h.X - 0.75f * h.Width, 0f, h.Z - 0.75f * h.Depth), 9f), On(new Vector3(h.X, 0f, h.Z), 1f), 0.8f)) yield return o;
+                }
+                if (highest.Floors >= HouseMesh.TowerFrom) foreach (object o in Screen(tag + "9-night-tower", On(new Vector3(highest.X + 230f * highest.SinH + 150f * highest.CosH, 0f, highest.Z + 230f * highest.CosH - 150f * highest.SinH), 70f), On(new Vector3(highest.X, 0f, highest.Z), 1.5f * highest.Floors), 0.8f)) yield return o;
+                if (Has("-td-lamps")) foreach (object o in Lamplight(tag, whole)) yield return o;
+                if (Has("-td-late"))
+                {
+                    Villages.House h = highest.Floors > 0 ? highest : v.Houses.OrderBy(k => (k.X - v.X) * (k.X - v.X) + (k.Z - v.Z) * (k.Z - v.Z)).First(k => k.Building);
+                    float off = highest.Floors > 0 ? 230f : 110f;
+                    Vector3 eye = On(new Vector3(h.X + off * h.SinH + 0.65f * off * h.CosH, 0f, h.Z + off * h.CosH - 0.65f * off * h.SinH), 0.3f * off), aim = On(new Vector3(h.X, 0f, h.Z), 1.5f * h.Floors);
+                    int n = 0;
+                    foreach (float hour in new[] { 19f, 22f, 23.5f, 1f, 3f, 5.7f, 12f, 19f, 23.5f })
+                    {
+                        FlightSceneScript.Instance.Environment.TimeOfDay = hour;
+                        yield return 1.5f;
+                        if (hour == 12f) continue;
+                        foreach (object o in Screen(tag + "9-late-" + n++ + "-" + N(hour), eye, aim, 0.7f)) yield return o;
+                        Log.Info("[AUTO] at " + N(hour) + " h, night " + StreetLights.Tonight + ": " + Houses.Lights() + ", " + N(100f * StreetLights.Awake) + " % awake");
+                    }
+                }
                 FlightSceneScript.Instance.Environment.TimeOfDay = 10.5f;
                 yield return 1f;
             }
@@ -824,6 +1185,10 @@ namespace SP2TerrainDiffusion.Diagnostics
                 TdConfig.RoadsEnabled.Value = false;
                 yield return 3f;
                 foreach (object o in FrameTime("in " + v.Name + " without roads")) yield return o;
+                TdConfig.PiecesEnabled.Value = false;
+                yield return 1f;
+                foreach (object o in FrameTime("in " + v.Name + " without roads and models")) yield return o;
+                TdConfig.PiecesEnabled.Value = true;
                 TdConfig.RoadsEnabled.Value = true;
                 yield return For(60f, () => Roads.Standing().Count > 0 && !Roads.Busy, "the roads");
                 bool trees = TdConfig.TreesEnabled.Value;
@@ -1253,8 +1618,9 @@ namespace SP2TerrainDiffusion.Diagnostics
             Vector3 p = root.TransformPoint(from), t = root.TransformPoint(to);
             eye.transform.SetPositionAndRotation(p, Quaternion.LookRotation(t - p));
             Vector3 absolute = p + GameWorld.Instance.FloatingOriginOffset;
-            Airports.Lift(eye, new Vector2(absolute.x, absolute.z));
-            Roads.Lift(eye);
+            if (TdFlight.IsActive) Airports.Lift(eye, new Vector2(absolute.x, absolute.z));
+            if (TdFlight.IsActive) Roads.Lift(eye);
+            if (TdFlight.IsActive) Houses.Lift(eye);
             eye.Render();
             RenderTexture before = RenderTexture.active;
             RenderTexture.active = picture;

@@ -101,11 +101,11 @@ class Assets:
 
     def streamed(self, b: bytes) -> bytes | None:
         """Data kept in the .resS file beside (offset, size and name at the object's end)."""
-        m = list(re.finditer(rb"[\w.]+\.resS", b[-200:]))
+        m = list(re.finditer(rb"[\w.]+\.resS", b[-400:]))
         if not m:
             return None
         name = m[-1][0].decode()
-        i = len(b) - min(200, len(b)) + m[-1].start()
+        i = len(b) - min(400, len(b)) + m[-1].start()
         off, size = struct.unpack_from("<QI", b, i - 16)
         if size == 0:
             return None

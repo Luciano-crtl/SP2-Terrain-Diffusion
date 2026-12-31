@@ -127,6 +127,17 @@ namespace SP2TerrainDiffusion.Ground
             Civil.Airports.PaveNow(streamer, at.x, at.y);
         }
 
+        // ms each part has taken since the self-test last asked.
+        public static readonly Dictionary<string, double> Costs = new Dictionary<string, double>();
+        private static readonly System.Diagnostics.Stopwatch watch = new System.Diagnostics.Stopwatch();
+
+        private static void Took(string part)
+        {
+            Costs.TryGetValue(part, out double before);
+            Costs[part] = before + watch.Elapsed.TotalMilliseconds;
+            watch.Restart();
+        }
+
         public static void Tick()
         {
             if (!IsActive)
@@ -144,11 +155,22 @@ namespace SP2TerrainDiffusion.Ground
             if (streamer != null && haveCamera)
             {
                 Civil.Airfields.Tick(world, streamer, camera, AircraftPosition());
+                watch.Restart();
                 streamer.Tick(camera, CameraHeight(), AircraftPosition());
+                Took("ground");
                 Civil.Airports.Tick(streamer, camera);
+                Took("airports");
+                Civil.StreetLights.Tick();
                 Civil.Roads.Tick(streamer, camera, AircraftPosition());
+                Took("roads");
                 Civil.Houses.Tick(streamer, camera, AircraftPosition());
+                Took("houses");
+                Civil.Things.Tick(streamer, camera, AircraftPosition());
+                Took("models");
+                Civil.Smoke.Tick(camera);
+                Took("smoke");
                 Civil.Fields.Tick(streamer, camera);
+                Took("fields");
             }
             if (water != null && haveCamera)
             {
@@ -600,8 +622,11 @@ namespace SP2TerrainDiffusion.Ground
             }
             if (streamer != null) n += streamer.Dispose();
             Civil.Fields.Clear();
+            Civil.Smoke.Clear();
+            Civil.Things.Clear();
             Civil.Houses.Clear();
             Civil.Roads.Clear();
+            Civil.StreetLights.Clear();
             Civil.Airports.Clear();
             Civil.Airfields.Clear();
             GameTerrainRegistry.Clear();

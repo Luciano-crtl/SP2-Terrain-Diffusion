@@ -25,8 +25,9 @@ from scipy.special import erfinv
 from .. import drainage as D, geology
 from ..fastnoise import fbm, njit
 from ..noise import smoothstep, u01
+from .yards import ROW as HOUSE_COLUMNS
 
-VERSION = 2  # goes up when a rule changes: the farms are laid again (with the roads and villages of the region)
+VERSION = 3  # goes up when a rule changes: the farms are laid again (with the roads and villages of the region)
 
 # Where a crop grows: yearly mean temperature and dryness (Holdridge's ratio, as biomes.py) as trapezoids, days of season at least, the steepest ground (m per
 # m), how common it is. The order is the plugin's (Civil/Farms.cs, Crop).
@@ -627,7 +628,7 @@ def _farmstead(L, ground, e, c, road, rng, side, near) -> list:
                 y = L.height(np.column_stack([(at[0] + x * t[0] + z * out[0]).ravel(), (at[1] + x * t[1] + z * out[1]).ravel()]))
                 if y.max() - y.min() > DROP or y.min() < 1.5:
                     continue
-                rows.append((at[0] - c[0], at[1] - c[1], float(np.arctan2(-out[0], -out[1])), w, d, y.max() + 0.2, y.min(), floors, kind, rng.random(), w + 8.0, d + 14.0))
+                rows.append((at[0] - c[0], at[1] - c[1], float(np.arctan2(-out[0], -out[1])), w, d, y.max() + 0.2, y.min(), floors, kind, rng.random(), w + 8.0, d + (24.0 if kind == HOUSE else 14.0), 10.0 if kind == HOUSE else 0.0))
             if len(rows) < 2 or rows[0][8] != HOUSE:
                 continue
             a, b = q0 - 12.0 * t + 2.0 * out, q1 + 12.0 * t + 2.0 * out
@@ -970,7 +971,7 @@ def lay(L, villages: list) -> list:
             lost += 1
             continue
         out.append({"x": float(c[0]), "z": float(c[1]), "temp": e["temp"], "dry": e["arid"], "giant": giant, "km2": round(total / 1e6, 2),
-                    "fields": np.array(fields, dtype=np.float32), "houses": np.array(houses[k], dtype=np.float32).reshape(-1, 12)})
+                    "fields": np.array(fields, dtype=np.float32), "houses": np.array(houses[k], dtype=np.float32).reshape(-1, HOUSE_COLUMNS)})
     L.info["farms"], L.info["farmsLost"] = len(out), lost
     L.info["farmland"] = round(float(sum(e["km2"] for e in out)), 1)
     L.info["fields"] = sum(len(e["fields"]) for e in out)
@@ -985,7 +986,7 @@ _HEAD = struct.Struct("<2d3i3f")
 
 def pack(u: int, v: int, farms: list) -> bytes:
     """MAGIC, int32 version, u, v, estates; per estate its middle x, z (float64), int32 fields, buildings, giant, float32 temperature, dryness and km2, then
-    float32 fields x COLUMNS and buildings x 12 (as villages.py)."""
+    float32 fields x COLUMNS and buildings x HOUSE_COLUMNS (as villages.py)."""
     out = [MAGIC, struct.pack("<4i", VERSION, u, v, len(farms))]
     for e in farms:
         out.append(_HEAD.pack(e["x"], e["z"], len(e["fields"]), len(e["houses"]), int(e["giant"]), e["temp"], e["dry"], e["km2"]))
@@ -1005,7 +1006,7 @@ def unpack(data: bytes) -> list:
             raise ValueError("a damaged file of farms")
         fields = np.frombuffer(data, "<f4", n * COLUMNS, at).reshape(n, COLUMNS)
         at += 4 * n * COLUMNS
-        houses = np.frombuffer(data, "<f4", h * 12, at).reshape(h, 12)
-        at += 48 * h
+        houses = np.frombuffer(data, "<f4", h * HOUSE_COLUMNS, at).reshape(h, HOUSE_COLUMNS)
+        at += 4 * h * HOUSE_COLUMNS
         out.append({"x": x, "z": z, "giant": bool(giant), "temp": temp, "dry": dry, "km2": km2, "fields": fields, "houses": houses})
     return out

@@ -123,7 +123,7 @@ namespace SP2TerrainDiffusion.Ground
         // The tile whose first (north-west) sample is sample (oi, oj) of the unit's 513² and which has `sub` samples for each of the unit's (2 or 4).
         // (east0, north0): the unit's first sample in the world (m).
         public static Result Make(float[] unit, int samples, Rivers rivers, int oi, int oj, int sub, float spacing, double east0, double north0, Civil.RoadNet roads = null,
-                                  Civil.Farms farms = null)
+                                  Civil.Farms farms = null, Civil.Villages villages = null)
         {
             float step = spacing / sub;                // m between samples; spacing: the unit's
             Result r = new Result { Heights = Buffers.Rent<float>(N * N) };
@@ -148,6 +148,7 @@ namespace SP2TerrainDiffusion.Ground
             bool water = false, gravel = false, white = false;
             bool road = roads != null && roads.Touches((float)(east0 + x0), (float)(north0 - y0 - size), size);
             bool field = farms != null && farms.Touches((float)(east0 + x0) - 8f, (float)(north0 - y0 - size) - 8f, size + 16f);
+            bool lots = villages != null && villages.Touches((float)(east0 + x0), (float)(north0 - y0 - size), size);
             float[] bed = Buffers.Rent<float>(N * N, true), foam = Buffers.Rent<float>(N * N, true);
             float[] levels = Buffers.Rent<float>(N * N);
             float min = float.MaxValue, max = float.MinValue;
@@ -169,6 +170,16 @@ namespace SP2TerrainDiffusion.Ground
                 {
                     tilled = Math.Min(1f, 1f + (inside + 1f) / 7f);
                     g += (Flat(unit, samples, oi, oj, sub, row, col) - g) * tilled;
+                }
+                // And what people laid out: yards, squares, lawns lie on those samples.
+                if (lots && tilled < 1f)
+                {
+                    float near = 1f - Smooth((villages.Distance((float)wx, (float)wy) - 3f) / 7f);
+                    if (near > tilled)
+                    {
+                        g += (Flat(unit, samples, oi, oj, sub, row, col) - g) * near;
+                        tilled = near;
+                    }
                 }
                 float uneven = 0f;   // how much the 15 m levels around differ: hardly on a lake, much along a steep stream
                 float wide = rivers != null && rivers.Levels != null

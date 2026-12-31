@@ -61,6 +61,130 @@ namespace SP2TerrainDiffusion.Civil
             new Look(3, 0.8f, 0.9f, 0x4c4a28, 0x3d5826, 0x587634),         // oil palms
         };
 
+        // What YardMesh lays and stacks: lawns, leaves of hedges and beds, straw, bark (its ridges along u).
+        public static TreeTextures.Picture Cover(HouseMesh.Part part, int size)
+        {
+            if (part == HouseMesh.Part.Beds) return Above(Crop.Vegetables, size);
+            byte[] px = new byte[size * size * 4];
+            int seed = 500 + (int)part;
+            Tone dark = new Tone(part == HouseMesh.Part.Lawn ? 0x46602a : part == HouseMesh.Part.LawnDark ? 0x395223 : part == HouseMesh.Part.Leaves ? 0x1c2d10 : part == HouseMesh.Part.Straw ? 0x8f713a : 0x3a2c20);
+            Tone light = new Tone(part == HouseMesh.Part.Lawn ? 0x647d38 : part == HouseMesh.Part.LawnDark ? 0x536b30 : part == HouseMesh.Part.Leaves ? 0x5f8238 : part == HouseMesh.Part.Straw ? 0xdcc07c : 0x7d6550);
+            for (int y = 0; y < size; y++)
+            for (int x = 0; x < size; x++)
+            {
+                float u = (x + 0.5f) / size, v = (y + 0.5f) / size, grain = TreeTextures.Rand(x, y, seed), t, shade = 1f;
+                switch (part)
+                {
+                    case HouseMesh.Part.Leaves:
+                    {
+                        // Small leaves over each other, dark gaps between.
+                        float a = TreeTextures.Fbm(u, v, 26, 26, 3, seed + 1), b = TreeTextures.Fbm(u, v, 60, 52, 2, seed + 2), deep = TreeTextures.Fbm(u, v, 9, 9, 3, seed + 3);
+                        t = Smooth(0.3f, 0.72f, 0.55f * a + 0.45f * b) * (0.55f + 0.9f * Smooth(0.25f, 0.6f, deep));
+                        shade = 0.88f + 0.24f * grain;
+                        break;
+                    }
+                    case HouseMesh.Part.Straw:
+                    {
+                        float a = TreeTextures.Fbm(u, v, 14, 150, 2, seed + 1), b = TreeTextures.Fbm(u, v, 120, 22, 2, seed + 2);
+                        t = Clamp01(0.5f + 1.6f * (Math.Max(a, b) - 0.6f));
+                        shade = 0.9f + 0.2f * grain;
+                        break;
+                    }
+                    case HouseMesh.Part.Bark:
+                    {
+                        float a = TreeTextures.Fbm(u, v, 5, 30, 4, seed + 1), b = TreeTextures.Fbm(u, v, 16, 70, 2, seed + 2);
+                        t = Smooth(0.36f, 0.66f, 0.7f * a + 0.3f * b);
+                        shade = 0.92f + 0.16f * grain;
+                        break;
+                    }
+                    default:
+                    {
+                        float a = TreeTextures.Fbm(u, v, 150, 130, 2, seed + 1), b = TreeTextures.Fbm(u, v, 22, 22, 3, seed + 2);
+                        t = Clamp01(0.5f + 1.5f * (a - 0.5f) + 0.6f * (b - 0.5f));
+                        shade = 0.93f + 0.14f * grain;
+                        break;
+                    }
+                }
+                Tone c = Tone.Mix(dark, light, Clamp01(t)).Times(shade);
+                int at = (y * size + x) * 4;
+                px[at] = Byte(c.R);
+                px[at + 1] = Byte(c.G);
+                px[at + 2] = Byte(c.B);
+                px[at + 3] = 255;
+            }
+            return new TreeTextures.Picture { Width = size, Height = size, Mips = TreeTextures.Mips(px, size, size, false, 0f) };
+        }
+
+        // Rooms behind lit windows, in the order of HouseMesh.Pane, each size x size.
+        public static TreeTextures.Picture Panes(int size)
+        {
+            int across = HouseMesh.PanesAcross, wide = size * across, high = size * HouseMesh.PanesDown;
+            byte[] px = new byte[wide * high * 4];
+            Tone warm = new Tone(0xffd08a), deep = new Tone(0xc97a34), white = new Tone(0xfff0d4), cool = new Tone(0xeaf2ff), frame = new Tone(0x1c1712), cloth = new Tone(0xd8813c);
+            Tone[] goods = { new Tone(0xb5482f), new Tone(0x3f7a8c), new Tone(0xd9b24a), new Tone(0x5f8f4a), new Tone(0xe6e0d0), new Tone(0x7a4a68) };
+            for (int y = 0; y < high; y++)
+            for (int x = 0; x < wide; x++)
+            {
+                HouseMesh.Pane pane = (HouseMesh.Pane)(y / size * across + x / size);
+                float u = (x % size + 0.5f) / size, v = (y % size + 0.5f) / size, grain = TreeTextures.Rand(x, y, 700);      // v from below
+                float glow = Smooth(1.1f, 0.1f, (float)Math.Sqrt((u - 0.5f) * (u - 0.5f) * 1.4f + (v - 0.8f) * (v - 0.8f)));     // a lamp under the ceiling
+                Tone c;
+                bool shop = pane == HouseMesh.Pane.Shop || pane == HouseMesh.Pane.Shelves;
+                switch (pane)
+                {
+                    case HouseMesh.Pane.Curtains:
+                    {
+                        float open = 0.2f + 0.06f * v, fold = 0.82f + 0.18f * (float)Math.Sin(u * 95f);
+                        c = Math.Min(u, 1f - u) < open ? Tone.Mix(cloth, warm, 0.25f + 0.3f * glow).Times(fold * 0.85f) : Tone.Mix(deep, warm, 0.35f + 0.65f * glow);
+                        break;
+                    }
+                    case HouseMesh.Pane.Blinds:
+                        c = Tone.Mix(deep, white, 0.3f + 0.6f * glow).Times(v * 14f % 1f < 0.28f ? 0.5f : 0.95f);
+                        break;
+                    case HouseMesh.Pane.Office:
+                        c = Tone.Mix(cool.Times(0.55f), cool, glow);
+                        if (v > 0.84f && v < 0.9f && Math.Abs(u - 0.5f) < 0.38f) c = new Tone(0xffffff);      // tubes
+                        if (v < 0.24f) c = c.Times(u * 3f % 1f < 0.7f ? 0.45f : 0.8f);                          // desks
+                        break;
+                    case HouseMesh.Pane.Dim:
+                        c = Tone.Mix(deep.Times(0.4f), deep, glow);
+                        break;
+                    case HouseMesh.Pane.Screen:
+                        c = Tone.Mix(new Tone(0x24384f), new Tone(0x86aee0), Smooth(0.75f, 0.1f, (float)Math.Sqrt((u - 0.6f) * (u - 0.6f) + (v - 0.35f) * (v - 0.35f))));
+                        break;
+                    case HouseMesh.Pane.Shop:
+                    case HouseMesh.Pane.Shelves:
+                    {
+                        c = Tone.Mix(warm.Times(0.8f), white, 0.4f + 0.6f * glow);
+                        bool shelves = pane == HouseMesh.Pane.Shelves;
+                        int row = (int)(v * 5f), place = (int)(u * 9f + 0.37f * row);
+                        float up = v * 5f - row, side = (u * 9f + 0.37f * row) % 1f, tall = 0.35f + 0.5f * TreeTextures.Rand(place, row, 710);
+                        if (shelves && row < 4 && up > 0.12f && up < tall && side > 0.12f && side < 0.88f) c = goods[(int)(TreeTextures.Rand(place, row, 711) * 5.99f)].Times(0.95f);
+                        else if (shelves && row < 4 && up < 0.1f) c = c.Times(0.4f);
+                        else if (!shelves && v < 0.3f && u > 0.08f && u < 0.92f)      // a display in the window
+                        {
+                            int k = (int)(u * 6f);
+                            if (v < 0.12f + 0.16f * TreeTextures.Rand(k, 3, 712) && u * 6f % 1f > 0.18f) c = goods[(int)(TreeTextures.Rand(k, 4, 713) * 5.99f)];
+                        }
+                        if (v > 0.9f) c = c.Times(0.75f);
+                        break;
+                    }
+                    default:
+                        c = Tone.Mix(deep, warm, 0.25f + 0.75f * glow);
+                        if (v < 0.3f && u > 0.55f && u < 0.85f) c = c.Times(0.6f);       // a piece of furniture
+                        break;
+                }
+                if (Math.Min(Math.Min(u, 1f - u), Math.Min(v, 1f - v)) < 0.025f || !shop && (Math.Abs(v - 0.52f) < 0.018f || Math.Abs(u - 0.5f) < 0.018f) || shop && Math.Abs(u - 0.5f) < 0.008f) c = frame;
+                c = c.Times(0.97f + 0.06f * grain);
+                int at = (y * wide + x) * 4;
+                px[at] = Byte(c.R);
+                px[at + 1] = Byte(c.G);
+                px[at + 2] = Byte(c.B);
+                px[at + 3] = 255;
+            }
+            return new TreeTextures.Picture { Width = wide, Height = high, Mips = TreeTextures.Mips(px, wide, high, false, 0f) };
+        }
+
         public static TreeTextures.Picture Above(Crop crop, int size)
         {
             Look l = Looks[(int)crop];

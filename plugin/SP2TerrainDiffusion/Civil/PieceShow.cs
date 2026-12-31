@@ -48,6 +48,8 @@ namespace SP2TerrainDiffusion.Civil
         private static float runwayHeading;
 
         public static bool IsOpen => root != null;
+        public static bool OfWorks;      // the pieces of villages and industry instead of the airports'
+        private static GamePieces.Piece[] Pieces => OfWorks ? GamePieces.Works : GamePieces.All;
 
         // ---- for the self-test (Diagnostics/AutoTest) ----
 
@@ -76,7 +78,7 @@ namespace SP2TerrainDiffusion.Civil
                 switch (step)
                 {
                     case Step.Load: return "loading the game's islands, " + next + " of " + paths.Count;
-                    case Step.Copy: return "copying the pieces, " + next + " of " + GamePieces.All.Length;
+                    case Step.Copy: return "copying the pieces, " + next + " of " + Pieces.Length;
                     case Step.Ground:
                     case Step.Place: return "putting them up";
                     default: return items.Count + " pieces" + (failed > 0 ? ", " + failed + " with problems (red)" : "");
@@ -104,7 +106,7 @@ namespace SP2TerrainDiffusion.Civil
             root.transform.SetParent(TdFlight.Root.transform, false);   // absolute coordinates inside
             staging = new GameObject("SP2TD piece show, waiting");       // off, and near the origin: exact sizes
             staging.SetActive(false);
-            paths = new[] { DalandBase, KunimitsuBase, HangarA, GamePieces.StylesPath }.Concat(GamePieces.All.Select(p => p.Path)).Distinct().ToList();
+            paths = new[] { DalandBase, KunimitsuBase, HangarA, GamePieces.StylesPath }.Concat(Pieces.Select(p => p.Path)).Distinct().ToList();
             step = Step.Load;
             next = failed = 0;
             request = null;
@@ -160,13 +162,13 @@ namespace SP2TerrainDiffusion.Civil
 
         private static void CopyNext()
         {
-            if (next >= GamePieces.All.Length)
+            if (next >= Pieces.Length)
             {
-                AddBuildings();
+                if (!OfWorks) AddBuildings();
                 step = Step.Ground;
                 return;
             }
-            GamePieces.Piece piece = GamePieces.All[next++];
+            GamePieces.Piece piece = Pieces[next++];
             Item item = new Item { Name = piece.Name };
             items.Add(item);
             clock.Restart();
@@ -180,7 +182,7 @@ namespace SP2TerrainDiffusion.Civil
                     return;
                 }
                 item.Holder = Holder(item.Name);
-                GamePieces.Copy(from, item.Holder.transform, piece.Sink, out item.Size, item.Notes);
+                GamePieces.Copy(from, item.Holder.transform, piece, out item.Size, item.Notes);
                 List<string> bad = GamePieces.Mend(item.Holder, plain);
                 if (bad.Count > 0) item.Problem = "material(s) that don't draw" + (plain != null ? ", replaced" : "") + ": " + string.Join(", ", bad);
                 if (item.Size == Vector3.zero) item.Problem = "nothing to see";

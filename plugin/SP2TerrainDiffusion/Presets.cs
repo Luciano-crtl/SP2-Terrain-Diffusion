@@ -53,6 +53,10 @@ namespace SP2TerrainDiffusion
                 R(TdConfig.BuildingsKm, 4f, 8f, 10f),
                 R(TdConfig.FarmsKm, 4f, 8f, 10f),
                 R(TdConfig.BuildingsNearKm, 0.8f, 2.2f, 3f),
+                R(TdConfig.PieceDetail, 0.6f, 1.3f, 1.6f),
+                R(TdConfig.StreetsKm, 0.6f, 1.6f, 2f),
+                R(TdConfig.LightsKm, 4f, 8f, 10f),
+                R(TdConfig.SmokeKm, 0.8f, 2f, 2.5f),
             });
         }
 

@@ -9,7 +9,7 @@ namespace SP2TerrainDiffusion.Civil
     // would need too high a base, or stand in water, is left out. Only numbers, so workers build it and it runs outside the game.
     //
     // Near, each part has its material (Houses.Materials); far, one mesh of plain walls and roofs with a colour at each vertex.
-    internal sealed class HouseMesh
+    internal sealed partial class HouseMesh
     {
         // By material. "Front" is the storey with the door.
         public enum Part
@@ -17,9 +17,10 @@ namespace SP2TerrainDiffusion.Civil
             ChalkFront, Chalk, OchreFront, Ochre, StoneFront, Stone, ClayFront, Clay, Stucco, BoardsRed, BoardsWhite, BoardsYellow, BoardsBlue, Planks, SheetWhite, SheetGrey, SheetBlue,
             Flats, Arches, Offices, Villa, Brick, Glass, ShopFlats, ShopDoor, ShopOffices, ShopVilla, ShopBrick, Lobby,
             Tiles, Shingles, RoofRed, RoofGrey, RoofGreen, Gravel, Rim, Base, Gate, Beam,
+            Earth, Slabs, Lawn, LawnDark, Leaves, Beds, Straw, Bark, Paint,      // of YardMesh.cs; Paint: small things in flat colours (Tint)
         }
 
-        public const int Parts = (int)Part.Beam + 1;
+        public const int Parts = (int)Part.Paint + 1;
 
         // sRGB colour of each part seen from far away: the mean of its picture times its tint.
         public static readonly float[] Colours =
@@ -29,6 +30,7 @@ namespace SP2TerrainDiffusion.Civil
             0.70f, 0.66f, 0.60f, 0.62f, 0.54f, 0.62f, 0.62f, 0.60f, 0.58f, 0.50f, 0.43f, 0.42f, 0.44f, 0.36f, 0.35f, 0.38f, 0.46f, 0.52f, 0.62f, 0.62f, 0.60f, 0.62f, 0.56f, 0.50f, 0.44f, 0.48f, 0.52f,
             0.48f, 0.42f, 0.42f, 0.46f, 0.40f, 0.40f, 0.36f, 0.44f, 0.50f,
             0.60f, 0.30f, 0.18f, 0.30f, 0.31f, 0.33f, 0.50f, 0.20f, 0.17f, 0.42f, 0.43f, 0.45f, 0.24f, 0.34f, 0.28f, 0.40f, 0.36f, 0.32f, 0.66f, 0.60f, 0.55f, 0.47f, 0.43f, 0.41f, 0.56f, 0.55f, 0.53f, 0.34f, 0.28f, 0.24f,
+            0.47f, 0.40f, 0.31f, 0.62f, 0.61f, 0.58f, 0.33f, 0.43f, 0.19f, 0.27f, 0.37f, 0.16f, 0.20f, 0.29f, 0.12f, 0.36f, 0.33f, 0.20f, 0.74f, 0.62f, 0.34f, 0.35f, 0.27f, 0.20f, 0.80f, 0.80f, 0.80f,
         };
 
         public struct Stood
@@ -39,13 +41,17 @@ namespace SP2TerrainDiffusion.Civil
         }
 
         // One vertex after the other, around the square's middle: place 3, normal 3, then near tangent 4, uv 2, the building's own numbers 2 (they pick the
-        // hue of its walls and its lit windows), far uv 2 into a picture with one dot per part, in the order of Colours. Every face has its own vertices.
+        // hue of its walls and its lit windows), far uv 2 into a picture with one dot per part, in the order of Colours, then of TintColours. Every face has its own vertices.
         public const int NearWidth = 14, FarWidth = 8;
         public readonly List<float> Data = new List<float>();
         public int Width => far ? FarWidth : NearWidth;
-        public int Points => Data.Count / Width;
         public readonly List<int>[] Triangles = new List<int>[Parts];     // far: all in the first
         public readonly List<int> Indices = new List<int>();              // the same, part after part
+        // What lies on the ground: apart, because it has to rise with the distance.
+        public readonly List<float> FlatData = new List<float>();
+        public readonly List<int>[] FlatTriangles = new List<int>[Parts];
+        public readonly List<int> FlatIndices = new List<int>();
+        private bool lying;
         public readonly float[] Low = new float[3], High = new float[3];  // the box around it all
         public readonly List<float> SolidVertices = new List<float>();    // what aircraft meet
         public readonly List<int> SolidTriangles = new List<int>();
@@ -62,7 +68,11 @@ namespace SP2TerrainDiffusion.Civil
 
         private HouseMesh()
         {
-            for (int k = 0; k < Parts; k++) Triangles[k] = new List<int>();
+            for (int k = 0; k < Parts; k++)
+            {
+                Triangles[k] = new List<int>();
+                FlatTriangles[k] = new List<int>();
+            }
         }
 
         private static readonly ConcurrentBag<HouseMesh> spare = new ConcurrentBag<HouseMesh>();
@@ -73,11 +83,17 @@ namespace SP2TerrainDiffusion.Civil
             Data.Clear();
             Indices.Clear();
             foreach (List<int> l in Triangles) l.Clear();
+            FlatData.Clear();
+            FlatIndices.Clear();
+            foreach (List<int> l in FlatTriangles) l.Clear();
+            lying = false;
             SolidVertices.Clear();
             SolidTriangles.Clear();
             Stands.Clear();
+            Vents.Clear();
+            AtNight = new Night();
             Count = 0;
-            highest = lowest = null;
+            highest = lowest = water = null;
             around = null;
             if (spare.Count < 6) spare.Add(this);
         }
@@ -90,12 +106,19 @@ namespace SP2TerrainDiffusion.Civil
             m.far = far;
             m.highest = highest;
             m.lowest = lowest;
+            m.water = water;
             m.around = square.Beside ?? square.Houses;
             for (int k = 0; k < square.Houses.Length; k++)
             {
                 Villages.House h = square.Houses[k];
+                if (h.Kind == Villages.What.Pier)
+                {
+                    m.Stands.Add(m.Pier(h, square, k));
+                    continue;
+                }
                 float low = float.MaxValue, high = float.MinValue;
                 bool wet = false;
+                int looked = 0, under = 0;
                 int na = 1 + (int)Math.Ceiling(h.Width / 5f), nb = 1 + (int)Math.Ceiling(h.Depth / 5f);
                 for (int i = 0; i <= na; i++)
                 for (int j = 0; j <= nb; j++)
@@ -110,30 +133,47 @@ namespace SP2TerrainDiffusion.Civil
                     }
                     low = Math.Min(low, l);
                     high = Math.Max(high, t);
-                    if ((i == 0 || i == na) && (j == 0 || j == nb)) wet |= water(x, z) > l - 0.3f;
+                    if (!h.Cover && (i == 0 || i == na) && (j == 0 || j == nb)) wet |= water(x, z) > l - 0.3f;
+                    looked++;
+                    if (h.Cover && water(x, z) > l) under++;
                 }
+                m.damp = under > 0;
+                wet |= under > looked / 4;
                 Stood s = new Stood { House = k, Low = low, High = high, Floor = high + Over };
-                float most = h.Kind == Villages.What.Block && h.Floors > 3 || h.Kind == Villages.What.Depot ? 6f : h.Kind == Villages.What.House || h.Kind == Villages.What.Barn ? 3.5f : 4.5f;
+                float most = h.Cover ? 1e9f : h.Kind >= Villages.What.Logs && h.Kind < Villages.What.Thing ? Fall(h.Kind) : h.Kind == Villages.What.Block && h.Floors > 3 || h.Kind == Villages.What.Depot ? 6f : h.Kind == Villages.What.House || h.Kind == Villages.What.Barn ? 3.5f : 4.5f;
                 if (wet) s.Out = "water";
                 else if (high - low > most) s.Out = "steep";
                 else
                 {
                     m.Set(h, square, s.Floor);
-                    s.Eaves = s.Floor + m.Raise(square.Places[k], low - s.Floor - Sunk);
-                    m.Count++;
+                    s.Eaves = s.Floor;
+                    if (h.Kind >= Villages.What.Thing)
+                    {
+                        if (Things.Big(h.Kind)) m.Base(low - s.Floor - Sunk);
+                    }
+                    else if (h.Building)
+                    {
+                        s.Eaves += m.Raise(square.Places[k], low - s.Floor - Sunk);
+                        m.Wash(square.Places[k], low - s.Floor - Sunk, s.Eaves - s.Floor);
+                        if (h.Kind == Villages.What.House || h.Kind == Villages.What.Block) m.Garden(square.Places[k]);
+                        m.Count++;
+                    }
+                    else m.Other(square.Places[k], low - s.Floor - Sunk);
                 }
                 m.Stands.Add(s);
             }
             foreach (List<int> l in m.Triangles) m.Indices.AddRange(l);
+            foreach (List<int> l in m.FlatTriangles) m.FlatIndices.AddRange(l);
             for (int c = 0; c < 3; c++)
             {
                 m.Low[c] = float.MaxValue;
                 m.High[c] = float.MinValue;
-                for (int k = c; k < m.Data.Count; k += m.Width)
-                {
-                    m.Low[c] = Math.Min(m.Low[c], m.Data[k]);
-                    m.High[c] = Math.Max(m.High[c], m.Data[k]);
-                }
+                foreach (List<float> data in new[] { m.Data, m.FlatData })
+                    for (int k = c; k < data.Count; k += m.Width)
+                    {
+                        m.Low[c] = Math.Min(m.Low[c], data[k]);
+                        m.High[c] = Math.Max(m.High[c], data[k]);
+                    }
             }
             return m;
         }
@@ -150,6 +190,8 @@ namespace SP2TerrainDiffusion.Civil
             dice = (uint)BitConverter.ToInt32(BitConverter.GetBytes(h.X * 31.7f + h.Z), 0) ^ (uint)(h.Luck * 1e6f);
             seedA = Roll() * 499f;
             seedB = Roll() * 499f;
+            hasDoor = false;
+            Dusk(h);
         }
 
         // The next of this building's random numbers, 0..1: the same near and far, so far may not skip any that near takes.
@@ -232,7 +274,11 @@ namespace SP2TerrainDiffusion.Civil
             Ground(box, foot);
             Solid(box, foot, top);
             Storeys(box, s.Wall, floors, door);
-            if (s.Flat) Terrace(box, top, 0.55f);
+            if (s.Flat)
+            {
+                Terrace(box, top, 0.55f);
+                if (chimney < 0.7f) RoofTank((side - 0.5f) * box.HA, box.B - 0.5f * box.HB, top + 0.05f, door);
+            }
             else
             {
                 bool along = w >= main;
@@ -242,6 +288,7 @@ namespace SP2TerrainDiffusion.Civil
                     float ridge = top + Math.Min(box.HA, box.HB) * s.Pitch, off = (chimney - 0.37f) * (along ? box.HA : box.HB) * 1.6f;
                     Box c = along ? new Box(off, box.B - 0.5f, 0.35f, 0.35f) : new Box(0.5f, box.B + off, 0.35f, 0.35f);
                     if (!far) Block(c, ridge - 1.4f, ridge + 0.8f, Part.Base, 2.5f, true);
+                    if (p.Temp < 13f && annexe * 7f % 1f < (p.Temp < 6f ? 0.6f : 0.3f)) Vent(c.A, ridge + 0.9f, c.B, 1f);
                 }
             }
             if (behind)
@@ -355,55 +402,104 @@ namespace SP2TerrainDiffusion.Civil
                     }
                 }
             }
-            if ((p.Function == "mining" || p.Function == "quarrying") && stack < 0.6f) Drum(-box.HA + 1.6f, -box.HB + 1.6f, 0.9f, 0.5f * top, top + 6f + 8f * stack, Part.Base, false);
+            if ((p.Function == "mining" || p.Function == "quarrying") && stack < 0.6f)
+            {
+                Drum(-box.HA + 1.6f, -box.HB + 1.6f, 0.9f, 0.5f * top, top + 6f + 8f * stack, Part.Base, false);
+                Vent(-box.HA + 1.6f, top + 6.2f + 8f * stack, -box.HB + 1.6f, 3f);
+            }
             return top;
         }
+
+        // Floors From..To of a building in steps, how far along the front its middle is and half its size, as parts of the whole's half width and half depth.
+        public struct Tier
+        {
+            public int From, To;
+            public float A, Wide, Deep;
+        }
+
+        // High buildings stand in steps: a slimmer tower on a wide foot, sometimes a still slimmer top; of the others some have their last floors set back.
+        public static Tier[] Tiers(Villages.House h)
+        {
+            int n = Math.Max(1, h.Floors), own = (int)(h.Luck * 1e6f);
+            float R(int k) => Water.RiverCurrent.Hash(own, k, 490);
+            Tier all = new Tier { To = n, Wide = 1f, Deep = 1f };
+            if (h.Kind != Villages.What.Block || n < 8 || Math.Min(h.Width, h.Depth) < 15f || n < TowerFrom && R(0) >= 0.35f) return new[] { all };
+            bool tower = n >= TowerFrom;
+            all.To = tower ? 3 + (int)(2.99f * R(1)) : n - 2 - (int)(1.99f * R(1));
+            Tier next = new Tier { From = all.To, To = n, Wide = 0.68f + 0.16f * R(2), Deep = 0.74f + 0.12f * R(3) };
+            next.A = (1f - next.Wide) * 0.7f * (2f * R(4) - 1f);
+            if (n < 18 || R(5) >= 0.6f) return new[] { all, next };
+            next.To = n - 3 - (int)(3.99f * R(6));
+            return new[] { all, next, new Tier { From = next.To, To = n, A = next.A, Wide = 0.74f * next.Wide, Deep = 0.78f * next.Deep } };
+        }
+
+        public const int TowerFrom = 15;           // floors
+        public const float TownStorey = 3.2f;      // m
 
         // Town buildings: a storey of shops and doors, then rows of windows.
         private float Tall(Villages.Place p, float foot, int floors)
         {
             float r = Roll(), pitch = Roll(), extra = Roll();
             Part wall = floors >= 8 ? r < 0.4f ? Part.Glass : r < 0.75f ? Part.Offices : Part.Flats : floors >= 5 ? r < 0.35f ? Part.Offices : r < 0.6f ? Part.Flats : r < 0.8f ? Part.Arches : Part.Stucco
-                : r < 0.25f ? Part.Arches : r < 0.45f ? Part.Villa : r < 0.65f ? Part.Brick : r < 0.85f ? Part.Stucco : Part.Flats;
-            float street = wall == Part.Villa || wall == Part.Brick ? 3.7f : wall == Part.Offices || wall == Part.Stucco || wall == Part.Glass ? 4.4f : 4.2f, storey = 3.2f;
-            float top = street + storey * (floors - 1) + ((wall == Part.Villa || wall == Part.Brick) && floors > 1 ? 0.6f : 0f);
-            Box box = new Box(0f, 0f, 0.5f * house.Width, 0.5f * house.Depth);
+                : r < 0.25f ? Part.Arches : r < 0.45f ? Part.Villa : r < 0.65f ? Part.Brick : r < 0.85f ? Part.Stucco : Part.Flats, above = wall;
+            if (floors >= TowerFrom) wall = wall == Part.Glass ? Part.Offices : wall == Part.Flats ? Part.Arches : Part.Stucco;       // the tower's foot is another building than the tower
+            float street = wall == Part.Villa || wall == Part.Brick ? 3.7f : wall == Part.Offices || wall == Part.Stucco || wall == Part.Glass ? 4.4f : 4.2f, storey = TownStorey;
+            if (wall == Part.Flats || wall == Part.Arches || wall == Part.Offices || wall == Part.Stucco) this.street = street - 0.1f;
+            Box whole = new Box(0f, 0f, 0.5f * house.Width, 0.5f * house.Depth), box = whole;
             Ground(box, foot);
-            Solid(box, foot, top);
-            if (far) Walls(box, wall, 0f, top);
-            else for (int side = 0; side < 4; side++)
+            float top = 0f;
+            Tier[] tiers = floors == house.Floors ? Tiers(house) : new[] { new Tier { To = floors, Wide = 1f, Deep = 1f } };
+            foreach (Tier t in tiers)
             {
-                float length = side % 2 == 0 ? 2f * box.HA : 2f * box.HB;
-                Shops(box, side, length, wall, street);
-                float y = street;
-                for (int f = 1; f < floors; f++)
+                if (t.From > 0) Terrace(box, top, 0.9f);
+                box = new Box(t.A * whole.HA, 0f, t.Wide * whole.HA, t.Deep * whole.HB);
+                float low = top;
+                top = street + storey * (t.To - 1) + ((wall == Part.Villa || wall == Part.Brick) && floors > 1 ? 0.6f : 0f);
+                Part face = t.From > 0 ? above : wall;
+                Solid(box, t.From > 0 ? low : foot, top);
+                if (far)
                 {
-                    float v0 = 0f, v1 = 1f, tile = 2.6f, high = storey;
-                    if (wall == Part.Flats || wall == Part.Arches)
+                    Walls(box, face, low, top);
+                    continue;
+                }
+                for (int side = 0; side < 4; side++)
+                {
+                    float length = side % 2 == 0 ? 2f * box.HA : 2f * box.HB, y = low;
+                    if (t.From == 0)
                     {
-                        tile = wall == Part.Flats ? 3.6f : 4.6f;
-                        v0 = f % 2 == 1 ? 0f : 0.5f;
-                        v1 = v0 + 0.5f;
+                        Shops(box, side, length, wall, street);
+                        y = street;
                     }
-                    else if (wall == Part.Villa || wall == Part.Brick)
+                    int first = Math.Max(t.From, 1);
+                    for (int f = 1; f <= t.To - first; f++)
                     {
-                        tile = 5.6f;
-                        if (f == floors - 1)
+                        float v0 = 0f, v1 = 1f, tile = 2.6f, high = storey;
+                        if (face == Part.Flats || face == Part.Arches)
                         {
-                            v0 = 0.4f;
-                            high += 0.6f;
+                            tile = face == Part.Flats ? 3.6f : 4.6f;
+                            v0 = f % 2 == 1 ? 0f : 0.5f;
+                            v1 = v0 + 0.5f;
                         }
-                        else v1 = 0.4f;
+                        else if (face == Part.Villa || face == Part.Brick)
+                        {
+                            tile = 5.6f;
+                            if (f == floors - 1)
+                            {
+                                v0 = 0.4f;
+                                high += 0.6f;
+                            }
+                            else v1 = 0.4f;
+                        }
+                        else if (face == Part.Glass)
+                        {
+                            tile = 9f;
+                            v0 = f % 3 == 1 ? 0f : f % 3 == 2 ? 0.45f : 0.725f;
+                            v1 = f % 3 == 1 ? 0.45f : f % 3 == 2 ? 0.725f : 1f;
+                        }
+                        int n = Math.Max(1, (int)Math.Round(length / tile));
+                        Strip(face, box, side, 0f, length, y, y + high, 0f, n, v0, v1, 0f);
+                        y += high;
                     }
-                    else if (wall == Part.Glass)
-                    {
-                        tile = 9f;
-                        v0 = f % 3 == 1 ? 0f : f % 3 == 2 ? 0.45f : 0.725f;
-                        v1 = f % 3 == 1 ? 0.45f : f % 3 == 2 ? 0.725f : 1f;
-                    }
-                    int n = Math.Max(1, (int)Math.Round(length / tile));
-                    Strip(wall, box, side, 0f, length, y, y + high, 0f, n, v0, v1, 0f);
-                    y += high;
                 }
             }
             bool roofed = floors <= 5 && wall != Part.Offices && wall != Part.Glass && p.Dry < 1.7f;
@@ -414,6 +510,14 @@ namespace SP2TerrainDiffusion.Civil
                 Box hut = new Box((extra - 0.5f) * box.HA, -0.3f * box.HB, Math.Min(2.2f, 0.4f * box.HA), Math.Min(1.8f, 0.4f * box.HB));
                 Block(hut, top, top + 2.7f, Part.Rim, 4f, true);
                 if (!far && floors > 6) Block(new Box(-0.5f * box.HA, 0.3f * box.HB, 1.4f, 1f), top, top + 1.5f, Part.RoofGrey, 2f, true);
+                if (!far && p.Temp > 16f)
+                    for (int t = 0; t < 1 + (int)(3f * pitch); t++) RoofTank(0.55f * box.HA - 1.5f * t, -0.75f * box.HB, top + 0.05f, r);
+                if (!far && floors > 3 && r * 9f % 1f < 0.6f)       // an aerial
+                {
+                    float up = top + 2.7f;
+                    Post(hut.A, hut.B, up, up + 3f + 4f * extra, 0.07f, Tint.Steel);
+                    for (int e = 0; e < 4; e++) Bar(hut.A - 0.7f + 0.1f * e, up + 2.8f + 4f * extra - 0.3f * e, hut.B, hut.A + 0.7f - 0.1f * e, up + 2.8f + 4f * extra - 0.3f * e, hut.B, 0.03f, Tint.Steel);
+                }
             }
             return top;
         }
@@ -431,11 +535,13 @@ namespace SP2TerrainDiffusion.Civil
                 if (at > 0) Strip(shop, box, side, 0f, at * w, 0f, street, 0f, at, v0, v1, 0f);
                 Strip(Part.ShopDoor, box, side, at * w, (at + 1) * w, 0f, street, 0f, 1f, 0f, 1f, 0f);
                 if (at + 1 < n) Strip(shop, box, side, (at + 1) * w, length, 0f, street, 0f, n - at - 1, v0, v1, 0f);
+                Awnings(box, length, street, (at + 0.5f) * w);
                 Steps(box, side, (at + 0.5f) * w, 1.9f);
                 return;
             }
             Strip(shop, box, side, 0f, length, 0f, street, 0f, n, v0, v1, 0f);
             if (side != 0) return;
+            if (shop != Part.Lobby) Awnings(box, length, street);
             if (shop == Part.ShopOffices)
             {
                 float at = (n / 2 + 0.5f) * w;
@@ -645,11 +751,13 @@ namespace SP2TerrainDiffusion.Civil
             if (frame) Strip(Part.ChalkFront, box, side, at - 0.5f * width - 0.13f, at + 0.5f * width + 0.13f, y - 0.13f, y + high + 0.13f, 0.2f, 0.3f, 0.4f, 0.8f, 0.02f);
             int cell = (int)(Roll() * 60f);        // which of them are lit goes by the tile
             Strip(Part.Offices, box, side, at - 0.5f * width, at + 0.5f * width, y, y + high, cell + 0.288f, cell + 0.712f, 0.29f, 0.717f, 0.04f);
+            if (!far) Lit(0.05f, 0.05f, 0.95f, 0.95f, false, false);
         }
 
         private void Tracery(Box box, int side, float at, float y, float width, float high)
         {
             Strip(Part.Stucco, box, side, at - 0.5f * width, at + 0.5f * width, y, y + high, 0.27f, 0.735f, 0.21f, 0.94f, 0.03f);
+            if (!far) Lit(0.06f, 0.04f, 0.94f, 0.9f, false, false);
         }
 
         private void Opening(Box box, int side, float at, float width, float high, float y, Part p) => Strip(p, box, side, at - 0.5f * width, at + 0.5f * width, y, y + high, 0f, width / 3f, 0f, high / 3f, 0.05f);
@@ -687,6 +795,12 @@ namespace SP2TerrainDiffusion.Civil
         private void Steps(Box box, int side, float at, float width)
         {
             At(box, side, at, 1f, out float a, out float b, out float ta, out float tb, out float na, out float nb);
+            if (side == 0 && !hasDoor)
+            {
+                hasDoor = true;
+                doorA = a;
+                doorB = b - 1f;
+            }
             float drop = -Local(a, b);
             if (!(drop > 0.16f) || drop > 4f) return;
             int n = Math.Min(16, (int)Math.Ceiling(drop / 0.19f));
@@ -1026,7 +1140,11 @@ namespace SP2TerrainDiffusion.Civil
 
         private static readonly int[] Order = { 0, 3, 2, 0, 2, 1 };
 
-        private void Face(Part p, float u0, float v0, float u1, float v1) => Face(p, u0, v0, u1, v0, u1, v1, u0, v1);
+        private void Face(Part p, float u0, float v0, float u1, float v1)
+        {
+            Face(p, u0, v0, u1, v0, u1, v1, u0, v1);
+            if (!far && !lying) Panes(p, u0, v0, u1, v1);
+        }
 
         private void Face(Part p, float u0, float v0, float u1, float v1, float u2, float v2, float u3, float v3)
         {
@@ -1036,16 +1154,17 @@ namespace SP2TerrainDiffusion.Civil
             nx /= l;
             ny /= l;
             nz /= l;
-            int n = Points;
-            List<int> to = Triangles[far ? 0 : (int)p];
+            List<float> data = lying ? FlatData : Data;
+            int n = data.Count / Width;
+            List<int> to = (lying ? FlatTriangles : Triangles)[far ? 0 : (int)p];
             for (int k = 0; k < 6; k++) to.Add(n + Order[k]);
             if (far)
             {
                 for (int k = 0; k < 4; k++)
                 {
-                    Corner(k, nx, ny, nz);
-                    Data.Add(((int)p + 0.5f) / Parts);
-                    Data.Add(0.5f);
+                    Corner(data, k, nx, ny, nz);
+                    data.Add(((p == Part.Paint ? Parts + tint : (int)p) + 0.5f) / Dots);
+                    data.Add(0.5f);
                 }
                 return;
             }
@@ -1072,26 +1191,26 @@ namespace SP2TerrainDiffusion.Civil
             if (!(l > 1e-9f)) l = 1f;
             for (int k = 0; k < 4; k++)
             {
-                Corner(k, nx, ny, nz);
-                Data.Add(tx / l);
-                Data.Add(ty / l);
-                Data.Add(tz / l);
-                Data.Add(w);
-                Data.Add(uv[2 * k]);
-                Data.Add(uv[2 * k + 1]);
-                Data.Add(seedA);
-                Data.Add(seedB);
+                Corner(data, k, nx, ny, nz);
+                data.Add(tx / l);
+                data.Add(ty / l);
+                data.Add(tz / l);
+                data.Add(w);
+                data.Add(uv[2 * k]);
+                data.Add(uv[2 * k + 1]);
+                data.Add(seedA);
+                data.Add(seedB);
             }
         }
 
-        private void Corner(int k, float nx, float ny, float nz)
+        private void Corner(List<float> data, int k, float nx, float ny, float nz)
         {
-            Data.Add(c[3 * k]);
-            Data.Add(c[3 * k + 1]);
-            Data.Add(c[3 * k + 2]);
-            Data.Add(nx);
-            Data.Add(ny);
-            Data.Add(nz);
+            data.Add(c[3 * k]);
+            data.Add(c[3 * k + 1]);
+            data.Add(c[3 * k + 2]);
+            data.Add(nx);
+            data.Add(ny);
+            data.Add(nz);
         }
     }
 }

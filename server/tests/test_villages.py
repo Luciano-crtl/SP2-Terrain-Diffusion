@@ -17,7 +17,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from sp2td import blocks, drainage as D  # noqa: E402
-from sp2td.civ import airfields as A, draw, roads as R, settle, villages as V  # noqa: E402
+from sp2td.civ import airfields as A, cityplan, draw, roads as R, settle, villages as V, yards as Y  # noqa: E402
 from tests.test_airfields import S, field  # noqa: E402
 
 N0 = D.region_start(0) * D.CELL + 0.5  # native px of the survey's first sample
@@ -68,8 +68,13 @@ class Layout(unittest.TestCase):
         cls.civil, cls.laid = lay()
         cls.villages = cls.laid["villages"]
 
+    @staticmethod
+    def solid(q):
+        """All but the covers other things stand on, and what stands in the water."""
+        return q["houses"][~np.isin(q["houses"][:, 8], (*Y.COVERS, Y.PIER))].astype(float)
+
     def corners(self, q):
-        return [V._corners(h[0] + q["x"], h[1] + q["z"], np.sin(h[2]), np.cos(h[2]), h[3], h[4]) for h in q["houses"].astype(float)]
+        return [V._corners(h[0] + q["x"], h[1] + q["z"], np.sin(h[2]), np.cos(h[2]), h[3], h[4]) for h in self.solid(q)]
 
     def test_every_place_has_its_village(self):
         self.assertEqual({q["name"] for q in self.villages}, {p["name"] for p in self.civil["settlements"]})
@@ -81,14 +86,39 @@ class Layout(unittest.TestCase):
 
     def test_city(self):
         q = next(q for q in self.villages if q["tier"] == settle.CITY)
-        r = np.hypot(q["houses"][:, 0], q["houses"][:, 1])
-        kind, floors = q["houses"][:, 8], q["houses"][:, 7]
+        built = q["houses"][q["houses"][:, 8] <= V.DEPOT]
+        r = np.hypot(built[:, 0], built[:, 1])
+        kind, floors = built[:, 8], built[:, 7]
         self.assertGreater(len(r), 400)
         self.assertGreater(floors[r < 200.0].mean(), 4.0)
         self.assertLess(floors[r > 700.0].mean(), 2.0)
         self.assertLess(np.median(r[kind == V.BLOCK]), np.median(r[kind == V.HOUSE]))
         self.assertGreater((kind == V.DEPOT).sum(), 0)
         self.assertGreater(sum(k["kind"] == R.CODE["avenue"] for k in self.laid["roads"]), 25)
+
+    def test_towers_are_few_and_apart(self):
+        for q in self.villages:
+            h = q["houses"][q["houses"][:, 8] == V.BLOCK]
+            t = h[h[:, 7] >= 15]
+            if q["tier"] != settle.CITY or q["people"] < cityplan.TOWERS_FROM:
+                self.assertEqual(len(t), 0, q["name"])
+                continue
+            self.assertTrue(1 <= len(t) <= 14, len(t))
+            self.assertLessEqual(t[:, 7].max(), 26)
+            self.assertLess(np.hypot(t[:, 0], t[:, 1]).max(), cityplan.CORE * cityplan.radius(q["people"]) + 30.0)
+            apart = np.hypot(*(t[:, None, :2] - t[None, :, :2]).transpose(2, 0, 1)) + 1e9 * np.eye(len(t))
+            self.assertGreaterEqual(apart.min(), cityplan.TOWERS_APART - 1.0)
+
+    def test_towers_leave_the_air_open(self):
+        class Flat:
+            fields = [{"x": 0.0, "z": 0.0, "heading": 0.0, "length": 1500.0, "height": 100.0, "grade": 0.0}]
+            height = staticmethod(lambda p: np.full(len(p), 100.0))
+
+        city = cityplan.City.__new__(cityplan.City)
+        city.L = Flat
+        self.assertAlmostEqual(city._sky(np.array([0.0, 810.0 + 3400.0])), 100.0, delta=0.1)  # 1:34 out of the runway's end
+        self.assertAlmostEqual(city._sky(np.array([76.0 + 700.0, 0.0])), 100.0, delta=0.1)  # 1:7 beside it
+        self.assertGreater(city._sky(np.array([9000.0, 9000.0])), 1e6)
 
     def test_houses_keep_apart_and_off_the_roads(self):
         for q in self.villages:
@@ -105,11 +135,39 @@ class Layout(unittest.TestCase):
     def test_every_house_faces_a_road(self):
         for q in self.villages:
             for h in q["houses"].astype(float):
-                if int(h[8]) == V.BARN:
+                if int(h[8]) == V.BARN or h[8] >= Y.LOGS:
                     continue
                 front = np.array([[h[0] + q["x"] + np.sin(h[2]) * (0.5 * h[4] + 25.0 * t), h[1] + q["z"] + np.cos(h[2]) * (0.5 * h[4] + 25.0 * t)] for t in np.linspace(0.0, 1.0, 14)])
                 d = min(R._nearest(front[:, 0].copy(), front[:, 1].copy(), r["p"])[0].min() for r in self.laid["roads"])
                 self.assertLess(d, 4.0, q["name"])
+
+    def test_each_has_what_it_lives_on(self):
+        has = lambda q: {Y.NAMES[int(k) - Y.THING] if k >= Y.THING else int(k) for k in q["houses"][:, 8]}
+        want = {"farming": {"Grain silo", Y.BALES}, "logging": {Y.LOGS, "Fire lookout, tall"}, "mining": {Y.HEAP, "Mine headframe"}, "roadside": {"Petrol station"},
+                "trade": {"Shipping container", "Petrol station"}, "city": {Y.PAVED, Y.PARK, Y.PLAY, Y.PITCH, Y.GRAVES, Y.MARKET, Y.TOWER, "Statue", "Petrol station", "Tower crane", "Parking garage"}}
+        for q in self.villages:
+            key = "city" if q["tier"] == settle.CITY else q["function"]
+            if key in want:
+                self.assertLessEqual(want[key], has(q), q["name"])
+        city = next(q for q in self.villages if q["tier"] == settle.CITY)
+        self.assertGreater(len(has(city) & set(Y.FACTORIES)), 2)
+
+    def test_covers_are_only_under_their_own(self):
+        for q in self.villages:
+            for y in q["houses"][np.isin(q["houses"][:, 8], Y.COVERS)].astype(float):
+                a = V._corners(y[0], y[1], np.sin(y[2]), np.cos(y[2]), y[3], y[4])
+                for h in self.solid(q):
+                    c = V._corners(h[0], h[1], np.sin(h[2]), np.cos(h[2]), h[3], h[4])
+                    if not V._apart(a, c):
+                        w = np.array([np.sin(y[2]), np.cos(y[2])])
+                        o = c - (y[0], y[1])
+                        self.assertLess(np.abs(o @ w).max(), 0.5 * y[4] + 1.6)
+                        self.assertLess(np.abs(o @ (w[1], -w[0])).max(), 0.5 * y[3] + 1.1)
+
+    def test_the_plugin_has_the_same_pieces(self):
+        text = (Path(__file__).resolve().parents[2] / "plugin/SP2TerrainDiffusion/Civil/Things.cs").read_text("utf-8")
+        import re
+        self.assertEqual(re.findall(r'new Kind\("([^"]+)"', text), Y.NAMES)
 
     def test_streets_start_on_a_road_and_have_houses(self):
         streets = [r["p"] for r in self.laid["roads"] if r["kind"] == R.CODE["street"]]
@@ -121,7 +179,7 @@ class Layout(unittest.TestCase):
 
     def test_away_from_water_and_steep_ground(self):
         for q in self.villages:
-            x, z = q["houses"][:, 0] + q["x"], q["houses"][:, 1] + q["z"]
+            x, z = self.solid(q)[:, 0] + q["x"], self.solid(q)[:, 1] + q["z"]
             col = np.floor(x / 240.0).astype(int) - D.region_start(0)
             self.assertGreater(np.abs(col - 100).min(), 1, q["name"])
             i, j = -z / S, x / S
@@ -190,7 +248,7 @@ class Layout(unittest.TestCase):
             i0, j0 = blocks.origin(bi, bj)
             _, s = self.shaped(bi, bj)
             for q in self.villages:
-                for h in q["houses"].astype(float):
+                for h in self.solid(q):
                     c = V._outline(V._corners(h[0] + q["x"], h[1] + q["z"], np.sin(h[2]), np.cos(h[2]), h[3], h[4]))
                     i, j = -c[:, 1] / S - i0, c[:, 0] / S - j0
                     if i.min() < 0 or j.min() < 0 or i.max() > 512 or j.max() > 512:
@@ -199,7 +257,7 @@ class Layout(unittest.TestCase):
                     checked += 1
                     self.assertLess(y.max(), h[5] + 0.05)
                     self.assertGreater(y.min(), h[6] - 0.3)
-                    self.assertLess(h[5] - h[6], V.DROP * 1.4 + 0.3)
+                    self.assertLess(h[5] - h[6], max(V.DROP * 1.4, Y.fall(int(h[8])) if h[8] >= Y.LOGS else 3.0 if h[8] >= V.BLOCK else 0.0) + 0.3)
         self.assertGreater(checked, 150)
 
     def test_neighbours_agree_and_the_rest_is_untouched(self):

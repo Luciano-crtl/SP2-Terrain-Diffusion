@@ -42,6 +42,7 @@ namespace SP2TerrainDiffusion.Civil
         private static ResourceRequest request;
         private static Material[] materials;       // by PavementMesh part; null until the bases are loaded
         private static Material plain, lamp;
+        public static Material Lamp => lamp;      // the game's, for glows; null while the surfaces load or when it was not found
         private static BuildingStyle terminal;
         private static GameObject staging;
         private static bool stopped, more;         // more: an airfield came near whose pieces may not be loaded
@@ -480,7 +481,7 @@ namespace SP2TerrainDiffusion.Civil
         }
 
         // Standing particles in the game's lamp material, never smaller on the screen than `pixels`.
-        private static GameObject Lamps(Transform parent, string name, KeyValuePair<Vector3, Color32>[] at, float size, float pixels)
+        internal static GameObject Lamps(Transform parent, string name, KeyValuePair<Vector3, Color32>[] at, float size, float pixels)
         {
             GameObject go = new GameObject(name);
             go.SetActive(false);

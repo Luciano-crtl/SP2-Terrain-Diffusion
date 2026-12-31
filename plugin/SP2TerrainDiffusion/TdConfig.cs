@@ -102,7 +102,8 @@ namespace SP2TerrainDiffusion
 
         // ---- Buildings ----
         public static ConfigEntry<bool> BuildingsEnabled;
-        public static ConfigEntry<float> BuildingsKm, BuildingsNearKm;
+        public static ConfigEntry<float> BuildingsKm, BuildingsNearKm, PieceDetail, StreetsKm, LightsKm, LightsBright, SmokeKm;
+        public static ConfigEntry<bool> PiecesEnabled, StreetsEnabled, LightsEnabled, SmokeEnabled;
 
         // ---- Farms ----
         public static ConfigEntry<bool> FarmsEnabled;
@@ -446,6 +447,21 @@ namespace SP2TerrainDiffusion
                     "they are plain shapes without windows, and nothing collides with them.", new AcceptableValueRange<float>(1f, 15f)));
             BuildingsNearKm = config.Bind("Buildings", "NearKm", 1.5f,
                 new ConfigDescription("Buildings closer than this (km) have windows, doors, shadows and collision.", new AcceptableValueRange<float>(0.5f, 6f)));
+            PiecesEnabled = config.Bind("Buildings", "Pieces", true,
+                "The game's own models in the villages and cities: petrol stations, factories, cranes, silos, chimneys. Off = their places stay empty.");
+            PieceDetail = config.Bind("Buildings", "PieceDetail", 1f,
+                new ConfigDescription("How far those models are seen, times the usual distance (some 90 times their size, 0.7 km at least).", new AcceptableValueRange<float>(0.2f, 3f)));
+            SmokeEnabled = config.Bind("Buildings", "Smoke", true, "Smoke over some chimneys, carried by the wind.");
+            SmokeKm = config.Bind("Buildings", "SmokeKm", 1.5f,
+                new ConfigDescription("Chimneys smoke when you are this close (km); tall ones twice as far.", new AcceptableValueRange<float>(0.2f, 5f)));
+            StreetsEnabled = config.Bind("Streets", "Posts", true, "Lamp posts in the cities, wooden poles with wires in the villages.");
+            StreetsKm = config.Bind("Streets", "PostsKm", 1.2f,
+                new ConfigDescription("Posts and wires are there when you are this close (km).", new AcceptableValueRange<float>(0.2f, 5f)));
+            LightsEnabled = config.Bind("Streets", "Lights", true, "Street lamps and lit windows after dark.");
+            LightsKm = config.Bind("Streets", "LightsKm", 6f,
+                new ConfigDescription("The lights of villages and cities are seen from this far (km), not farther than their roads and buildings are there.", new AcceptableValueRange<float>(0.5f, 15f)));
+            LightsBright = config.Bind("Streets", "LightOnGround", 1f,
+                new ConfigDescription("How bright the ground under the lamps is. 0 = only the lamps glow.", new AcceptableValueRange<float>(0f, 3f)));
             FarmsEnabled = config.Bind("Farms", "Enabled", true,
                 "Fields, vineyards, orchards and pastures along the roads. How much of the land is farmed is set in the world itself.");
             FarmsKm = config.Bind("Farms", "RadiusKm", 6f,

@@ -17,13 +17,17 @@ namespace SP2TerrainDiffusion.Civil
         {
             public string Name, Path, Child;
             public float Sink;      // metres of it that belong under the ground (foundations)
+            public float Scale;
+            public string[] Without;   // children that stay behind (they fit one place of the islands only)
 
-            public Piece(string name, string path, string child = "", float sink = 0f)
+            public Piece(string name, string path, string child = "", float sink = 0f, float scale = 1f, params string[] without)
             {
                 Name = name;
                 Path = path;
                 Child = child;
                 Sink = sink;
+                Scale = scale;
+                Without = without;
             }
         }
 
@@ -60,6 +64,83 @@ namespace SP2TerrainDiffusion.Civil
             new Piece("Terminal", Spn + "Shepard/Shepard", "ShepardTerminal", 1f),
         };
 
+        private const string Zone = Spn + "Industrial Zone", Tpe = Spn + "TPE/Industrial", Plant = "Powerplant/", Cough = Spn + "Coughinton/", Pois = Spn + "POIs/", Wheels = "Flight/WorldObjects/Vehicles/Land/";
+
+        // What villages, cities and the land between them have besides houses (Yards).
+        public static readonly Piece[] Works =
+        {
+            // Roads and trade.
+            new Piece("Petrol station", Pois + "Gas Station", "", 0f, 1f, "ApronBaseLarge", "ApronBaseSmall"),
+            new Piece("Shipping container", Spn + "Cochran/Objects/ShippingCrate"),
+            new Piece("Cargo truck", Wheels + "Convoy/Vehicles/ConvoyTruck"),
+            new Piece("Trailer", Wheels + "Cars/Trailer"),
+            new Piece("Tractor", Wheels + "JuanCiervo"),
+            new Piece("Mine truck", Wheels + "Truck-Mine"),
+            new Piece("Fire engine", Wheels + "Cars/FireTruck"),
+            new Piece("Car 1", Wheels + "Cars/Sedan-1"), new Piece("Car 2", Wheels + "Cars/Sedan-2"), new Piece("Car 3", Wheels + "Cars/Sedan-3"), new Piece("Car 4", Wheels + "Cars/Sedan-4"), new Piece("Car 5", Wheels + "Cars/Sedan-5"),
+            new Piece("Van 1", Wheels + "Cars/Van-1"), new Piece("Van 2", Wheels + "Cars/Van-2"), new Piece("Van 3", Wheels + "Cars/Van-3"), new Piece("Jeep", Wheels + "Cars/Jeep-1"), new Piece("Taxi", Wheels + "Cars/Taxi 1"),
+            new Piece("Parking garage", Spn + "Cochran/CochranParkingGarage", "", 0f, 0.8f),
+            new Piece("Parking shade", Spn + "Shepard/RunwayShepardParkingShade"),
+            // Building sites and squares.
+            new Piece("Tower crane", Spn + "NewYoke/Crane"),
+            new Piece("Building site, tall", Zone, "Props_cons_G003"),
+            new Piece("Building site, low", Zone, "Props_construc_C003", 0f, 0.7f),
+            new Piece("Statue", Spn + "Vetusta/Vetusta Apartments", "Block 14/Statue"),
+            new Piece("Grandstand", Spn + "Driftwood/GrandstandSmall"),
+            // Factories.
+            new Piece("Works, two halls", Zone, "Factory A010 (15)"),
+            new Piece("Works, tower", Zone, "Factory I"),
+            new Piece("Works, long hall", Zone, "Industrial_A (9)"),
+            new Piece("Works, raised roof", Zone, "building_o (1)"),
+            new Piece("Works, brick", Zone, "building_f"),
+            new Piece("Workshop", Zone, "building_c"),
+            new Piece("Sheds in a row", Zone, "building_d"),
+            new Piece("Weaving shed", Zone, "building_r (1)"),
+            new Piece("Works, two houses", Zone, "building_h"),
+            new Piece("Warehouse, flat", Zone, "Industrial H007"),
+            new Piece("Grain silo", Zone, "Industrial L010", 0f, 0.36f),
+            new Piece("Chimney, 60 m", Zone, "chemny"),
+            // Oil and chemistry.
+            new Piece("Gas sphere, large", Zone, "Industrial X006 (3)"),
+            new Piece("Columns", Zone, "Industrial AA001"),
+            new Piece("Process plant", Zone, "Industrial S"),
+            new Piece("Furnace", Zone, "Industrial R005 (1)"),
+            new Piece("Pressure tank", Zone, "Industrial ZXZ011"),
+            new Piece("Storage tank", Zone, "industrial_c (1)"),
+            new Piece("Pipes", Zone, "Industrial V009"),
+            new Piece("Pipe rack", Zone, "industrial_o"),
+            new Piece("Chimney with vessels", Zone, "industrial_p"),
+            new Piece("Tank, 90 m", Cough + "TankA_00"), new Piece("Tank, 49 m", Cough + "TankB_00"), new Piece("Tank, 25 m", Cough + "TankC_00"), new Piece("Tank, 17 m", Cough + "TankD_00"), new Piece("Gas sphere", Cough + "TankE_00"),
+            new Piece("Refinery hall A", Cough + "BuildingA_00"), new Piece("Refinery hall B", Cough + "BuildingB_00"), new Piece("Refinery hall C", Cough + "BuildingC_00"), new Piece("Refinery hall D", Cough + "BuildingD_00"), new Piece("Refinery hall F", Cough + "BuildingF_00"),
+            new Piece("Stack, 150 m", Cough + "ChimneyC_00"), new Piece("Stack, 95 m", Cough + "ChimneyD_00"), new Piece("Stack, 59 m", Cough + "ChimneyE_00"),
+            new Piece("Oil pump", Pois + "Pumpjack", "", 1.5f),
+            // Power.
+            new Piece("Cooling tower", Tpe, Plant + "Tall Structures/Stack"),
+            new Piece("Power plant dome", Tpe, Plant + "Buildings/Dome"),
+            new Piece("Turbine hall", Tpe, Plant + "Buildings/Building1"),
+            new Piece("Boiler house", Tpe, Plant + "Buildings/Building6"),
+            new Piece("Filters", Tpe, Plant + "Buildings/Building10"),
+            new Piece("Coal silo", Tpe, Plant + "Buildings/Silo4"),
+            new Piece("Coal conveyor", Tpe, Plant + "Buildings/CoalUnloader"),
+            new Piece("Wind turbine", Things + "Windmill"),
+            // Mines and forests.
+            new Piece("Mine headframe", Spn + "TPE/Mine"),
+            new Piece("Fire lookout, tall", Pois + "POIs Middleton", "Firewatch Towers/Tall 4", 0.7f),
+            // The coast.
+            new Piece("Lighthouse, tall", Pois + "LighthouseTall", "", 1f), new Piece("Lighthouse, short", Pois + "LighthouseShort", "", 1f),
+            new Piece("Floating fuel station", Pois + "Gas Station Water"),
+            new Piece("Port crane", Tpe, "PortArea/Area 2/Crane (4)"),
+            new Piece("Slewing crane", Tpe, "PortArea/Area 3/Crane (3)"),
+            new Piece("Port barracks", "Flight/Locations/Krakabloa/PortBase", "BarracksPort"),
+            new Piece("Yacht", "Flight/WorldObjects/Vehicles/Sea/Yacht"),
+            // Others.
+            new Piece("Old barracks (WW2)", "Flight/Locations/Krakabloa/WW2Base", "WW2_Barracks1"), new Piece("Old tower (WW2)", "Flight/Locations/Krakabloa/WW2Base", "WW2_Tower1"),
+            new Piece("Satellite dish", "Flight/Locations/Snowstone/SnowstoneAirBase", "Satellite (1)"),
+            new Piece("Jump ramp, wood", Pois + "Ramp Wood"), new Piece("Jump ramp, metal", Pois + "Ramp Metal"),
+        };
+
+        public static Piece Named(string name) => All.FirstOrDefault(p => p.Name == name) ?? Works.FirstOrDefault(p => p.Name == name);
+
         // Scripts of the game that work on their own; every other one goes.
         private static readonly HashSet<string> Kept = new HashSet<string>
         {
@@ -74,15 +155,22 @@ namespace SP2TerrainDiffusion.Civil
 
         // A copy under `parent`, which must be switched off: the scripts to be removed never start. It stands on its lowest point, its middle at the
         // parent's origin and without the turn it had on its island. `size` = its extent in metres, `notes` = what had to be changed.
-        public static GameObject Copy(Transform from, Transform parent, float sink, out Vector3 size, List<string> notes)
+        public static GameObject Copy(Transform from, Transform parent, float sink, out Vector3 size, List<string> notes) => Copy(from, parent, sink, 1f, null, out size, notes);
+
+        public static GameObject Copy(Transform from, Transform parent, Piece piece, out Vector3 size, List<string> notes) => Copy(from, parent, piece.Sink, piece.Scale, piece.Without, out size, notes);
+
+        private static GameObject Copy(Transform from, Transform parent, float sink, float scale, string[] without, out Vector3 size, List<string> notes)
         {
             if (parent.gameObject.activeInHierarchy) throw new InvalidOperationException("the parent is switched on");
             GameObject go = UnityEngine.Object.Instantiate(from.gameObject, parent);
             go.name = from.name;
             go.transform.localPosition = Vector3.zero;
             go.transform.localRotation = Upright(from.rotation);
-            go.transform.localScale = from.lossyScale;
+            go.transform.localScale = from.lossyScale * scale;
             go.SetActive(true);
+            if (without != null)
+                foreach (string child in without)
+                    if (go.transform.Find(child) is Transform t && t != null) UnityEngine.Object.DestroyImmediate(t.gameObject);
 
             Strip(go, notes);
             int other = 0;

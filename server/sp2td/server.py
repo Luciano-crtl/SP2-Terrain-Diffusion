@@ -45,7 +45,7 @@ from .civ import airfields, draw as civ_draw, roads
 from .pipeline import Layout, make_pipeline_class
 from .settings import WorldSettings
 
-VERSION = "0.30.0"
+VERSION = "0.31.0"
 API = 20
 log = logging.getLogger("sp2td")
 

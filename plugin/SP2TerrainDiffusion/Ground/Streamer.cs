@@ -314,7 +314,7 @@ namespace SP2TerrainDiffusion.Ground
             if (t.Key.L > 0) return;
             float error = t.PixelError;
             if (TdConfig.RoadsEnabled.Value && Civil.Roads.Touches(t.Key.XMin, t.Key.ZMin, t.Key.Size)) error = Mathf.Min(TdConfig.RoadPixelError.Value, error);
-            else if (Civil.Farms.Shown.Touches(t.Key.XMin, t.Key.ZMin, t.Key.Size)) error = Mathf.Min(TdConfig.RoadPixelError.Value, error);
+            else if (Civil.Farms.Shown.Touches(t.Key.XMin, t.Key.ZMin, t.Key.Size) || Civil.Villages.Known.Touches(t.Key.XMin, t.Key.ZMin, t.Key.Size)) error = Mathf.Min(TdConfig.RoadPixelError.Value, error);
             if (Civil.Airfields.Touches(t.Key.XMin, t.Key.ZMin, t.Key.Size)) error = Mathf.Min(TdConfig.AirportPixelError.Value, error);
             if (t.Terrain.heightmapPixelError != error) t.Terrain.heightmapPixelError = error;
         }
@@ -640,7 +640,7 @@ namespace SP2TerrainDiffusion.Ground
             int row0 = u * FineStore.Unit * Q - HalfQ, col0 = v * FineStore.Unit * Q - HalfQ;
             double m = BlockTerrain.Spacing / (double)Q;
             r = RiverDetail.Make(unit, FineStore.Samples, rivers, (n.Row0Q - row0) / FineQ, (n.Col0Q - col0) / FineQ, FineQ / n.StepQ,
-                                 BlockTerrain.Spacing / FineStore.Sub, col0 * m, -row0 * m, Civil.Roads.Net, Civil.Farms.Shown);
+                                 BlockTerrain.Spacing / FineStore.Sub, col0 * m, -row0 * m, Civil.Roads.Net, Civil.Farms.Shown, Civil.Villages.Known);
             details[n] = r;
             return r;
         }

@@ -376,6 +376,11 @@ namespace SP2TerrainDiffusion.Ui
             Live("Roads", () => Civil.Roads.Status);
             builder.Toggle("Buildings", "Houses and other buildings of the villages and cities.", TdConfig.BuildingsEnabled.Value, x => TdConfig.BuildingsEnabled.Value = x);
             Live("Buildings", () => Civil.Houses.Status);
+            builder.Toggle("Factories, cranes, silos", "The game's own models among the houses: petrol stations, factories, building sites, silos, chimneys.", TdConfig.PiecesEnabled.Value, x => TdConfig.PiecesEnabled.Value = x);
+            Live("Models", () => Civil.Things.Status);
+            builder.Toggle("Lamp posts and wires", "Along the streets of cities and villages.", TdConfig.StreetsEnabled.Value, x => TdConfig.StreetsEnabled.Value = x);
+            builder.Toggle("Lights at night", "Street lamps and lit windows after dark.", TdConfig.LightsEnabled.Value, x => TdConfig.LightsEnabled.Value = x);
+            builder.Toggle("Smoke", "Over some chimneys, carried by the wind.", TdConfig.SmokeEnabled.Value, x => TdConfig.SmokeEnabled.Value = x);
             builder.Toggle("Farms", "Fields, vineyards, orchards and pastures. Their dirt roads and farmhouses are among the roads and buildings.", TdConfig.FarmsEnabled.Value, x => TdConfig.FarmsEnabled.Value = x);
             Live("Farms", () => Civil.Fields.Status);
         }

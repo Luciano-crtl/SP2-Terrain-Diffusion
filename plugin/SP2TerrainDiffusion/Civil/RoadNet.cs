@@ -12,6 +12,7 @@ namespace SP2TerrainDiffusion.Civil
         // Lines of points every 20 m or so: x, z (m), and the height of the surface.
         public sealed class Way
         {
+            public int Kind;          // roads.py, KINDS: 0 local, 1 main, 2 street, 3 avenue, 4 farm, 5 second, 6 track
             public bool Main;         // asphalt with lines; the rest is dirt
             public double[] X, Z;
             public float[] Y, S;      // S: m from its start
@@ -19,6 +20,8 @@ namespace SP2TerrainDiffusion.Civil
             public float Length => S[S.Length - 1];
             public Joint Start, End;                              // null: the road just ends there
             public readonly List<Mouth> Mouths = new List<Mouth>();
+            public readonly List<Streets.Walk> Walks = new List<Streets.Walk>();     // what Streets put along it
+            public readonly List<Streets.Post> Posts = new List<Streets.Post>(), Trees = new List<Streets.Post>();
 
             // The nearest place on it to (x, z), looked for within `around` m of `at`: m along it, m to its right (signed).
             public void Project(double x, double z, float at, float around, out float s, out float right)
@@ -118,6 +121,34 @@ namespace SP2TerrainDiffusion.Civil
         }
 
         private const float Reach = 540f, Same = 3f;    // m: meeting places that far off matter to a stretch; ends closer than that are one place
+
+        // Streets has been along them: the stretches with something beside them are others now.
+        public void Dressed()
+        {
+            for (int k = 0; k < Chunks.Count; k++)
+            {
+                Chunk c = Chunks[k];
+                Way way = Ways[c.Way];
+                int h = 0;
+                foreach (Streets.Walk w in way.Walks)
+                    if (w.To > c.From && w.From < c.To) h = unchecked(h * 31 + (int)w.From * 7 + (int)w.To * 3 + w.Side);
+                foreach (Streets.Post p in way.Posts)
+                    if (p.S >= c.From && p.S < c.To) h = unchecked(h * 31 + (int)(p.S * 4f) + p.Side + (float.IsNaN(p.Next) ? 0 : (int)p.Next));
+                c.Meets = unchecked(c.Meets * 31 + h);
+                Chunks[k] = c;
+            }
+        }
+
+        // The roads that may touch the square.
+        public HashSet<Way> Within(float xMin, float zMin, float size)
+        {
+            HashSet<Way> all = new HashSet<Way>();
+            for (int a = Of(xMin); a <= Of(xMin + size); a++)
+            for (int b = Of(zMin); b <= Of(zMin + size); b++)
+                if (cells.TryGetValue(Key(a, b), out List<int> list))
+                    for (int i = 0; i < list.Count; i += 2) all.Add(Ways[list[i]]);
+            return all;
+        }
 
         private static int Met(Way way, float from, float to)
         {
@@ -226,8 +257,8 @@ namespace SP2TerrainDiffusion.Civil
         private static int Of(double v) => (int)Math.Floor(v / Cell);
         private static long Key(int a, int b) => ((long)a << 32) ^ (uint)b;
 
-        // Whether a road's edge is less than `beside` m (at most 25) from the place.
-        public bool Near(float x, float z, float beside)
+        // Whether a road's edge (walks: or its pavement's) is less than `beside` m (at most 23) from the place.
+        public bool Near(float x, float z, float beside, bool walks = false)
         {
             if (!cells.TryGetValue(Key(Of(x), Of(z)), out List<int> list)) return false;
             for (int i = 0; i < list.Count; i += 2)
@@ -238,7 +269,7 @@ namespace SP2TerrainDiffusion.Civil
                 double t = Math.Max(0.0, Math.Min(1.0, (ax * ux + az * uz) / Math.Max(ux * ux + uz * uz, 1e-6)));
                 ax -= t * ux;
                 az -= t * uz;
-                double r = w.Half + beside;
+                double r = w.Half + beside + (walks && w.Walks.Count > 0 ? Streets.Wide : 0f);
                 if (ax * ax + az * az < r * r) return true;
             }
             return false;
@@ -286,7 +317,7 @@ namespace SP2TerrainDiffusion.Civil
                 double x0 = BitConverter.ToDouble(data, at + 8), z0 = BitConverter.ToDouble(data, at + 16);
                 at += 24;
                 if (points < 2 || points > 1000000 || at + 12L * points > data.Length) throw new FormatException("a damaged file of roads");
-                Way w = new Way { Main = kind == 1 || kind == 3 || kind == 5,   // main roads, the streets of cities, the roads to the towns
+                Way w = new Way { Kind = kind, Main = kind == 1 || kind == 3 || kind == 5,   // main roads, the streets of cities, the roads to the towns
                     Half = kind == 1 || kind == 3 ? 4f : kind == 5 ? 3f : kind == 4 ? 2.2f : kind == 6 ? 1.7f : 2.5f,   // roads.py, KINDS
                     X = new double[points], Z = new double[points], Y = new float[points], S = new float[points] };
                 double s = 0.0;

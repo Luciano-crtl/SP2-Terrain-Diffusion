@@ -213,11 +213,44 @@ Pista, prédios, luzes, locais de decolagem, mapa e teleporte.
   em faixas ao longo das estradas. Das estradas saem ramais de terra em espinha de peixe e, deles, trilhas; várias não levam a cidade nenhuma. Cada propriedade cresce a partir da sua frente na estrada e
   disputa o terreno com as vizinhas, daí campos irregulares; em planícies secas e abertas a divisão é por régua (quadrados de 800 m para norte e leste, com círculos de irrigação). 16 culturas e pastagens
   escolhidas por temperatura, chuva e inclinação. No mapa: camada Civilization. No mundo: controle "Farms".
-- **C6d:** luzes à noite, peças de cada função, controle "Villages" liberado, predefinições.
+- **C6d, vilas e cidades vivas:** calçadas com meio-fio, faixas de pedestre nos cruzamentos, postes de luz nas cidades e postes de madeira com fios nas vilas, árvores nas avenidas. Quintais com cercas,
+  hortas e galpões; praças com feira, bancos e estátua; parques com caminhos e chafariz; campos de futebol, parquinhos, cemitérios, caixas-d'água. Pátios com o que o lugar produz: toras, brita, fardos,
+  caixotes. Modelos do jogo que não eram usados: posto de combustível, oito fábricas e galpões, prédios em obras, guindaste de torre, estacionamento, silos, tanques, chaminés, torre de mina, farol,
+  contêineres. Fumaça levada pelo vento. À noite: janelas e vitrines acesas, postes e lampiões que iluminam o chão e as fachadas; as janelas apagam uma a uma ao longo
+  da noite, umas poucas nunca, e cada noite sorteia outras janelas e outros horários.
+  No centro das cidades de 50 mil habitantes ou mais, algumas torres de 15 a 26 andares em camadas (base larga, corpo mais estreito e às vezes um topo menor), uma a cada 16 mil habitantes, nunca lado a lado
+  e abaixo das rampas de aproximação dos aeroportos; um terço dos outros prédios de 8 andares ou mais tem os últimos recuados. Sem pessoas, carros nem aviões.
+- **C6e, instalações fora das vilas e cidades (plano):** usa os modelos do jogo que sobraram. Todos foram carregados e fotografados fora das ilhas deles (81 de 81 desenham; 17 vêm sem colisão e ganham
+  uma nossa). Sem pessoas, carros, trens nem aviões.
+
+  | Lugar | Quantos | Onde | Peças |
+  |---|---|---|---|
+  | Usina nuclear | no máximo 1 por região (123 km) | rio de mais de 50 m³/s ou costa, a 15–50 km de uma cidade | torre de resfriamento (142 m de largura, 178 m de altura), cúpula, casa de turbinas, chaminé, guarita |
+  | Usina a carvão | 0–2 | perto de mina ou porto, com rio | caldeira, filtros, silo e esteira de carvão (248 m), chaminés de 95 e 150 m |
+  | Parque eólico | 1–4, de 6 a 20 torres | cristas e planícies com vento, longe de aeroporto | turbina de 183 m |
+  | Refinaria | 0–1 | costa ou rio grande perto de cidade | seis galpões, colunas, fornos, tanques de 17 a 90 m, esferas de gás, tubulações de 162 e 175 m, tochas |
+  | Campo de petróleo | 0–3 | rocha sedimentar, longe de vilas | 10 a 40 bombas em malha frouxa, tanques |
+  | Mina a céu aberto | 1–3 | rocha e relevo certos, perto de vila de mineração | cava em degraus no terreno, torre do poço, galpões, montes |
+  | Torres de vigia, antenas, faróis | vários | cristas com mata; morros perto de cidade; cabos | torre de vigia, antena de 124 m, faróis |
+  | Postos na estrada | a cada 40–80 km de estrada principal | trechos retos e planos | posto, pátio, galpão |
+  | Redes de energia | usinas até cidades | corredor em linha reta, sem casas | postes e torres próprios, com fios |
+  | Aeroportos | regionais e locais | dentro da área já aplainada, fora das superfícies livres | tanques de combustível, guarita, cerca, quartéis da 2ª guerra nos antigos |
+  | Pontes e aquedutos | vãos grandes, vilas em clima seco | onde a estrada já faz ponte | pontes suspensas e em arco do jogo, arcos de pedra |
+  | Portos | cidades na costa ou em rio largo | margem com fundo suficiente | cais, guindastes de 122 m, contêineres, tanques, píeres |
+
+  Ordem, cada uma jogável sozinha:
+  1. **Escolha dos lugares** (servidor, só CPU): notas por recurso, como nas vilas e fazendas; saem antes das fazendas, para não cair em cima de campos. Camada Civilization mostra os símbolos e nomes.
+  2. **Terreno e acesso:** pátios planos ou em degraus com o mesmo cálculo dos aeroportos e uma estrada até a rede.
+  3. **Energia, indústria e minas:** peças no lugar, luzes, fumaça e tochas. Reaproveita o que a C6d fez para colocar modelos.
+  4. **Estradas e aeroportos:** postos, torres, redes de energia, pontes do jogo, complementos dos aeroportos.
+  5. **Portos** (era a C7): cais no contorno real da margem. É a parte mais incerta, porque a costa a 30 m é irregular e o fundo perto dela é raso.
+
+  Cuidados: nada alto dentro das superfícies livres dos aeroportos; peças grandes visíveis de mais longe do que as casas (torre de resfriamento a 20 km), mas poucas por vez; medir o custo de cada família no
+  autoteste. Dúvida a medir antes: as peças de ponte do jogo têm comprimento fixo, então só servem onde o vão coincide ou se repete.
 - Limites da primeira versão: sem carros nem pessoas, sem interiores, cidades menores que a população delas.
 
 ### C7. Portos
-Planejada em detalhe depois da C6.
+Entraram na C6e, como última parte.
 
 ## 8. Bateria de testes (subagente Sonnet 5.6)
 

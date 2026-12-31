@@ -59,7 +59,7 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   `GroundData` (`LowGridStore` 65²/bloco, `HybridMask`, `StreamField`), `Splat` (altura/declive -> layers), `BlockTerrain`
   (blocos 513² float32) + `SpawnInfo`, `TestTerrain`, `TerrainLook` (MicroSplat do `SPNIsland`), `GameTerrainRegistry`
   (`ProximityLoader.Terrains` + eventos Loaded/Unloaded por reflection), `SpawnGuard`.
-- `Civil/` `GamePieces`, `HangarDoor`, `RunwayMesh`, `PieceShow` (mostruário), `Airfields` (aeroportos do servidor, C3), `AirportPlan`, `PavementMesh`, `Airports` (C4), `RoadNet`, `RoadMesh`, `Roads` (C5), `Villages` (C6a), `HouseMesh`, `Houses` (C6b), `Farms`, `FieldMesh`, `Fields`, `CropArt`, `FarmThings`, `RoadWater` (C6c).
+- `Civil/` `GamePieces`, `HangarDoor`, `RunwayMesh`, `PieceShow` (mostruário), `Airfields` (aeroportos do servidor, C3), `AirportPlan`, `PavementMesh`, `Airports` (C4), `RoadNet`, `RoadMesh`, `Roads` (C5), `Villages` (C6a), `HouseMesh`, `Houses` (C6b), `Farms`, `FieldMesh`, `Fields`, `CropArt`, `FarmThings`, `RoadWater` (C6c), `Things`, `YardMesh`, `Streets`, `StreetMesh`, `StreetLights`, `NightMesh`, `Smoke` (C6d).
 - `Ground/` (P15) `Biomes`, `TreeModels`, `TreePlanter`, `TreeStreamer`; `Buffers` (vetores reaproveitados), `DetailDistances`, `TilePicture`.
 - `Wind/` `WindHeightmapFeeder` (janela móvel do slope wind, troca por reflection, libera 3 frames depois; `OursInstalled`),
   `ThermalSpawner`, `WindProbe`.
@@ -885,9 +885,34 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   - A 14 FPS num ponto novo com TerrainSR: o gerador trabalhava e a memória da placa encheu (`[GPU] the card's memory is full`), igual sem as fazendas.
   - Sobra: 0,3–0,7 % dos pontos das folhas ficam até 0,3 m sob o chão (0,75 m com TerrainSR); o número de km² do plano inclui o que rio, estrada e encosta tiram depois.
   - Logs: `[FARMS] n pictures of crops drawn ...`, `[FARMS] n square(s) of fields built ...`. Autoteste: `-td-farms` (~5 min; com TerrainSR 7–14); no fim ele planta à força os cultivos que o mundo não tem.
+- C6d vilas e cidades vivas (31/12/2026): **testado no jogo pelo autoteste, sem e com TerrainSR** (Skogaset, Ranerfors e 2 vilas, de dia e de noite). Servidor 0.31.0, API 20, `GENERATOR` igual; `villages.VERSION` 6 (= `Villages.cs`, 13 colunas), `farms.VERSION` 3. Sem pessoas, carros nem aviões (pedido do usuário).
+  - `sp2td/civ/yards.py`: o que não é casa entra como linha entre as casas do `v_`. Tipos 6–18 = formas nossas (`Civil/YardMesh.cs`: toras, brita, píer, pátio, laje, parque, campo, parquinho, cemitério, feira, caixa-d'água,
+    fardos, caixotes); de 100 em diante = modelo do jogo, lugar na lista `THINGS` = `Civil/Things.cs` (mudar juntas, só acrescentar no fim). `Cover` = fica no chão como ele é e outras coisas podem ficar em cima.
+  - `Civil/Things.cs`: copia cada modelo do prefab uma vez (`GamePieces`), um por quadro, visto a ~90 vezes o seu tamanho × `[Buildings] PieceDetail`; caixas de colisão nossas onde o prefab não tem.
+  - `Civil/Streets.cs` (só números: calçadas, postes, fios, árvores, a partir das estradas e casas) e `StreetMesh.cs` (parte da malha de cada trecho do `RoadMesh`: meio-fio, faixas de pedestre, postes). Árvores de rua, parque e
+    quintal saem do `TreePlanter` (`Town`). `Smoke.cs` = chaminés com a partícula `EFXM-Smoke` do jogo.
+  - Luzes: o jogo só tem 4 luzes por objeto, então são desenhadas. `StreetLights.Pool` = URP Unlit que **multiplica** o que está desenhado (DstColor + One): lâmpada ÷ (céu + lua), recalculado a cada 0,5 s. Dois discos que se cruzam se
+    multiplicam: manter os raios menores que a distância entre postes, e um campo com 4 mastros usa um disco só. `Front` = o mesmo nas fachadas. O tom do jogo satura cores fortes: o brilho das lâmpadas é quase branco, senão sai vermelho.
+  - `Civil/NightMesh.cs`: janelas acesas por cima das escuras (retângulos medidos nas texturas do jogo, `Glazed`; quartos desenhados por `CropArt.Panes`), lampiões das praças.
+    Não chamar `Roll()` ali: perto e longe precisam sortear igual. `Night` fica com quem mostra a malha (não volta para o estoque).
+  - Config `[Buildings]` Pieces, PieceDetail, Smoke, SmokeKm; `[Streets]` Posts, PostsKm, Lights, LightsKm, LightOnGround; painel de voo e presets.
+  - Janelas ao longo da noite: `StreetLights.Fall` sorteia, a cada anoitecer, quando começam a apagar (19:18–21:48), quanto demora (3,6–6,2 h), quantas ficam (10–24 %) e quando as primeiras voltam (4–5 h); `Awake` = parcela
+    acesa agora. `HouseMesh.Turn` = a vez de cada janela, sorteada de novo por noite; `Houses.Shine` ordena os triângulos e as partículas por ela e só muda quantos são desenhados.
+    O brilho próprio das fachadas do jogo fica desligado: no shader delas (`_EmissiveThreshold` = parcela acesa) o sorteio das janelas é o mesmo da cor da parede (uv2), então não dá para mudar por noite.
+  - Prédios em camadas (31/12/2026): `cityplan._towers` = torres de 15–26 andares no centro de cidades de 50 mil habitantes ou mais (uma a cada 16 mil, até 14, a 70 m ou mais umas das outras, abaixo das rampas dos aeroportos:
+    `_sky`); `HouseMesh.Tiers` = as camadas, e o recuo dos últimos andares em um terço dos prédios de 8–14 andares. Luz vermelha no topo a partir de 13 andares (`StreetLights.Beacons`).
+  - Perto de quintais e pátios (3–10 m) o chão de rio usa a malha de 7,5 m (`RiverDetail`, `Villages.Known`): sem isso o capim atravessava o piso com TerrainSR. Pátio passa por cima de córrego (`YardMesh`, `culvert`).
+  - Medido: Skogaset 1147 de 1147 prédios bons, Ranerfors 525 de 525, Pireruna 148 de 148, Talequeba 172 de 173 (1 em encosta); 35 km de calçada e 1219 postes em Skogaset. FPS com / sem prédios: 58 / 60 em Skogaset (45 / 53 com
+    TerrainSR), 65 / 66 em Pireruna, 60 / 66 em Talequeba com TerrainSR, 59 em Ranerfors; à noite 51–57 (38 com TerrainSR). As medidas variam ~5 FPS entre rodadas: as árvores ainda estão sendo plantadas.
+  - Sobra: vão de 3,31 m sob uma rua de Skogaset com TerrainSR (114/0, já conhecido); 1 ponto de rua 3 cm sob o chão em Pireruna; um lote de Talequeba perde a olaria porque um córrego passa por ele. O plano de uma região leva ~100 s
+    com o jogo aberto, uma vez, na thread de menor prioridade.
+  - Logs: `[LIGHTS] night falls: windows go dark one by one from ...`.
+  - `server/tools/game_prefabs.py` = lista e fotografa os modelos dos prefabs do jogo (84 peças em `GamePieces`; as que sobraram estão no plano da C6e em `docs/CIVILIZATION.md`).
 - Autoteste no jogo (`Diagnostics/AutoTest`, só com `-td-autotest`; desligado de outro modo): `tools/autotest.sh [mundo]` abre o SP2_ALT, voa, teleporta ao início do mundo, monta o mostruário,
   fotografa, mede (`[AUTO]`) e fecha o jogo em ~3 min; liga `LoadOnStart` do ScriptEngine só durante o teste e devolve tudo. Usa o mundo `c2-test` (cópia do New World 1). Abre na tela do usuário:
   pedir antes. Etapas novas: acrescentar passos em `Steps`.
+  Vários testes no mesmo jogo aberto (31/12/2026): `tools/autotest.sh open [mundo] [palavras]` em segundo plano, `wait`, e depois de compilar `next [palavras]` (recarrega o mod pelo ScriptEngine dentro do voo e testa de novo, sem
+  abrir o jogo: ~80 s por cidade); `close` fecha e o `open` devolve as configurações. Outro mundo ou mudança no servidor = fechar e abrir. `-td-at=Nome,Nome` = só essas vilas; `-td-lamps` = luz do chão em várias forças; `-td-late` = as janelas em 6 horas de uma noite e 2 da seguinte.
 - Material do jogo ainda sem uso (lido em `resources.assets` por um leitor próprio, 11/12/2026): texturas de capim `grass1`–`grass8` (tufos verdes,
   taboa/junco, flores, arbusto; 128–256 px, nos detailPrototypes dos terrenos Breadcrumb_Grassy1/2 e Maywar), `Ferns`, bananeira; solos `Grass`,
   `GrassHill`, `Moss0002`, areias `SoilBeach0074/0088`, terra vermelha `Gravel0160_1_S`, rocha árida `RocksArid0032`/`Cliffs0258`, `black_rock`, `Ice2`;

@@ -21,8 +21,8 @@ namespace SP2TerrainDiffusion.Civil
         private sealed class Stretch
         {
             public int Chunk;
-            public GameObject Root, Seen, Wheels;
-            public Mesh Mesh;
+            public GameObject Root, Seen, Wheels, Posts, Pools, Glow;
+            public Mesh Mesh, PostMesh, PoolMesh;
             public RoadMesh Made;
             public Task<RoadMesh> Making;
             public double Ground = double.NaN, MakingFrom;   // what the ground was like that it is made for
@@ -82,6 +82,7 @@ namespace SP2TerrainDiffusion.Civil
                     Farms = new Farms(farms.SelectMany(f => Farms.Read(File.ReadAllBytes(Path.Combine(dir, f)))).ToList(), square),
                 };
                 c.Villages = new Villages(villages.SelectMany(f => Villages.Read(File.ReadAllBytes(Path.Combine(dir, f)))).Concat(c.Farms.Farmsteads()).ToList());
+                Streets.Dress(c.Net, c.Villages);
                 return c;
             });
         }
@@ -131,6 +132,9 @@ namespace SP2TerrainDiffusion.Civil
 
         // The road at the place or less than `beside` m from its edge.
         public static bool On(float x, float z, float beside) => Net.Near(x, z, beside);
+
+        // The same, its pavements too.
+        public static bool Paved(float x, float z, float beside) => Net.Near(x, z, beside, true);
 
         public static bool Touches(float xMin, float zMin, float size) => Net.Touches(xMin, zMin, size);
 
@@ -198,7 +202,11 @@ namespace SP2TerrainDiffusion.Civil
                 RoadNet.Chunk c = net.Chunks[s.Chunk];
                 bool drawn = s.Root != null && Drawn(ground, net, c);
                 if (s.Root != null && s.Root.activeSelf != drawn) s.Root.SetActive(drawn);
-                if (s.Root != null) Tyres(s);
+                if (s.Root != null)
+                {
+                    Tyres(s);
+                    Extras(s);
+                }
                 if (s.Making != null || making >= Workers || Time.unscaledTime < s.NotBefore) continue;
                 double like = Like(field, net, c);
                 if (like.Equals(s.Ground)) continue;       // NaN too: no ground there yet
@@ -381,6 +389,80 @@ namespace SP2TerrainDiffusion.Civil
             r.sharedMaterials = used.Select(k => materials[k == RoadMesh.Dark ? 0 : k == RoadMesh.White ? 4 : k == RoadMesh.Yellow ? 5 : k == RoadMesh.Dirt ? 3 : 2]).ToArray();
             r.shadowCastingMode = m.DeckLength > 0f ? ShadowCastingMode.On : ShadowCastingMode.Off;
             Tyres(s);
+            Extras(s);
+        }
+
+        // The posts and wires beside it, near the camera; the light of its lamps on the ground, near and after dark.
+        private static void Extras(Stretch s)
+        {
+            RoadMesh m = s.Made;
+            bool near = TdConfig.StreetsEnabled.Value && s.Distance < TdConfig.StreetsKm.Value * 1000f && m.PostVertices.Count > 0 && Houses.PostMaterials != null;
+            if (near && s.Posts == null)
+            {
+                Mesh mesh = s.PostMesh = new Mesh { name = "SP2TD posts", indexFormat = m.PostVertices.Count / 3 > 65000 ? IndexFormat.UInt32 : IndexFormat.UInt16 };
+                mesh.SetVertices(Points(m.PostVertices));
+                int[] used = Enumerable.Range(0, RoadMesh.StreetParts).Where(k => m.PostTriangles[k].Count > 0).ToArray();
+                mesh.subMeshCount = used.Length;
+                for (int k = 0; k < used.Length; k++) mesh.SetTriangles(m.PostTriangles[used[k]], k);
+                mesh.RecalculateNormals();
+                mesh.UploadMeshData(true);
+                s.Posts = Child(s, "Posts", mesh, used.Select(k => Houses.PostMaterials[k]).ToArray(), ShadowCastingMode.On);
+            }
+            else if (!near && s.Posts != null)
+            {
+                UnityEngine.Object.Destroy(s.PostMesh);
+                UnityEngine.Object.Destroy(s.Posts);
+                s.PostMesh = null;
+                s.Posts = null;
+            }
+            bool shine = TdConfig.LightsEnabled.Value && StreetLights.Dark && m.Lamps.Count > 0;
+            bool glow = shine && s.Distance < TdConfig.LightsKm.Value * 1000f && Airports.Lamp != null;
+            if (glow && s.Glow == null)
+            {
+                KeyValuePair<Vector3, Color32>[] at = new KeyValuePair<Vector3, Color32>[m.Lamps.Count / 4];
+                RoadNet.Way way = Net.Ways[Net.Chunks[s.Chunk].Way];
+                for (int k = 0; k < at.Length; k++)
+                    at[k] = new KeyValuePair<Vector3, Color32>(new Vector3(m.Lamps[4 * k], m.Lamps[4 * k + 1], m.Lamps[4 * k + 2]), way.Posts[(int)m.Lamps[4 * k + 3]].Wood ? StreetLights.Pale : StreetLights.Sodium);
+                s.Glow = Airports.Lamps(s.Root.transform, "Lamps", at, 0.55f, 1.6f);
+            }
+            else if (!glow && s.Glow != null)
+            {
+                UnityEngine.Object.Destroy(s.Glow);
+                s.Glow = null;
+            }
+            bool lit = shine && TdConfig.LightsBright.Value > 0f && s.Distance < TdConfig.StreetsKm.Value * 1500f && StreetLights.Pool != null;
+            if (lit && s.Pools == null)
+            {
+                Mesh mesh = s.PoolMesh = new Mesh { name = "SP2TD light of lamps", indexFormat = m.PoolVertices.Count / 3 > 65000 ? IndexFormat.UInt32 : IndexFormat.UInt16 };
+                mesh.SetVertices(Points(m.PoolVertices));
+                Vector2[] uv = new Vector2[m.PoolUvs.Count / 2];
+                for (int k = 0; k < uv.Length; k++) uv[k] = new Vector2(m.PoolUvs[2 * k], m.PoolUvs[2 * k + 1]);
+                mesh.SetUVs(0, uv);
+                mesh.SetTriangles(m.PoolTriangles, 0);
+                mesh.SetNormals(Enumerable.Repeat(Vector3.up, m.PoolVertices.Count / 3).ToArray());
+                mesh.SetColors(Enumerable.Repeat((Color32)Color.white, m.PoolVertices.Count / 3).ToArray());
+                mesh.UploadMeshData(true);
+                s.Pools = Child(s, "Light of lamps", mesh, new[] { StreetLights.Pool }, ShadowCastingMode.Off);
+                s.Pools.transform.SetParent(s.Seen.transform, false);     // rises with the road
+            }
+            else if (!lit && s.Pools != null)
+            {
+                UnityEngine.Object.Destroy(s.PoolMesh);
+                UnityEngine.Object.Destroy(s.Pools);
+                s.PoolMesh = null;
+                s.Pools = null;
+            }
+        }
+
+        private static GameObject Child(Stretch s, string name, Mesh mesh, Material[] with, ShadowCastingMode shadows)
+        {
+            GameObject go = new GameObject(name);
+            go.transform.SetParent(s.Root.transform, false);
+            go.AddComponent<MeshFilter>().sharedMesh = mesh;
+            MeshRenderer r = go.AddComponent<MeshRenderer>();
+            r.sharedMaterials = with;
+            r.shadowCastingMode = shadows;
+            return go;
         }
 
         // What the wheels meet, only where an aircraft may soon be.
@@ -453,10 +535,11 @@ namespace SP2TerrainDiffusion.Civil
         private static void Free(Stretch s)
         {
             DropWheels(s);
-            if (s.Mesh != null) UnityEngine.Object.Destroy(s.Mesh);
+            foreach (Mesh m in new[] { s.Mesh, s.PostMesh, s.PoolMesh })
+                if (m != null) UnityEngine.Object.Destroy(m);
             if (s.Root != null) UnityEngine.Object.Destroy(s.Root);
-            s.Mesh = null;
-            s.Root = s.Seen = null;
+            s.Mesh = s.PostMesh = s.PoolMesh = null;
+            s.Root = s.Seen = s.Posts = s.Pools = s.Glow = null;
             s.Made = null;
         }
 
