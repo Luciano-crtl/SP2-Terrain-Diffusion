@@ -256,6 +256,11 @@ namespace SP2TerrainDiffusion.Diagnostics
             if (!worksOnly && !villagesOnly && !farmsOnly && !roadsOnly)
                 foreach (object o in FrameTime("before the pieces")) yield return o;
 
+            if (words.Any(w => w.StartsWith("-td-look=", StringComparison.Ordinal)))
+            {
+                foreach (object o in Sights()) yield return o;
+                yield break;
+            }
             if (worksOnly)
             {
                 foreach (object o in Works()) yield return o;
@@ -770,6 +775,81 @@ namespace SP2TerrainDiffusion.Diagnostics
                 : near.GroupBy(v => v.City ? "city" : v.Function).Select(g => g.OrderByDescending(v => v.Houses.Length).First()).OrderByDescending(v => v.Houses.Length).Take(5).ToList();
             foreach (Villages.Place v in visits)
                 foreach (object o in Stroll(v, ++visit)) yield return o;
+        }
+
+        // The tunnel nearest to a place, along its road: its mouths from the cutting before them and from above, and its inside.
+        private static IEnumerable<object> Tube(string name, Vector3 near)
+        {
+            RoadNet.Way way = Roads.Net.Ways.Where(w => w.Tube).OrderBy(w => w.X.Zip(w.Z, (x, z) => (x - near.x) * (x - near.x) + (z - near.z) * (z - near.z)).Min()).FirstOrDefault();
+            if (way == null)
+            {
+                Log.Warn("[AUTO] PROBLEM: no tunnel near " + name);
+                yield break;
+            }
+            Func<float, float, Vector3> along = (s, over) =>
+            {
+                s = Mathf.Clamp(s, 0f, way.Length - 0.01f);
+                int k = Mathf.Clamp(Array.FindLastIndex(way.S, v => v <= s), 0, way.S.Length - 2);
+                float t = (s - way.S[k]) / (way.S[k + 1] - way.S[k]);
+                return new Vector3((float)(way.X[k] + (way.X[k + 1] - way.X[k]) * t), Mathf.Lerp(way.Y[k], way.Y[k + 1], t) + over, (float)(way.Z[k] + (way.Z[k + 1] - way.Z[k]) * t));
+            };
+            Log.Info("[AUTO] tunnel " + name + ": " + N(way.Length) + " m with its cuttings, from " + P(along(0f, 0f)) + " to " + P(along(way.Length, 0f)));
+            bool first = (along(0f, 0f) - near).sqrMagnitude < (along(way.Length, 0f) - near).sqrMagnitude;
+            Func<float, float, Vector3> from = (s, over) => along(first ? s : way.Length - s, over);
+            foreach (object o in Screen("look-" + name + "-mouth", from(2f, 4f), from(80f, 4f))) yield return o;
+            foreach (object o in Screen("look-" + name + "-over", from(0f, 38f), from(70f, 2f))) yield return o;
+            foreach (object o in Screen("look-" + name + "-in", from(90f, 2.5f), from(150f, 2.5f))) yield return o;
+            foreach (object o in Screen("look-" + name + "-out", from(120f, 2.5f), from(20f, 3f))) yield return o;
+        }
+
+        // Pictures of any places, by the game's own camera: -td-look=name,x,z,radius[,heading,height];... With a heading (degrees) one picture only: from `radius` m before the
+        // place on that side, `height` m over the ground. Else from three sides, from close by, from above and at night.
+        private static IEnumerable<object> Sights()
+        {
+            yield return For(240f, () => Villages.Known.Places.Any(v => !v.Farm));
+            yield return Settled(4f);
+            Vector3 last = new Vector3(float.MaxValue, 0f, 0f);
+            foreach (string s in words.Where(w => w.StartsWith("-td-look=", StringComparison.Ordinal)).SelectMany(w => w.Substring(9).Split(';')).Where(s => s.Length > 0))
+            {
+                string[] q = s.Split(',');
+                float[] n = q.Skip(1).Select(t => float.Parse(t, CultureInfo.InvariantCulture)).ToArray();
+                float r = n[2];
+                part = "sight " + q[0];
+                Vector3 to = new Vector3(n[0], 0f, n[1]);
+                if ((to - last).magnitude > 700f)
+                {
+                    Teleport.Request(n[0], n[1], Teleport.Kind.Ground);
+                    yield return For(300f, () => !Teleport.Pending, "the teleport");
+                    if (timedOut) Log.Warn("[AUTO] PROBLEM: " + q[0] + ": " + Teleport.Status);
+                    yield return For(60f, Ready, "the player");
+                    yield return Settled(4f);
+                    yield return For(60f, () => TdFlight.Trees != null && TdFlight.Trees.Near(n[0], n[1]), "the plants near");
+                    last = to;
+                }
+                FlightSceneScript.Instance.Environment.TimeOfDay = 10.5f;
+                to = On(to, 0f);
+                if (q[0].StartsWith("tube", StringComparison.Ordinal))
+                {
+                    foreach (object o in Tube(q[0], to)) yield return o;
+                    continue;
+                }
+                if (n.Length > 3)
+                {
+                    Vector3 side = Quaternion.Euler(0f, n[3], 0f) * Vector3.forward * r, eye = On(to + side, n.Length > 4 ? n[4] : 6f);
+                    foreach (object o in Screen("look-" + q[0], eye, to + Vector3.up * 5f)) yield return o;
+                    continue;
+                }
+                for (int k = 0; k < 3; k++)
+                    foreach (object o in Screen("look-" + q[0] + "-" + k, On(to + Quaternion.Euler(0f, 30f + 120f * k, 0f) * Vector3.forward * r, 0.4f * r), to + Vector3.up * 10f)) yield return o;
+                foreach (object o in Screen("look-" + q[0] + "-near", On(to + Quaternion.Euler(0f, 75f, 0f) * Vector3.forward * 0.4f * r, 9f), to + Vector3.up * 8f)) yield return o;
+                foreach (object o in Screen("look-" + q[0] + "-above", to + new Vector3(0f, 1.6f * r, -0.4f * r), to)) yield return o;
+                FlightSceneScript.Instance.Environment.TimeOfDay = 22f;
+                yield return 2f;
+                foreach (object o in Screen("look-" + q[0] + "-night", On(to + Quaternion.Euler(0f, 30f, 0f) * Vector3.forward * r, 0.4f * r), to + Vector3.up * 10f)) yield return o;
+                FlightSceneScript.Instance.Environment.TimeOfDay = 10.5f;
+                foreach (object o in FrameTime(q[0])) yield return o;
+                Log.Info("[AUTO] sight " + q[0] + ": ground " + N(to.y) + " m; " + Houses.Status + "; " + Roads.Status);
+            }
         }
 
         // Fields with their ground on the disk, one of each crop as long as there is time: their sheets against the ground drawn, and pictures by the game's own camera (the plants

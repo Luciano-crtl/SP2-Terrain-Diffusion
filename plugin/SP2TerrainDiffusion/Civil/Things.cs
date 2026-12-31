@@ -7,8 +7,9 @@ using UnityEngine;
 
 namespace SP2TerrainDiffusion.Civil
 {
-    // The models of the game that stand in villages and cities: petrol stations, factories, cranes, silos. The server says where (yards.py), Houses which
-    // of them are in view and how high they stand. Each kind is copied out of its prefab once and mended; the copies come one a frame, the nearest first.
+    // The models of the game that stand in villages and cities and at the plants outside: petrol stations, factories, cranes, silos, cooling towers. The
+    // server says where (yards.py), Houses which of them are in view and how high they stand; the large ones of the plants are seen from farther than any
+    // house, there on the plan's word. Each kind is copied out of its prefab once and mended; the copies come one a frame, the nearest first.
     internal static class Things
     {
         private sealed class Kind
@@ -21,9 +22,12 @@ namespace SP2TerrainDiffusion.Civil
             public Vector3 Size;
             public bool Failed;
             public Vector3? Top;                          // its highest place, once found
+            public readonly float High, Heavy;            // m, of the kinds of the plants outside (0: others): seen as far as their size asks; many triangles: that times nearer
 
-            public Kind(string name, float width, float depth, bool big = true, float turn = 0f, bool open = false)
+            public Kind(string name, float width, float depth, bool big = true, float turn = 0f, bool open = false, float high = 0f, float heavy = 1f)
             {
+                High = high;
+                Heavy = heavy;
                 Name = name;
                 Width = width;
                 Depth = depth;
@@ -41,6 +45,16 @@ namespace SP2TerrainDiffusion.Civil
             new Kind("Works, brick", 33.1f, 26.9f), new Kind("Workshop", 29.9f, 16.1f), new Kind("Weaving shed", 29.3f, 36.8f), new Kind("Works, two houses", 24.6f, 47.2f), new Kind("Warehouse, flat", 41.7f, 81.2f),
             new Kind("Grain silo", 9.1f, 11.7f), new Kind("Chimney, 60 m", 9.8f, 9.5f), new Kind("Tank, 25 m", 25.4f, 25.4f), new Kind("Tank, 17 m", 16.9f, 16.9f),
             new Kind("Mine headframe", 52.6f, 57.4f, open: true), new Kind("Fire lookout, tall", 6.2f, 6.2f, open: true), new Kind("Lighthouse, short", 8.8f, 9.5f),
+            new Kind("Cooling tower", 141.7f, 141.7f, high: 177.8f), new Kind("Power plant dome", 103.2f, 103.2f, high: 34.4f), new Kind("Turbine hall", 140.8f, 85.8f, high: 28.8f),
+            new Kind("Boiler house", 101.1f, 89.1f, high: 119.7f), new Kind("Filters", 72.6f, 86.5f, high: 52.8f), new Kind("Coal silo", 18.5f, 16.3f, high: 60.2f), new Kind("Coal conveyor", 20.2f, 248.3f, high: 26.9f),
+            new Kind("Wind turbine", 14.4f, 14.4f, turn: 90f, open: true, high: 183f), new Kind("Stack, 150 m", 15f, 15f, high: 150f), new Kind("Stack, 95 m", 9.1f, 9.1f, high: 95f), new Kind("Stack, 59 m", 9.7f, 9.7f, high: 59f),
+            new Kind("Refinery hall A", 45f, 89.8f, high: 21.7f), new Kind("Refinery hall B", 45f, 115.1f, high: 26.5f), new Kind("Refinery hall C", 110.7f, 89.3f, high: 22.4f), new Kind("Refinery hall D", 90.8f, 51.7f, high: 20.3f),
+            new Kind("Refinery hall F", 72.1f, 61.9f, high: 15.3f), new Kind("Tank, 90 m", 78.3f, 78.6f, high: 25.1f), new Kind("Tank, 49 m", 49.3f, 48.9f, high: 18.5f), new Kind("Gas sphere", 26.7f, 32.6f, high: 29.6f),
+            new Kind("Gas sphere, large", 57.4f, 59.7f, high: 46.6f), new Kind("Columns", 51.6f, 18.7f, high: 52.3f), new Kind("Process plant", 31.2f, 67.7f, high: 28.1f), new Kind("Furnace", 29.5f, 52.1f, high: 47.6f),
+            new Kind("Pressure tank", 13.6f, 28.5f, high: 13.7f), new Kind("Storage tank", 50.9f, 59f, high: 38.8f), new Kind("Pipes", 18.7f, 161.7f, high: 11.6f), new Kind("Pipe rack", 15.7f, 174.5f, high: 16.1f),
+            new Kind("Chimney with vessels", 21.4f, 47.8f, high: 62.3f, heavy: 1.6f), new Kind("Oil pump", 6.2f, 16.9f, high: 16.3f), new Kind("Lighthouse, tall", 9.5f, 9.5f, high: 35.6f), new Kind("Port crane", 30.3f, 73.5f, open: true, high: 121.6f),
+            new Kind("Port barracks", 19.9f, 35.8f, high: 8.2f), new Kind("Satellite dish", 92.2f, 95.9f, high: 124.5f), new Kind("Yacht", 5.9f, 22f, false, high: 9.4f, heavy: 1.8f), new Kind("Guard house", 17f, 13f, high: 7f),
+            new Kind("Sheds in a row", 6.4f, 38.2f, high: 6.7f),
         };
 
         private const int First = (int)Villages.What.Thing;
@@ -66,6 +80,7 @@ namespace SP2TerrainDiffusion.Civil
             public Collider[] Solid;
             public bool Meets, Wanted;        // Meets: aircraft do
             public float Distance;
+            public Transform Rotor;           // of a wind turbine
         }
 
         private const float Look = 0.5f, Leave = 1.15f;
@@ -101,6 +116,8 @@ namespace SP2TerrainDiffusion.Civil
                     Survey(ground, camera, aircraft);
                 }
                 if (stands.Count > 0) PutNext(ground, aircraft);
+                foreach (Stand s in turning)
+                    if (s.Rotor != null && s.Distance < 9000f) s.Rotor.localRotation = Quaternion.Euler((44f + 9f * Mathf.Repeat(s.Place.House.Luck * 7.3f, 1f)) * Time.time + 360f * s.Place.House.Luck, 0f, 0f);
             }
             catch (Exception e)
             {
@@ -110,13 +127,38 @@ namespace SP2TerrainDiffusion.Civil
             }
         }
 
-        // m from which one is seen: some hundred times its size, not farther than the houses.
-        private static float Range(Kind k) => Mathf.Min(TdConfig.BuildingsKm.Value * 1000f, Mathf.Clamp(90f * Mathf.Max(k.Width, k.Depth), 700f, 6000f) * TdConfig.PieceDetail.Value);
+        // m from which one is seen: some hundred times its size, not farther than the houses. The ones of the plants have a limit of their own.
+        private static float Range(Kind k)
+        {
+            if (k.High > 0f) return Mathf.Min(TdConfig.SiteKm.Value * 1000f, Mathf.Max(90f * Mathf.Max(k.High, 0.8f * Mathf.Max(k.Width, k.Depth)) / k.Heavy, 700f) * TdConfig.PieceDetail.Value);
+            return Mathf.Min(TdConfig.BuildingsKm.Value * 1000f, Mathf.Clamp(90f * Mathf.Max(k.Width, k.Depth), 700f, 6000f) * TdConfig.PieceDetail.Value);
+        }
+
+        private static readonly List<Stand> turning = new List<Stand>();
+        private static readonly HashSet<Vector2> judged = new HashSet<Vector2>();       // those Houses has a word on: their real floor, or that they can't stand
+
+        // The large ones of the plants beyond the squares that Houses has.
+        private static void Afar(Vector2 camera)
+        {
+            float most = TdConfig.SiteKm.Value * 1000f;
+            foreach (Villages.Place p in Villages.Known.Places)
+            {
+                if (!p.Site || Mathf.Abs((float)p.X - camera.x) > most + 4000f || Mathf.Abs((float)p.Z - camera.y) > most + 4000f) continue;
+                foreach (Villages.House h in p.Houses)
+                {
+                    Kind k = Of(h.Kind);
+                    if (k == null || k.High <= 0f || judged.Contains(new Vector2(h.X, h.Z))) continue;
+                    places.Add(new Place { House = h, Floor = h.Floor });
+                }
+            }
+        }
 
         private static void Survey(Streamer ground, Vector2 camera, Vector3? aircraft)
         {
             places.Clear();
-            Houses.Pieces(places);
+            judged.Clear();
+            Houses.Pieces(places, judged);
+            Afar(camera);
             foreach (Stand s in stands.Values) s.Wanted = false;
             foreach (Place p in places)
             {
@@ -144,8 +186,10 @@ namespace SP2TerrainDiffusion.Civil
             foreach (KeyValuePair<Vector2, Stand> kv in stands)
                 if (!kv.Value.Wanted) gone.Add(kv.Key);
             foreach (Vector2 k in gone) Remove(k);
+            turning.Clear();
             foreach (Stand s in stands.Values)
             {
+                if (s.Rotor != null) turning.Add(s);
                 Shine(s);
                 if (s.Root == null || s.Meets || Under(s, aircraft)) continue;
                 foreach (Collider c in s.Solid) c.enabled = true;
@@ -157,13 +201,23 @@ namespace SP2TerrainDiffusion.Civil
         private static void Shine(Stand s)
         {
             string name = s.Kind.Name;
-            bool tall = name == "Tower crane" || name == "Chimney, 60 m" || name == "Mine headframe" || name == "Building site, tall", light = name.StartsWith("Lighthouse"), pumps = name == "Petrol station", works = name.StartsWith("Work") || name == "Warehouse, flat" || name == "Parking garage";
+            bool tall = name == "Tower crane" || name == "Chimney, 60 m" || name == "Mine headframe" || name == "Building site, tall" || s.Kind.High > 45f, light = name.StartsWith("Lighthouse"), pumps = name == "Petrol station",
+                 works = name.StartsWith("Work") || name == "Warehouse, flat" || name == "Parking garage" || name.StartsWith("Refinery hall") || name == "Turbine hall" || name == "Boiler house" || name == "Filters" || name == "Process plant" || name == "Furnace" ||
+                         name == "Port barracks" || name == "Guard house" || name == "Sheds in a row" || name == "Storage tank";
             bool now = s.Root != null && (tall || light || pumps || works) && StreetLights.Dark && TdConfig.LightsEnabled.Value && Airports.Lamp != null;
             if (now && s.Glow == null)
             {
                 float w = 0.5f * s.Kind.Width, d = 0.5f * s.Kind.Depth;
                 List<KeyValuePair<Vector3, Color32>> at = new List<KeyValuePair<Vector3, Color32>>();
-                if (tall || light) at.Add(new KeyValuePair<Vector3, Color32>(Top(s) + new Vector3(0f, light ? -1.5f : 0.5f, 0f), light ? StreetLights.Pale : StreetLights.Red));
+                if (tall || light)
+                {
+                    Vector3 top = Top(s) + new Vector3(0f, light ? -1.5f : 0.5f, 0f);
+                    at.Add(new KeyValuePair<Vector3, Color32>(top, light ? StreetLights.Pale : StreetLights.Red));
+                    if (name == "Cooling tower")               // all around its rim
+                        foreach (Vector3 q in new[] { new Vector3(-top.z, top.y, top.x), new Vector3(-top.x, top.y, -top.z), new Vector3(top.z, top.y, -top.x) }) at.Add(new KeyValuePair<Vector3, Color32>(q, StreetLights.Red));
+                    if (s.Kind.High > 90f && name.StartsWith("Stack"))
+                        foreach (float side in new[] { -1f, 1f }) at.Add(new KeyValuePair<Vector3, Color32>(new Vector3(side * 0.42f * s.Kind.Width, 0.5f * s.Kind.High, 0f), StreetLights.Red));
+                }
                 if (pumps)
                     foreach (float a in new[] { -0.5f, 0.5f })
                         foreach (float b in new[] { 0.1f, 0.7f }) at.Add(new KeyValuePair<Vector3, Color32>(new Vector3(a * w, 4.3f, b * d), StreetLights.Cool));
@@ -184,6 +238,7 @@ namespace SP2TerrainDiffusion.Civil
             Kind k = s.Kind;
             if (k.Top.HasValue) return k.Top.Value;
             Vector3 best = new Vector3(0f, k.Size.y, 0f);
+            if (k.Name == "Wind turbine") return new Vector3(0f, Hub + 2.6f, -2f);       // on its back, not on a blade
             if (!s.Meets || s.Solid.Length == 0) return best;
             float high = float.MinValue;
             for (float a = -0.5f * k.Width; a <= 0.5f * k.Width; a += 1f)
@@ -207,13 +262,31 @@ namespace SP2TerrainDiffusion.Civil
         public static void Vents(Vector2 camera, float range, List<Vector4> into)
         {
             foreach (Stand s in stands.Values)
-                if (s.Root != null && s.Distance < range && s.Kind.Name == "Chimney, 60 m") into.Add(new Vector4(s.Place.House.X, s.Place.Floor + s.Kind.Size.y, s.Place.House.Z, 5f));
+            {
+                float much = Fumes(s.Kind.Name);
+                if (much == 0f || s.Root == null || s.Distance > range * (much < 0f ? 5f : Mathf.Max(1f, much / 5f))) continue;
+                into.Add(new Vector4(s.Place.House.X, s.Place.Floor + s.Kind.Size.y - (much < 0f ? 6f : 0f), s.Place.House.Z, much));
+            }
+        }
+
+        // How much comes out on top; below 0: steam.
+        private static float Fumes(string name)
+        {
+            switch (name)
+            {
+                case "Chimney, 60 m": return 5f;
+                case "Stack, 59 m": return 5f;
+                case "Stack, 95 m": return 8f;
+                case "Stack, 150 m": return 12f;
+                case "Cooling tower": return -60f;
+                default: return 0f;
+            }
         }
 
         // The player's aircraft is where it stands: nothing solid may appear or move there.
         private static bool Under(Stand s, Vector3? aircraft)
         {
-            return aircraft.HasValue && aircraft.Value.y < s.Place.Floor + s.Kind.Size.y + 30f && s.Place.House.Distance(aircraft.Value.x, aircraft.Value.z) < Houses.Reach() + 3f;
+            return aircraft.HasValue && aircraft.Value.y < s.Place.Floor + s.Kind.Size.y * (1 + (s.Kind.Name == "Shipping container" ? s.Place.House.Floors : 0)) + 30f && s.Place.House.Distance(aircraft.Value.x, aircraft.Value.z) < Houses.Reach() + 3f;
         }
 
         private static void PutNext(Streamer ground, Vector3? aircraft)
@@ -244,6 +317,13 @@ namespace SP2TerrainDiffusion.Civil
             System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
             next.Root = UnityEngine.Object.Instantiate(k.Template, TdFlight.Root.transform, false);
             next.Root.name = "SP2TD " + k.Name;
+            for (int n = 1; n <= next.Place.House.Floors && k.Name == "Shipping container"; n++)       // stacked
+            {
+                GameObject on = UnityEngine.Object.Instantiate(k.Template, next.Root.transform, false);
+                on.transform.localPosition = new Vector3(0.12f * Mathf.Sin(9f * next.Place.House.Luck + 2f * n), n * k.Size.y, 0.08f * Mathf.Cos(7f * next.Place.House.Luck + 3f * n));
+                on.SetActive(true);
+            }
+            if (k.Name == "Wind turbine") next.Rotor = next.Root.GetComponentsInChildren<Transform>(true).FirstOrDefault(t => t.name == "BladeShaft");
             next.Solid = next.Root.GetComponentsInChildren<Collider>(true).Where(c => !c.isTrigger).ToArray();
             if (Under(next, aircraft))
                 foreach (Collider c in next.Solid) c.enabled = false;
@@ -312,8 +392,22 @@ namespace SP2TerrainDiffusion.Civil
                 if (size.x > k.Width * 1.1f + 1f || size.z > k.Depth * 1.1f + 1f) notes.Add("SIZE " + N(size.x) + " x " + N(size.z) + " m, planned " + N(k.Width) + " x " + N(k.Depth));
                 k.Size = size;
                 foreach (ParticleSystem p in holder.GetComponentsInChildren<ParticleSystem>(true)) p.gameObject.SetActive(false);
+                foreach (Joint j in holder.GetComponentsInChildren<Joint>(true)) UnityEngine.Object.DestroyImmediate(j);
+                foreach (Rigidbody b in holder.GetComponentsInChildren<Rigidbody>(true)) UnityEngine.Object.DestroyImmediate(b);
+                if (k.High > 0f)       // their coarsest level goes on as far as they are wanted
+                    foreach (LODGroup g in holder.GetComponentsInChildren<LODGroup>(true))
+                    {
+                        LOD[] levels = g.GetLODs();
+                        if (levels.Length == 0) continue;
+                        levels[levels.Length - 1].screenRelativeTransitionHeight = Mathf.Min(levels[levels.Length - 1].screenRelativeTransitionHeight, 0.003f);
+                        g.SetLODs(levels);
+                    }
                 int own = holder.GetComponentsInChildren<Collider>(true).Count(c => !c.isTrigger), boxes = 0, whole = 0;
-                if (own == 0) Harden(holder, k.Open, ref whole, ref boxes);
+                if (k.Name == "Wind turbine")
+                {
+                    if (own == 0) Tower(holder, size);
+                }
+                else if (own == 0) Harden(holder, k.Open, ref whole, ref boxes);
                 k.Template = holder;
                 Log.Info("[THINGS] " + k.Name + ": " + N(size.x) + " x " + N(size.z) + " x " + N(size.y) + " m, " + (own > 0 ? own + " collider(s)" : "no collision of its own: " + whole + " mesh(es), " + boxes + " box(es)") +
                          (notes.Count > 0 ? "; " + string.Join("; ", notes) : ""));
@@ -324,6 +418,41 @@ namespace SP2TerrainDiffusion.Civil
                 if (holder != null) UnityEngine.Object.Destroy(holder);
                 Log.Warn("[THINGS] " + k.Name + " can't be put up: " + e.Message);
             }
+        }
+
+        private const float Hub = 124f;      // m of the wind turbine's axle over its foot
+
+        // The post and the engine house of a wind turbine; the blades turn, an aircraft flies through them.
+        private static void Tower(GameObject holder, Vector3 size)
+        {
+            GameObject go = new GameObject("Tower") { layer = GamePieces.StructureLayer };
+            go.transform.SetParent(holder.transform, false);
+            CapsuleCollider post = go.AddComponent<CapsuleCollider>();
+            post.radius = 2.6f;
+            post.height = Hub;
+            post.center = new Vector3(0f, 0.5f * Hub, 0f);
+            BoxCollider house = go.AddComponent<BoxCollider>();
+            house.center = new Vector3(0f, Hub, 0f);
+            house.size = new Vector3(3f, 4.4f, 10f);
+        }
+
+        private static readonly Dictionary<Mesh, Mesh> readable = new Dictionary<Mesh, Mesh>();
+
+        // A mesh of the game that C# may not read, brought back from the graphics card for a collider. Null: it can't be.
+        private static Mesh Readable(Mesh from)
+        {
+            if (readable.TryGetValue(from, out Mesh mesh)) return mesh;
+            try
+            {
+                mesh = from.vertexCount > 60000 ? null : TreeCrowns.Bare(from);
+            }
+            catch (Exception e)
+            {
+                Log.Warn("[THINGS] the shape of " + from.name + " can't be read back: " + e.Message);
+                mesh = null;
+            }
+            readable[from] = mesh;
+            return mesh;
         }
 
         // Something to fly into, from what is seen from nearby.
@@ -342,9 +471,10 @@ namespace SP2TerrainDiffusion.Civil
             {
                 Renderer r = f.GetComponent<Renderer>();
                 if (f.sharedMesh == null || r == null || !r.enabled || coarse.Contains(r)) continue;
-                if (f.sharedMesh.isReadable)
+                Mesh shape = f.sharedMesh.isReadable ? f.sharedMesh : Readable(f.sharedMesh);
+                if (shape != null)
                 {
-                    f.gameObject.AddComponent<MeshCollider>().sharedMesh = f.sharedMesh;
+                    f.gameObject.AddComponent<MeshCollider>().sharedMesh = shape;
                     whole++;
                 }
                 else if (!open)
@@ -386,6 +516,7 @@ namespace SP2TerrainDiffusion.Civil
 
         private static void Remove(Vector2 key)
         {
+            turning.Remove(stands[key]);
             if (stands[key].Root != null) UnityEngine.Object.Destroy(stands[key].Root);
             stands.Remove(key);
         }
@@ -402,6 +533,9 @@ namespace SP2TerrainDiffusion.Civil
             Drop();
             if (staging != null) UnityEngine.Object.Destroy(staging);
             staging = null;
+            foreach (Mesh m in readable.Values)
+                if (m != null) UnityEngine.Object.Destroy(m);
+            readable.Clear();
             foreach (Kind k in Kinds)
             {
                 k.Template = null;

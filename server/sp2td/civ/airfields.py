@@ -17,10 +17,10 @@ from pathlib import Path
 import numpy as np
 from scipy import ndimage
 
-from .. import drainage as D
+from .. import drainage as D, valleys
 from ..blocks import BLOCK as SIDE
 from ..fastnoise import njit
-from . import farms as farms_, roads as roads_, villages as villages_
+from . import dams, farms as farms_, roads as roads_, villages as villages_
 
 VERSION = 1  # goes up when a rule changes: the airfields are chosen again and only their blocks change
 
@@ -480,7 +480,20 @@ class Store:
         h = shape(fields, h, i0, j0, 1.0, self.spacing)
         if not roads and not villages:
             return h
+        h = dams.ground(villages, h, i0, j0, 1.0, self.spacing)
+        levels = dams.flood(villages, h, levels, i0, j0, 1.0, self.spacing)
         return self._civil(fields, villages, roads, h, np.zeros_like(h) if levels is None else levels, i0, j0, 1.0)
+
+    def flood_block(self, h: np.ndarray, bi: int, bj: int, levels, every, rivers, generated: np.ndarray) -> tuple | None:
+        """The water of a block whose ground is h (shape_block's of `generated`) with the reservoirs of its region, and under its cuts: (levels, those with
+        every river, rivers) in place of the generated ones, or None when they stay as they are."""
+        villages = dams.of(self.known(bi, bj)[1])
+        i0, j0 = bi * SIDE - SIDE // 2, bj * SIDE - SIDE // 2
+        v, w = (dams.flood(villages, h, roads_.dry_out(generated, h, a), i0, j0, 1.0, self.spacing) if n == 0 or a is not None else None for n, a in enumerate((levels, every)))
+        lines = None if rivers is None or not villages else dams.lines(villages, valleys.unpack_lines(rivers), i0, j0, self.spacing)
+        if v is levels and w is every and lines is None:
+            return None
+        return v, w, rivers if lines is None else valleys.pack_lines(lines, 1.0) if lines else None
 
     def _civil(self, fields, villages, roads, h, levels, i0, j0, step):
         s = villages_.shape(villages, h, levels, i0, j0, step, self.spacing)
@@ -492,6 +505,7 @@ class Store:
         h = shape(fields, h, i0, j0, step, self.spacing)
         if not roads and not villages:
             return h
+        h = dams.ground(villages, h, i0, j0, step, self.spacing)
         if levels is None:
             levels = np.zeros_like(h)
         elif len(levels) != len(h):  # between two samples: the higher one
@@ -518,8 +532,15 @@ class Store:
         if h is None:
             return False
         o = self.blocks.read_original(bi, bj)  # there already, but the block not levelled: the last run ended between the two
-        s = self.shape_block(h if o is None else o, bi, bj, self.blocks.read_levels(bi, bj))
-        if np.array_equal(s, h):
+        v, w, r = self.blocks.read_original_water(bi, bj)
+        s = self.shape_block(h if o is None else o, bi, bj, v if w is None else w)
+        wet, had = self.flood_block(s, bi, bj, v, w, r, h if o is None else o), self.blocks.read_levels(bi, bj)
+        if wet is not None:
+            now, had = wet[0] if wet[1] is None else wet[1], np.zeros_like(h) if had is None else had
+            changed = np.zeros(h.shape, bool) if now is None else now != had
+            if not changed.any() and wet[2] == self.blocks.read_rivers_bytes(bi, bj):
+                wet = None
+        if np.array_equal(s, h) and wet is None:
             return False
         # the fine units first: a run that ends here leaves the block to the next one
         i0, j0 = bi * SIDE - SIDE // 2, bj * SIDE - SIDE // 2
@@ -529,10 +550,13 @@ class Store:
                 x0, z0, x1, z1 = (k / self.spacing for k in bounds(f))
                 i, j = int(-z1) - 1, int(x0) - 1
                 gone += self.blocks.drop_fine(i, j, int(-z0) + 1 - i, int(x1) + 1 - j)
-        i, j = np.nonzero(s != h)
+        i, j = np.nonzero(s != h if wet is None else (s != h) | changed)
         for a, b in sorted(set(zip((i // CHUNK).tolist(), (j // CHUNK).tolist()))):
             gone += self.blocks.drop_fine(i0 + a * CHUNK, j0 + b * CHUNK, CHUNK, CHUNK)
         self.changes += [("fine", *k) for k in gone]
+        if wet is not None:
+            self.blocks.write_flooded(bi, bj, *wet)
+            self.changes.append(("water", bi, bj))
         self.blocks.write_shaped(bi, bj, h if o is None else o, s)
         self.changes.append(("block", bi, bj))
         return True
@@ -542,7 +566,7 @@ class Store:
         new = self.changes[max(min(since, n), 0):n]
         plans = sorted(list(self.plans.items()))  # copied: the airfields' thread adds to it
         return {"run": self.run, "version": n, "regions": len(plans), "blocks": sorted({k[1:] for k in new if k[0] == "block"}),
-                "fine": sorted({k[1:] for k in new if k[0] == "fine"}), "fields": [f for _, p in plans for f in p["fields"]],
+                "fine": sorted({k[1:] for k in new if k[0] == "fine"}), "water": sorted({k[1:] for k in new if k[0] == "water"}), "fields": [f for _, p in plans for f in p["fields"]],
                 "folder": self.folder.name, "roads": [[*k, self.roads_path(*k).name] for k, _ in plans if self.roads.get(k)],
                 "villages": [[*k, self.villages_path(*k).name] for k, _ in plans if self.villages.get(k)],
                 "farms": [[*k, self.farms_path(*k).name] for k, _ in plans if self.farms.get(k)]}

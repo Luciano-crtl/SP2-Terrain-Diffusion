@@ -39,14 +39,15 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import numpy as np
+from scipy import ndimage
 
 from . import autoencoder, backend_onnx, backend_torch, blocks, civ, cpu, drainage, gpu, hydrology, maptiles, migraphx, models, profiles, terrainsr, valleys
 from .civ import airfields, draw as civ_draw, roads
 from .pipeline import Layout, make_pipeline_class
 from .settings import WorldSettings
 
-VERSION = "0.31.0"
-API = 20
+VERSION = "0.32.0"
+API = 21
 log = logging.getLogger("sp2td")
 
 AIR_STEP_S = 2.0  # between two looks at what the airfields still need
@@ -116,7 +117,7 @@ class World:
         self.gates = hydrology.GateStore(self.hydro.folder) if self.hydro is not None else None
         self.plans = drainage.PlanStore(self.hydro.folder) if self.hydro is not None else None
         self.civ = civ.Store(Path(folder), self.digest, civil)  # settlements, roads, airport requests: not part of the key
-        self.air = airfields.Store(self.civ.folder, self.store, self.spacing, self.civ.folder.name, self.plans is not None and max(civil.airports, civil.roads, civil.villages, civil.farms) > 0.0)
+        self.air = airfields.Store(self.civ.folder, self.store, self.spacing, self.civ.folder.name, self.plans is not None and max(civil.airports, civil.roads, civil.villages, civil.farms, civil.industry) > 0.0)
 
 
 class Server:
@@ -409,6 +410,9 @@ class Server:
                 w.store.write_all_water(job.bi, job.bj, every)
                 w.store.write_rivers(job.bi, job.bj, lines)
             shaped = w.air.shape_block(elev, job.bi, job.bj, levels if every is None else every)
+            wet = w.air.flood_block(shaped, job.bi, job.bj, levels, every, lines, elev) if w.hydro is not None else None
+            if wet is not None:
+                w.store.write_flooded(job.bi, job.bj, *wet)
             if shaped is elev:
                 w.store.write(job.bi, job.bj, elev)
             else:
@@ -490,7 +494,9 @@ class Server:
             raise RuntimeError("finishing the fine unit gave non-finite heights; nothing saved")
         with self.fine_lock:  # the airfields' thread holds it while it publishes them
             i0, j0 = terrainsr.origin(job.bi, job.bj)
+            bare = h15
             h, h15 = (w.air.shape_fine(a, job.bi, job.bj, i0, j0, step, levels) for a, step in ((h, 0.25), (h15, 0.5)))
+            levels = roads.dry_out(bare, h15, levels, np.minimum(ndimage.minimum_filter(h, 5)[::2, ::2], h15))
             near = {(a, b): w.store.read_fine(a, b) for a in range(job.bi - 1, job.bi + 2) for b in range(job.bj - 1, job.bj + 2)}
             worst = max(terrainsr.lean(x, lambda a, b: near[a, b] and near[a, b][k], job.bi, job.bj) for k, x in enumerate((h, h15)))
             with self.cond:
@@ -758,6 +764,8 @@ class Server:
                      "%d not on the ground's way", u, v, w.id, t2 - t1, i["km"], len(laid["roads"]), len(laid["stubs"]), i["cut"], i["steep"], i["straight"])
             if laid["villages"]:
                 log.info("[VILLAGES] region (%d,%d) of %s: %d laid out with %d houses, %d without room", u, v, w.id, i["villages"], i["houses"], len(i["noRoom"]))
+            if i.get("sites"):
+                log.info("[SITES] region (%d,%d) of %s: %s; %.0f km of power lines; without room: %s", u, v, w.id, ", ".join(f"{n} {k}" for k, n in i["sites"].items()), i.get("lineKm", 0.0), i.get("siteless") or "none")
             if laid["farms"]:
                 log.info("[FARMS] region (%d,%d) of %s: %d with %.0f km2 of land in %d fields, %.0f km of dirt roads and %.0f km of tracks between them; %d without room", u, v, w.id, i["farms"], i["farmland"],
                          i["fields"], i.get("branchKm", 0.0), i.get("trackKm", 0.0), i["farmsLost"])

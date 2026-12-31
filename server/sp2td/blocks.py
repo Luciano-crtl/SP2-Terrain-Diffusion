@@ -85,7 +85,7 @@ class BlockStore:
                       + list(self.folder.glob("v_*.f32")) + list(self.folder.glob("v_*.none"))
                       + list(self.folder.glob("w_*.f32")) + list(self.folder.glob("f_*.f32"))
                       + list(self.folder.glob("g_*.f32")) + list(self.folder.glob("r_*.bin"))
-                      + list(self.folder.glob("c_*.bin")) + list(self.folder.glob("o_*.f32"))):
+                      + list(self.folder.glob("c_*.bin")) + list(self.folder.glob("o_*.f32")) + list(self.folder.glob("x_*.bin"))):
                 f.unlink()
                 removed += 1
             if self.spawn_path.exists():
@@ -130,8 +130,45 @@ class BlockStore:
             else:  # damaged: the block is made again
                 self.path(bi, bj).unlink(missing_ok=True)
                 f.unlink()
+        for f in self.folder.glob("x_*.bin"):
+            bi, bj = (int(k) for k in f.stem.split("_")[1:])
+            self.drop_fine(bi * BLOCK - BLOCK // 2, bj * BLOCK - BLOCK // 2, BLOCK, BLOCK)
+            self._write_waters(bi, bj, *self.read_original_water(bi, bj))
+            f.unlink()
         _write_atomic(path, digest.encode())
         return len(back)
+
+    # --- reservoirs (civ/dams.py): the water of a block with one, beside what it was
+
+    def _waters(self, bi: int, bj: int) -> list:
+        return [self.water_path(bi, bj), self.folder / f"w_{bi}_{bj}.f32", self.rivers_path(bi, bj)]
+
+    def read_original_water(self, bi: int, bj: int) -> tuple:
+        """The water a block was generated with: its levels (v_), those with every river (w_) and its rivers (r_, bytes); None for each it has not."""
+        def grid(data):
+            return np.frombuffer(data, dtype="<f4").reshape(SAMPLES, SAMPLES) if data is not None and len(data) == SAMPLES * SAMPLES * 4 else None
+        try:
+            data = (self.folder / f"x_{bi}_{bj}.bin").read_bytes()
+            sizes, at, parts = np.frombuffer(data, "<i4", 3), 12, []
+            for n in sizes.tolist():
+                parts.append(data[at:at + n] if n >= 0 else None)
+                at += max(n, 0)
+        except FileNotFoundError:
+            parts = [p.read_bytes() if p.exists() else None for p in self._waters(bi, bj)]
+        return grid(parts[0]), grid(parts[1]), parts[2]
+
+    def _write_waters(self, bi: int, bj: int, levels, every, rivers) -> None:
+        self.write_water(bi, bj, levels)
+        self.write_all_water(bi, bj, every)
+        self.write_rivers(bi, bj, rivers)
+
+    def write_flooded(self, bi: int, bj: int, levels, every, rivers) -> None:
+        """A block's water with a reservoir in it. What it was goes first."""
+        path = self.folder / f"x_{bi}_{bj}.bin"
+        if not path.exists():
+            parts = [p.read_bytes() if p.exists() else None for p in self._waters(bi, bj)]
+            _write_atomic(path, np.array([-1 if p is None else len(p) for p in parts], "<i4").tobytes() + b"".join(p for p in parts if p))
+        self._write_waters(bi, bj, levels, every, rivers)
 
     def write_shaped(self, bi: int, bj: int, generated: np.ndarray, shaped: np.ndarray) -> None:
         """A block with an airfield levelled in it. The generated ground goes first: no levelled block without it."""

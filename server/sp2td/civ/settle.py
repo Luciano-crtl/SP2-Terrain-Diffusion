@@ -5,9 +5,9 @@ import numpy as np
 from scipy import ndimage
 
 from .. import biomes, drainage as D, geology, hydrology as H
-from ..fastnoise import fbm
+from ..fastnoise import fbm, njit
 from ..noise import smoothstep, u01
-from . import farms, links, names
+from . import farms, links, names, sites
 
 FUNCTIONS = ("farming", "logging", "fishing", "mining", "quarrying", "trade")
 SHARE = (0.34, 0.16, 0.15, 0.12, 0.09, 0.14)  # of the towns and villages, where the region has the places
@@ -126,7 +126,8 @@ def fields(plan: dict, climate, layout, u: int, v: int) -> dict:
     trade = np.maximum.reduce([near(mouth), 0.9 * near(meet), 0.55 * near(main)])
     return {"site": site, "land": land, "sea": sea, "lake": lake, "river": river, "q": q, "g": g, "slope": slope, "dry": dry,
             "value": np.stack([farming, logging, fishing, mining, quarrying, trade]), "mouth": near(mouth), "main": near(main | meet),
-            "cell": cell, "temp": temp, "arid": grow["dry"], "season": grow["season"], "to_fresh": to_fresh}
+            "cell": cell, "temp": temp, "arid": grow["dry"], "season": grow["season"], "to_fresh": to_fresh,
+            "sediment": np.isin(rock, sites.SEDIMENT)}
 
 
 def _squares(a: np.ndarray) -> np.ndarray:
@@ -140,21 +141,44 @@ def _cell(a, b, k):
     return a * SQUARE + INSIDE + k // n, b * SQUARE + INSIDE + k % n
 
 
+def city_people(seed: int, si: int, sj: int, score: float) -> int:
+    """The people of the city in a square: known from the coarse map alone."""
+    n = 20e3 * 10.0 ** (0.4 * float(u01(seed, 940, si, sj)) + 0.6 * min(score, 1.0))
+    digits = 10.0 ** max(np.floor(np.log10(n)) - 1, 1)
+    return int(round(n / digits) * digits)
+
+
+@njit(cache=True, nogil=True)
+def _nearest2(p, q):
+    """For each cell of p, the squared distance to the nearest one of q."""
+    out = np.empty(len(p))
+    for k in range(len(p)):
+        best = 1 << 60
+        for n in range(len(q)):
+            d = (p[k, 0] - q[n, 0]) ** 2 + (p[k, 1] - q[n, 1]) ** 2
+            if d < best:
+                best = d
+        out[k] = best
+    return out
+
+
 class Region:
     """One region being planned (make() returns the plan)."""
 
-    def __init__(self, layout, options, u, v, plan, climate, cities, passages, gates, country):
+    def __init__(self, layout, options, u, v, plan, climate, cities, passages, gates, country, large=()):
         """cities: (square, square, score) of this region and those around it; passages: the ways of the city roads through the
         region, lists of ("city", square, square) and ("gate", key) ends; gates: key -> cell along the border or None; country: the keys
-        of the country roads' gates."""
+        of the country roads' gates; large: the passages between large cities."""
         self.layout, self.o, self.u, self.v = layout, options, u, v
         self.f = fields(plan, climate, layout, u, v)
-        self.flow = plan["rcv"].astype(np.int64)
+        self.flow, self.plan = plan["rcv"].astype(np.int64), plan
+        self.sites: list = []
+        self.taken = np.zeros((D.N, D.N), dtype=bool)  # by the larger sites
         self.cell = self.f["cell"]
         self.km = _km(self.cell)  # cells in a km
         self.area = float(np.clip((self.cell / 240.0) ** 2, 0.3, 3.0))  # of the region against one at scale 1
         self.first = (D.region_start(u) // SQUARE, D.region_start(v) // SQUARE)
-        self.cities, self.passages, self.gates, self.country = cities, passages, gates, country
+        self.cities, self.passages, self.gates, self.country, self.large = cities, passages, gates, country, set(large)
         self.places: list = []
         self.roads: list = []
         self.info = {"lostCities": 0, "brokenRoads": 0}
@@ -248,7 +272,7 @@ class Region:
                                       most, self.cell)
         return None if t < 0 else links.path_to(par, t)
 
-    def _lay(self, kind, way):
+    def _lay(self, kind, way, big=False):
         """Adds a road; the stretches where one already runs are left out."""
         i, j = way // D.N, way % D.N
         old = self.road[i, j]
@@ -259,7 +283,7 @@ class Region:
             if k < len(new) and new[k]:
                 start = k if start is None else start
             elif start is not None:
-                self.roads.append({"kind": kind, "cells": np.column_stack([i, j])[start:k + 1].tolist()})
+                self.roads.append({"kind": kind, "cells": np.column_stack([i, j])[start:k + 1].tolist(), **({"big": True} if big else {})})
                 start = None
 
     def _gate_cell(self, key):
@@ -277,7 +301,7 @@ class Region:
         if self.o.roads <= 0.0:
             return
         at = {tuple(p["square"]): p["cell"][0] * D.N + p["cell"][1] for p in self.places if p["tier"] == CITY}
-        for ends in self.passages:
+        for ends in sorted(self.passages, key=lambda e: e not in self.large):
             cells = [at.get(e[1:]) if e[0] == "city" else self._gate_cell(e[1]) for e in ends]
             here = [c for c in cells if c is not None]
             if len(here) == 2:
@@ -285,7 +309,7 @@ class Region:
                 goal[here[1] // D.N, here[1] % D.N] = True
                 way = self._way(here[:1], goal)
                 if way is not None:
-                    self._lay("main", way)
+                    self._lay("main", way, ends in self.large)
                     continue
             self.info["brokenRoads"] += 1
             self.ends += [c for c, e in zip(cells, ends) if c is not None and e[0] == "gate"]  # led to the nearest road instead
@@ -396,6 +420,7 @@ class Region:
         for p in self.places:  # the houses need room
             far = {CITY: 3000.0, TOWN: 1300.0}.get(p["tier"], 700.0) / self.cell
             self.clear &= (i - p["cell"][0]) ** 2 + (j - p["cell"][1]) ** 2 > far * far
+        self.clear &= ~self.taken
         block = self.block.copy()
         block[:4], block[-4:], block[:, :4], block[:, -4:] = True, True, True, True
         price = np.where(block | self.clear, self.price, np.maximum(self.price, 400.0))
@@ -514,7 +539,7 @@ class Region:
                     p, far = p[ok], far[ok]
                     if len(p) < RIB_KM[0] / km:
                         continue
-                    near = np.sqrt(((p[:, None] - there[None]) ** 2).sum(-1).min(1)) * km
+                    near = np.sqrt(_nearest2(p, there)) * km
                     ok = np.cumprod((near >= 1.7) | (far * km < 2.2)).astype(bool)
                     p = p[ok]
                     w = worth[p[:, 0], p[:, 1]]
@@ -564,11 +589,13 @@ class Region:
             self.places[k]["tier"] = TOWN
 
     def _people(self, p) -> int:
-        lo, hi = {CITY: (20e3, 200e3), TOWN: (2e3, 20e3), VILLAGE: (100.0, 2e3)}[p["tier"]]
+        if p["tier"] == CITY:
+            return city_people(self.layout.seed, *p["square"], p["score"])
+        lo, hi = {TOWN: (2e3, 20e3), VILLAGE: (100.0, 2e3)}[p["tier"]]
         r = float(u01(self.layout.seed, 940, *p["square"]))
         if p["function"] == STOP:
             hi = 400.0
-        n = lo * (hi / lo) ** (r if p["tier"] != CITY else 0.4 * r + 0.6 * min(p["score"], 1.0))
+        n = lo * (hi / lo) ** r
         digits = 10.0 ** max(np.floor(np.log10(n)) - 1, 1)
         return int(round(n / digits) * digits)
 
@@ -625,6 +652,7 @@ class Region:
 
     def make(self) -> dict:
         self.place_cities()
+        sites.before(self)
         self._grids()
         self.main_roads()
         self.place_villages()
@@ -634,6 +662,7 @@ class Region:
         self.finish()
         self.airports()
         self.pave()
+        sites.choose(self)
         self.branches()
         estates = farms.choose(self)  # last: nothing else depends on them
         r0, c0 = D.region_start(self.u), D.region_start(self.v)
@@ -644,8 +673,10 @@ class Region:
             p["x"], p["z"] = round((j + c0 + 0.5) * m, 1), round(-(i + r0 + 0.5) * m, 1)
             p["heightM"] = round(float(self.f["g"][i, j]))
             p["score"] = round(p["score"], 3)
+        plants = sites.finish(self)
         for r in self.roads + self.minor:
             r["cells"] = [[a + r0, b + c0] for a, b in r["cells"]]
-        gates = [[*key, c] for key, c in sorted(self.gates.items()) if c is not None]
+        wide = {e[1] for ends in self.large for e in ends if e[0] == "gate"}
+        gates = [[*key, c, int(key in wide)] for key, c in sorted(self.gates.items()) if c is not None]
         return {"u": self.u, "v": self.v, "land": round(float(self.f["land"].mean()), 4), "settlements": self.places, "roads": self.roads,
-                "branches": self.minor, "farms": estates, "soil": farms.soil(self), "gates": gates, "info": self.info}
+                "branches": self.minor, "farms": estates, "sites": plants, "industry": self.o.industry, "soil": farms.soil(self), "gates": gates, "info": self.info}

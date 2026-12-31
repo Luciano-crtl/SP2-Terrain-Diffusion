@@ -8,15 +8,15 @@ namespace SP2TerrainDiffusion.Civil
     internal sealed partial class HouseMesh
     {
         // Colours of the small things, one dot each in the picture of Part.Paint.
-        public enum Tint { White, Red, Blue, Yellow, Green, Orange, Steel, Dark, Wood, Cream, Sand, Water, Coal, Terracotta, Pink, Leaf, Bark, Cut }
+        public enum Tint { White, Red, Blue, Yellow, Green, Orange, Steel, Dark, Wood, Cream, Sand, Water, Coal, Terracotta, Pink, Leaf, Bark, Cut, Foam }
 
-        public const int Tints = (int)Tint.Cut + 1, Dots = Parts + Tints;
+        public const int Tints = (int)Tint.Foam + 1, Dots = Parts + Tints;
 
         // sRGB, in the order of Tint.
         public static readonly float[] TintColours =
         {
             0.88f, 0.87f, 0.84f, 0.62f, 0.13f, 0.10f, 0.13f, 0.27f, 0.50f, 0.86f, 0.64f, 0.12f, 0.16f, 0.38f, 0.20f, 0.80f, 0.36f, 0.10f, 0.50f, 0.52f, 0.54f, 0.12f, 0.12f, 0.13f, 0.36f, 0.27f, 0.19f,
-            0.80f, 0.74f, 0.60f, 0.76f, 0.67f, 0.48f, 0.16f, 0.30f, 0.34f, 0.10f, 0.10f, 0.11f, 0.60f, 0.32f, 0.22f, 0.78f, 0.45f, 0.50f, 0.20f, 0.30f, 0.12f, 0.30f, 0.23f, 0.17f, 0.72f, 0.56f, 0.36f,
+            0.80f, 0.74f, 0.60f, 0.76f, 0.67f, 0.48f, 0.16f, 0.30f, 0.34f, 0.10f, 0.10f, 0.11f, 0.60f, 0.32f, 0.22f, 0.78f, 0.45f, 0.50f, 0.20f, 0.30f, 0.12f, 0.30f, 0.23f, 0.17f, 0.72f, 0.56f, 0.36f, 0.72f, 0.80f, 0.84f,
         };
 
         // Where smoke comes out, from the square's middle: x, y, z, how much of it (a cottage's chimney 1).
@@ -32,7 +32,7 @@ namespace SP2TerrainDiffusion.Civil
         private static float Fine(bool far) => far ? 0.25f : 0.06f;     // m of a cover over the ground, near enough to be walked on; Houses lifts them with the distance
 
         // m the ground may fall under them.
-        private static float Fall(Villages.What k) => k == Villages.What.Heap ? 5f : k == Villages.What.Tower ? 4f : k == Villages.What.Market ? 4.5f : 3f;
+        private static float Fall(Villages.What k) => k == Villages.What.Heap ? 5f : k == Villages.What.Tower ? 4f : k == Villages.What.Market || k == Villages.What.Substation ? 4.5f : k == Villages.What.Solar ? 9f : k == Villages.What.Mast ? 6f : 3f;
 
         // Whatever is no building. Its floor is just over the highest ground under it.
         private void Other(Villages.Place p, float foot)
@@ -51,6 +51,10 @@ namespace SP2TerrainDiffusion.Civil
                 case Villages.What.Tower: Tower(p, foot); break;
                 case Villages.What.Bales: Bales(foot); break;
                 case Villages.What.Crates: Crates(foot); break;
+                case Villages.What.Solar: Solar(foot); break;
+                case Villages.What.Slab: Floor(); break;
+                case Villages.What.Substation: Substation(foot); break;
+                case Villages.What.Mast: Mast(foot); break;
             }
         }
 
@@ -178,7 +182,7 @@ namespace SP2TerrainDiffusion.Civil
         private float On(float a, float b)
         {
             float h = Local(a, b);
-            return float.IsNaN(h) ? -Over : h;
+            return Math.Max(float.IsNaN(h) ? -Over : h, flat);
         }
 
         // A sheet over the ground, `up` m above it everywhere it was looked at: it lies on the vertices of a grid and rises where the ground does between them.
@@ -460,7 +464,7 @@ namespace SP2TerrainDiffusion.Civil
         {
             float x = house.X + a * cos + b * sin, z = house.Z - a * sin + b * cos;
             foreach (Villages.House h in around)
-                if ((h.X != house.X || h.Z != house.Z) && Math.Abs(h.X - x) < 70f && Math.Abs(h.Z - z) < 70f && h.Distance(x, z) < room) return true;
+                if ((h.X != house.X || h.Z != house.Z) && Math.Abs(h.X - x) < 190f && Math.Abs(h.Z - z) < 190f && h.Distance(x, z) < room) return true;
             return false;
         }
 
@@ -791,7 +795,7 @@ namespace SP2TerrainDiffusion.Civil
             Box box = Whole;
             int n = far ? 8 : 14, rings = far ? 1 : 3;
             float high = 0.62f * Math.Min(box.HA, box.HB) * (0.8f + 0.3f * house.Luck);
-            Part part = p.Function == "mining" ? Part.Paint : Part.Gravel;
+            Part part = p.Function == "mining" || p.Function == "coal" ? Part.Paint : Part.Gravel;
             Dye = Tint.Coal;
             float R(int k, int ring) => (1f - (float)ring / rings) * (0.88f + 0.2f * Grain(k % n, ring, 1));
             float Y(int k, int ring)

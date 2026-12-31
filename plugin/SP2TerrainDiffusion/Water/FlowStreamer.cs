@@ -122,6 +122,21 @@ namespace SP2TerrainDiffusion.Water
             Forget(units);
         }
 
+        // Their files on the disk are others now.
+        public void Again(IEnumerable<Vector2Int> changed, IEnumerable<Vector2Int> fine)
+        {
+            foreach (Vector2Int k in changed)
+                for (int q = 0; q < 4; q++) Drop(blocks, Key(2 * k.x + q / 2, 2 * k.y + q % 2));
+            foreach (Vector2Int k in fine) Drop(units, Key(k.x, k.y));
+        }
+
+        private static void Drop(Dictionary<long, Square> squares, long key)
+        {
+            if (!squares.TryGetValue(key, out Square s)) return;
+            Free(s);
+            squares.Remove(key);
+        }
+
         private void Forget(Dictionary<long, Square> squares)
         {
             drop.Clear();

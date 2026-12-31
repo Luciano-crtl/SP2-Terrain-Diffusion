@@ -71,7 +71,7 @@ namespace SP2TerrainDiffusion.Ground
                 float luck = RiverCurrent.Hash(gx, gz, 81);
                 float x = (a * CellSize) + (i + 0.1f + 0.8f * RiverCurrent.Hash(gx, gz, 82)) * step, z = (b * CellSize) + (j + 0.1f + 0.8f * RiverCurrent.Hash(gx, gz, 83)) * step;
                 float h = ground.Height(x, z);
-                if (!(h > 1.5f) || Civil.Airfields.Level(x, z) || Civil.Roads.On(x, z, 4f)) continue;
+                if (!(h > 1.5f) || Civil.Airfields.Level(x, z) || Civil.Roads.On(x, z, 4f) || Civil.Roads.Net.OnPad(x, z) || villages.UnderLine(x, z)) continue;
                 // Some trees in the gardens, the wood around them.
                 float house = villages.Distance(x, z);
                 if (house < 5f || house < Civil.Villages.Far && RiverCurrent.Hash(gx, gz, 106) > 0.12f + 0.88f * Biomes.Smooth(18f, Civil.Villages.Far, house)) continue;

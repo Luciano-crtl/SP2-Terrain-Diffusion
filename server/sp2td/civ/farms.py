@@ -16,6 +16,7 @@ import heapq
 import bisect
 import struct
 from collections import namedtuple
+from math import hypot
 
 import numpy as np
 from scipy import ndimage
@@ -25,6 +26,7 @@ from scipy.special import erfinv
 from .. import drainage as D, geology
 from ..fastnoise import fbm, njit
 from ..noise import smoothstep, u01
+from . import yards
 from .yards import ROW as HOUSE_COLUMNS
 
 VERSION = 3  # goes up when a rule changes: the farms are laid again (with the roads and villages of the region)
@@ -185,8 +187,9 @@ def choose(R) -> list:
                 e["dry"], e["arid"] = round(float(min(R.farmed_dry[i, j], 99.0)), 2), round(float(min(f["arid"][i, j], 99.0)), 2)
                 e["ranch"], e["wet"] = bool(R.graze[i, j]), bool(f["to_fresh"][i, j] < WET_KM)
                 e["ruled"] = bool(R.square[i, j])
-                e["crops"] = crops_of(layout.seed, e)
                 out.append(e)
+    for e, s in zip(out, _scores(layout.seed, out)):
+        e["crops"] = crops_of(layout.seed, e, s)
     return out
 
 
@@ -196,15 +199,23 @@ def soil(R) -> str:
     return base64.b64encode(np.rint(a * 255.0).clip(0, 255).astype(np.uint8).tobytes()).decode("ascii")
 
 
-def crops_of(seed: int, e: dict) -> list:
-    """[(crop, share)] of an estate: what grows well there, by what the country around prefers; a giant one grows one thing."""
-    x, z = np.array([e["x"] / 45000.0]), np.array([e["z"] / 45000.0])
-    luck = [float(u01(seed, 1000 + k, *e["block"])) for k in range(len(CROPS))]
-    score = np.zeros(len(CROPS))
+def _scores(seed: int, estates: list) -> np.ndarray:
+    """How well each crop (columns) does on each estate (rows)."""
+    out = np.zeros((len(estates), len(CROPS)))
+    if not estates:
+        return out
+    x, z, temp, dry, season = (np.array([e[k] for e in estates], dtype=np.float64) for k in ("x", "z", "temp", "dry", "season"))
+    a, b = (np.array([e["block"][k] for e in estates], dtype=np.int64) for k in (0, 1))
     for k, c in enumerate(CROPS):
         if c.weight > 0.0:
-            fashion = float(fbm(x, z, seed, 970 + k, 2)[0]) * 0.5 + 0.5
-            score[k] = c.weight * float(suits(c, e["temp"], e["dry"], e["season"])) * max(0.15 + 3.0 * (fashion - 0.3), 0.1) * (0.5 + luck[k])
+            fashion = fbm(x / 45000.0, z / 45000.0, seed, 970 + k, 2) * 0.5 + 0.5
+            out[:, k] = c.weight * suits(c, temp, dry, season) * np.maximum(0.15 + 3.0 * (fashion - 0.3), 0.1) * (0.5 + u01(seed, 1000 + k, a, b))
+    return out
+
+
+def crops_of(seed: int, e: dict, score=None) -> list:
+    """[(crop, share)] of an estate: what grows well there, by what the country around prefers; a giant one grows one thing."""
+    score = _scores(seed, [e])[0] if score is None else score
     if not e["wet"]:
         score[RICE] = 0.0
     if e["ranch"] and e["giant"]:
@@ -546,7 +557,8 @@ class _Land:
         if villages:
             houses = np.ones((n, n), dtype=bool)
             for v in villages:
-                i, j = L.sample(v["houses"][:, 0] + v["x"], v["houses"][:, 1] + v["z"])
+                h = v["houses"][~np.isin(v["houses"][:, 8], (yards.PYLON, yards.PIT))]  # a field goes on under the wires; a pit's ground is closed by itself
+                i, j = L.sample(h[:, 0] + v["x"], h[:, 1] + v["z"])
                 i, j = np.rint(i).astype(int), np.rint(j).astype(int)
                 ok = (i >= 0) & (j >= 0) & (i < n) & (j < n)
                 houses[i[ok], j[ok]] = False
@@ -583,6 +595,8 @@ def _farmstead(L, ground, e, c, road, rng, side, near) -> list:
     around a place and half the width of each."""
     from .roads import KINDS
     from .villages import BARN, DROP, HOUSE, WORK
+    if L.roads[road]["kind"] >= 7:  # nobody drives out onto a highway
+        return []
     p = L.roads[road]["p"]
     half = KINDS[L.roads[road]["kind"]].half
     # (kind, m along the road from the first corner to its middle, m from the road's edge to its front, width, depth, floors)
@@ -612,7 +626,7 @@ def _farmstead(L, ground, e, c, road, rng, side, near) -> list:
         bend = p[(s > s[k] - 0.6 * long) & (s < s[k] + 0.6 * long), :2]
         if len(bend) and np.abs((bend - q0) @ np.array([t[1], -t[0]])).max() > 6.0:
             continue
-        for side in (side, -side)[:1 if L.roads[road]["kind"] == 1 else 2]:
+        for side in (side, -side)[:1 if L.roads[road]["kind"] in (1, 7) else 2]:
             out = np.array([t[1], -t[0]]) * side
             spots = [q0 + t * a + out * b for a in np.linspace(0.0, long, max(int(long / 40.0), 2) + 1) for b in (12.0, 34.0, 60.0)]
             if not all(ground.good(q) and ground.steep(q) < 0.07 for q in spots):
@@ -717,7 +731,7 @@ def lay(L, villages: list) -> list:
         return []
     n, m = L.n, L.m
     ground = _Land(L, villages)
-    lines = [(k, r["p"]) for k, r in enumerate(L.roads) if r["kind"] not in (2, 3)]  # no streets
+    lines = [(k, r["p"]) for k, r in enumerate(L.roads) if r["kind"] not in (2, 3, 7, 8, 9)]  # no streets, motorways, ramps or roundabouts
     from .roads import KINDS
     if lines:
         points = np.concatenate([p[:, :2] for _, p in lines])
@@ -740,7 +754,7 @@ def lay(L, villages: list) -> list:
         i, j = L.sample(q[:, 0], q[:, 1])
         a, b = np.rint(i).astype(int), np.rint(j).astype(int)
         ok = (a >= 0) & (b >= 0) & (a < n) & (b < n)
-        cross[a[ok], b[ok]] = np.maximum(cross[a[ok], b[ok]], 2 if r["kind"] in (1, 2, 3) else 1)
+        cross[a[ok], b[ok]] = np.maximum(cross[a[ok], b[ok]], 2 if r["kind"] in (1, 2, 3, 7, 8, 9) else 1)
         a, b = np.rint(i * FINE).astype(int), np.rint(j * FINE).astype(int)
         ok = (a >= 0) & (b >= 0) & (a < FINE * n) & (b < FINE * n)
         wide[a[ok], b[ok]] = True
@@ -923,7 +937,8 @@ def lay(L, villages: list) -> list:
             # those of the neighbours, whose borders are only as good as the samples
             grid = int(np.floor(mid[0] / 2000.0)), int(np.floor(mid[1] / 2000.0))
             reach = np.hypot(*(hull - mid).T).max()
-            near = [q for a in (-1, 0, 1) for b in (-1, 0, 1) for q, qk, qx, qz, qr in near_.get((grid[0] + a, grid[1] + b), ()) if qk != who and np.hypot(qx - mid[0], qz - mid[1]) < reach + qr + gap]
+            mx, mz, most = float(mid[0]), float(mid[1]), float(reach + gap)
+            near = [q for a in (-1, 0, 1) for b in (-1, 0, 1) for q, qk, qx, qz, qr in near_.get((grid[0] + a, grid[1] + b), ()) if qk != who and hypot(qx - mx, qz - mz) < most + qr]
             if near:
                 left = np.empty((24, 2))
                 f = _apart(hull, len(hull), old, corners, np.array(near, dtype=np.int64), gap, left)

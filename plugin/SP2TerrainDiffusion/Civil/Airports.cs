@@ -25,7 +25,7 @@ namespace SP2TerrainDiffusion.Civil
         {
             public Airfields.Field Field;
             public AirportPlan Plan;
-            public GameObject Root, Pavement, Seen, Lights;   // Seen: the pavement as drawn, lifted with the distance
+            public GameObject Root, Pavement, Seen, Lights, Fence;   // Seen: the pavement as drawn, lifted with the distance
             public int Next;                                  // the building to put up next
             public GameObject Beacon;
             public readonly List<UnityEngine.Object> Made = new List<UnityEngine.Object>();
@@ -132,6 +132,7 @@ namespace SP2TerrainDiffusion.Civil
                     foreach (Transform child in p.Root.transform)
                         if (p.Lights == null || child.gameObject != p.Lights) child.gameObject.SetActive(level);
                 if (p.Next > 0 && p.Distance > buildings * Leave) Demolish(p);
+                if (p.Fence != null && p.Pavement.activeSelf && p.Fence.activeSelf != p.Distance < FencesTo) p.Fence.SetActive(p.Distance < FencesTo);
                 bool shine = dark && p.Distance < lights && lamp != null && p.Plan.Lamps.Count > 0;
                 if (shine && p.Lights == null) Light(p);
                 if (p.Lights != null && !shine)      // made anew each time: particles don't outlive being switched off
@@ -195,6 +196,7 @@ namespace SP2TerrainDiffusion.Civil
                 if (child != p.Pavement && child != p.Lights) UnityEngine.Object.Destroy(child);
             }
             p.Next = 0;
+            p.Fence = null;
         }
 
         // The flight ended or the plugin is going away.
@@ -256,7 +258,7 @@ namespace SP2TerrainDiffusion.Civil
 
         private static string PathOf(AirportPlan.Item i)
         {
-            return i.Piece == AirportPlan.Terminal ? GamePieces.StylesPath : GamePieces.All.First(p => p.Name == i.Piece).Path;
+            return i.Piece == AirportPlan.Terminal ? GamePieces.StylesPath : GamePieces.Named(i.Piece).Path;
         }
 
         private static void Keep(string path, GameObject prefab)
@@ -408,6 +410,7 @@ namespace SP2TerrainDiffusion.Civil
                 staging = new GameObject("SP2TD airport pieces, waiting");   // off, and near the origin: exact sizes
                 staging.SetActive(false);
             }
+            if (p.Next == 1) Enclose(p);
             GameObject holder = new GameObject(item.Piece);
             holder.transform.SetParent(staging.transform, false);
             try
@@ -422,7 +425,7 @@ namespace SP2TerrainDiffusion.Civil
                 }
                 else
                 {
-                    GamePieces.Piece piece = GamePieces.All.First(k => k.Name == item.Piece);
+                    GamePieces.Piece piece = GamePieces.Named(item.Piece);
                     Transform from = GamePieces.Find(prefab, piece.Child) ?? throw new InvalidOperationException("no child " + piece.Child);
                     GamePieces.Copy(from, holder.transform, piece.Sink, out Vector3 size, notes);
                     List<string> bad = GamePieces.Mend(holder, plain);
@@ -451,6 +454,61 @@ namespace SP2TerrainDiffusion.Civil
             {
                 UnityEngine.Object.Destroy(holder);
                 if (complained.Add(item.Piece)) Log.Warn("[AIR] " + item.Piece + " can't be put up: " + e);
+            }
+        }
+
+        // ---- fences ------
+
+        private const float FenceHigh = 2.4f, FencesTo = 1800f;
+
+        // Posts, rails and wires of the plan's fences in one mesh; plain boxes to run into.
+        private static void Enclose(Port p)
+        {
+            if (p.Plan.Fences.Count == 0 || plain == null) return;
+            List<Vector3> points = new List<Vector3>();
+            List<int> triangles = new List<int>();
+            p.Fence = new GameObject("Fence");
+            p.Fence.transform.SetParent(p.Root.transform, false);
+            foreach (float[] s in p.Plan.Fences)
+            {
+                Vector3 a = new Vector3(s[0], p.Field.Grade * s[1], s[1]), b = new Vector3(s[2], p.Field.Grade * s[3], s[3]);
+                float l = (b - a).magnitude;
+                if (l < 0.5f) continue;
+                int n = Mathf.Max(1, Mathf.RoundToInt(l / 3.5f));
+                for (int k = 0; k <= n; k++) Bar(points, triangles, Vector3.Lerp(a, b, (float)k / n) - 0.3f * Vector3.up, Vector3.Lerp(a, b, (float)k / n) + FenceHigh * Vector3.up, k == 0 || k == n ? 0.07f : 0.04f);
+                foreach (float h in new[] { 0.15f, 0.6f, 1.05f, 1.5f, 1.95f, FenceHigh - 0.05f }) Bar(points, triangles, a + h * Vector3.up, b + h * Vector3.up, h > 2f ? 0.03f : 0.012f);
+                GameObject wall = new GameObject("Fence collider") { layer = GamePieces.StructureLayer };
+                wall.transform.SetParent(p.Fence.transform, false);
+                wall.transform.localPosition = 0.5f * (a + b) + 0.5f * FenceHigh * Vector3.up;
+                wall.transform.localRotation = Quaternion.LookRotation(b - a);
+                wall.AddComponent<BoxCollider>().size = new Vector3(0.12f, FenceHigh, l);
+            }
+            Mesh mesh = new Mesh { name = "SP2TD airport fence", indexFormat = points.Count > 65000 ? IndexFormat.UInt32 : IndexFormat.UInt16 };
+            mesh.SetVertices(points);
+            mesh.SetUVs(0, points.Select(q => new Vector2(q.x + q.z, q.y) * 0.2f).ToArray());
+            mesh.SetTriangles(triangles, 0);
+            mesh.RecalculateNormals();
+            mesh.RecalculateTangents();
+            p.Made.Add(mesh);
+            p.Fence.AddComponent<MeshFilter>().sharedMesh = mesh;
+            MeshRenderer r = p.Fence.AddComponent<MeshRenderer>();
+            r.sharedMaterial = plain;
+            r.shadowCastingMode = ShadowCastingMode.Off;
+        }
+
+        // A square bar between two points, open at its ends.
+        private static void Bar(List<Vector3> points, List<int> triangles, Vector3 a, Vector3 b, float half)
+        {
+            Vector3 d = (b - a).normalized, u = Vector3.Cross(d, Mathf.Abs(d.y) > 0.9f ? Vector3.right : Vector3.up).normalized, v = Vector3.Cross(d, u);
+            for (int side = 0; side < 4; side++)
+            {
+                Vector3 n = side == 0 ? u : side == 1 ? v : side == 2 ? -u : -v, t = side == 0 ? v : side == 1 ? -u : side == 2 ? -v : u;
+                int k = points.Count;
+                points.Add(a + half * (n - t));
+                points.Add(a + half * (n + t));
+                points.Add(b + half * (n + t));
+                points.Add(b + half * (n - t));
+                triangles.AddRange(new[] { k, k + 1, k + 2, k, k + 2, k + 3 });
             }
         }
 

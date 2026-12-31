@@ -397,6 +397,14 @@ namespace SP2TerrainDiffusion.Ground
         // Everything that touches Crest's types sits in Water/ and is called inside try/catch: a Crest that changed fails here, not the
         // terrain.
 
+        // The server changed the water of these blocks (a reservoir) and what lies in these fine units.
+        public static void WaterAgain(HashSet<Vector2Int> blocks, HashSet<Vector2Int> units)
+        {
+            water?.Again(blocks, units);
+            rivers?.Again(blocks);
+            current?.Again(blocks, units);
+        }
+
         private static void StartWater()
         {
             if (streamer == null) return;

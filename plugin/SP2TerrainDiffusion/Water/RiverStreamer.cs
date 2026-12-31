@@ -132,6 +132,17 @@ namespace SP2TerrainDiffusion.Water
 
         private static long Key(int bi, int bj) => ((long)bi << 32) ^ (uint)bj;
 
+        // Their files on the disk are others now.
+        public void Again(IEnumerable<Vector2Int> blocks)
+        {
+            foreach (Vector2Int k in blocks)
+                if (entries.TryGetValue(Key(k.x, k.y), out Entry e))
+                {
+                    Free(e);
+                    entries.Remove(Key(k.x, k.y));
+                }
+        }
+
         private void Select(Vector2 camera, float now)
         {
             float radius = TdConfig.RiversRadiusKm.Value * 1000f;

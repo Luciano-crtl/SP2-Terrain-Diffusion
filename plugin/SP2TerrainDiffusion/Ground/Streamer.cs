@@ -97,6 +97,7 @@ namespace SP2TerrainDiffusion.Ground
             public int[] Stitch;     // per side (N, S, W, E): the coarser level stitched to, or NoStitch
             public bool SeamOnly;   // redrawn only because a side changed
             public RiverDetail.Result Detail;   // L-3 and L-4
+            public Cutter.Lid Lid;   // where a tunnel opens the ground
         }
 
         private sealed class Tile
@@ -113,6 +114,7 @@ namespace SP2TerrainDiffusion.Ground
             public float BaseY, SizeY, PixelError;
             public Mesh Skirt;
             public RiverDetail.Result Detail;
+            public CutGround Cut;
         }
 
         // The water of a tile finer than 7.5 m, for WaterStreamer.
@@ -529,6 +531,8 @@ namespace SP2TerrainDiffusion.Ground
                 PlanRequests(now);
             }
             ApplyReady(clock);
+            if (Civil.Roads.Cuts.Length > 0)
+                foreach (Tile t in shown.Values) t.Cut.Look();
             if (now >= nextTrim)
             {
                 nextTrim = now + 5f;
@@ -726,6 +730,13 @@ namespace SP2TerrainDiffusion.Ground
             }));
         }
 
+        // Open pits came or went: their bare earth.
+        public void PitsChanged(Civil.Villages old, Civil.Villages now)
+        {
+            if (old.PitCount == 0 && now.PitCount == 0) return;
+            Redraw(n => n.L <= 2 && (old.Pits(n.XMin, n.ZMin, n.Size) != null) != (now.Pits(n.XMin, n.ZMin, n.Size) != null));
+        }
+
         // Fields came or went: their colours, and the finest ground around rivers, level under them.
         public void FarmsChanged(Civil.Farms old, Civil.Farms now)
         {
@@ -733,6 +744,13 @@ namespace SP2TerrainDiffusion.Ground
             Flatten(n => on(n));
             Redraw(n => n.L <= 2 && on(n));
             Sharpen();
+        }
+
+        // Tunnels came or went, or lie otherwise: the ground they open, and the strips at the edges they pass under.
+        public void CutsChanged(IList<Cutter.Cut> cuts)
+        {
+            Redraw(n => cuts.Any(c => c.Touches(n.XMin, n.ZMin, n.Size) &&
+                                      (n.L <= 0 || c.MinX < n.XMin || c.MinZ < n.ZMin || c.MaxX > n.XMin + n.Size || c.MaxZ > n.ZMin + n.Size)));
         }
 
         // Roads came: the finest river ground made without them is rough where they lie.
@@ -999,6 +1017,8 @@ namespace SP2TerrainDiffusion.Ground
             for (int xc = 0; xc < res; xc++)
                 h[zr, xc] = (h[zr, xc] - r.BaseY) / r.SizeY;
             r.Normalized = h;
+            Cutter.Cut[] cuts = Civil.Roads.Cuts;
+            if (n.L <= 0 && cuts.Length > 0) r.Lid = Cutter.Make(h, n.XMin, n.ZMin, n.Size, r.BaseY, r.SizeY, cuts);
             r.Ms = clock.Elapsed.TotalMilliseconds;
             return r;
         }
@@ -1010,7 +1030,7 @@ namespace SP2TerrainDiffusion.Ground
             Node n = r.Key;
             Tile t;
             bool replacing = shown.TryGetValue(n, out t);
-            if (replacing && r.SeamOnly && !rebuild.Contains(n) && t.BaseY == r.BaseY && t.SizeY == r.SizeY)
+            if (replacing && r.SeamOnly && !rebuild.Contains(n) && t.BaseY == r.BaseY && t.SizeY == r.SizeY && r.Lid == null && !t.Cut.Open)
             {
                 // Only the sides changed: write the four edge lines.
                 seamRebuild.Remove(n);
@@ -1040,6 +1060,7 @@ namespace SP2TerrainDiffusion.Ground
             }
             t.Data.size = new Vector3(n.Size, r.SizeY, n.Size);
             t.Data.SetHeights(0, 0, r.Normalized);
+            t.Cut.Set(r.Lid);
             if (r.Alpha != null)
             {
                 t.Data.SetAlphamaps(0, 0, r.Alpha);
@@ -1074,6 +1095,7 @@ namespace SP2TerrainDiffusion.Ground
             td.name = "SP2TD_L" + level;
             td.heightmapResolution = probe.Res;   // before size: setting the resolution resets the size
             td.size = new Vector3(probe.Size, 100f, probe.Size);
+            td.enableHolesTextureCompression = false;   // it would be compressed again at every change
             TerrainLayer[] layers = TerrainLook.Layers;
             if (layers != null && splat != null)
             {
@@ -1097,7 +1119,7 @@ namespace SP2TerrainDiffusion.Ground
                 if (collider != null) collider.enabled = false;
             }
             created++;
-            return new Tile { Go = go, Terrain = terrain, Data = td, PixelError = terrain.heightmapPixelError };
+            return new Tile { Go = go, Terrain = terrain, Data = td, PixelError = terrain.heightmapPixelError, Cut = new CutGround(terrain) };
         }
 
         private void Hide(Tile t)
@@ -1118,6 +1140,7 @@ namespace SP2TerrainDiffusion.Ground
             UnityEngine.Object.Destroy(t.Go);
             UnityEngine.Object.Destroy(t.Data);
             if (t.Skirt != null) UnityEngine.Object.Destroy(t.Skirt);
+            t.Cut.Destroy();
         }
 
         // ---- skirts ---------------------------------------------------------------------------------------------------------------
@@ -1211,9 +1234,26 @@ namespace SP2TerrainDiffusion.Ground
                 snowColour = snowColour.linear;
             }
             float baseY = t.Go.transform.localPosition.y, snowLine = t.SnowLine;
+            // Not down into a tunnel.
+            List<Cutter.Cut> under = null;
+            foreach (Cutter.Cut c in Civil.Roads.Cuts)
+                if (c.Touches(n.XMin - sp, n.ZMin - sp, n.Size + 2f * sp)) (under ?? (under = new List<Cutter.Cut>())).Add(c);
+            float[] deep = new float[perSide], px = under != null ? new float[perSide] : null, pz = under != null ? new float[perSide] : null, ph = under != null ? new float[perSide] : null;
             int vi = 0;
             for (int s = 0; s < 4; s++)
             {
+                for (int k = 0; k < perSide; k++) deep[k] = depth;
+                if (under != null)
+                {
+                    for (int k = 0; k < perSide; k++)
+                    {
+                        int zr = s == 0 ? res - 1 : s == 1 ? 0 : k, xc = s == 2 ? 0 : s == 3 ? res - 1 : k;
+                        px[k] = n.XMin + xc * sp;
+                        pz[k] = n.ZMin + zr * sp;
+                        ph[k] = baseY + hn[zr, xc] * sizeY;
+                    }
+                    Cutter.Depths(px, pz, ph, sp, under, deep);
+                }
                 for (int k = 0; k < perSide; k++)
                 {
                     int zr = s == 0 ? res - 1 : s == 1 ? 0 : k;
@@ -1224,7 +1264,7 @@ namespace SP2TerrainDiffusion.Ground
                     col[vi] = c;
                     v[vi++] = top;
                     col[vi] = c;
-                    v[vi++] = new Vector3(top.x, y - depth, top.z);
+                    v[vi++] = new Vector3(top.x, y - deep[k], top.z);
                 }
             }
             Mesh m = t.Skirt;
@@ -1739,6 +1779,7 @@ namespace SP2TerrainDiffusion.Ground
                 if (t.Registered) GameTerrainRegistry.Remove(t.Terrain);
                 if (t.Data != null) UnityEngine.Object.Destroy(t.Data);
                 if (t.Go != null) UnityEngine.Object.Destroy(t.Go);
+                t.Cut.Destroy();
                 n++;
             }
             shown.Clear();

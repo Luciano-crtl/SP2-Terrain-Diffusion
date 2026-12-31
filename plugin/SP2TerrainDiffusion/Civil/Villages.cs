@@ -12,7 +12,12 @@ namespace SP2TerrainDiffusion.Civil
         public static volatile Villages Known = Empty;    // replaced as a whole, with the roads (Roads.Collect)
 
         // yards.py: up to Depot buildings; then piles, ground covers and other things of our own making; from Thing on, models of the game (Things.Kinds).
-        public enum What { House, Barn, Hall, Work, Block, Depot, Logs, Heap, Pier, Yard, Paved, Park, Pitch, Play, Graves, Market, Tower, Bales, Crates, Thing = 100 }
+        public enum What
+        {
+            House, Barn, Hall, Work, Block, Depot, Logs, Heap, Pier, Yard, Paved, Park, Pitch, Play, Graves, Market, Tower, Bales, Crates,
+            Solar, Pylon, Slab, Fence, Pit, Dam, Quay, Substation, Mast,       // of the plants and mines outside (sites.py; SiteMesh.cs)
+            Thing = 100,
+        }
 
         public struct House
         {
@@ -20,15 +25,17 @@ namespace SP2TerrainDiffusion.Civil
             public float Floor, Low;                                 // m, as planned: the floor, the lowest ground under it. The blocks' ground may differ by some metres
             public int Floors;                                       // of what is no building: its variant
             public What Kind;
-            public float Luck, LotWidth, LotDepth, Setback;          // 0..1; its lot, in whose middle across it stands; m from the lot's front to its own
+            public float Luck, LotWidth, LotDepth, Setback;          // 0..1; its lot, in whose middle across it stands; m from the lot's front to its own. Of a pylon: m east and north to the next one, its ground's height
+            public float Next;                                       // of a pylon: the heading of the next one
 
             public bool Building => Kind <= What.Depot;
-            public bool Cover => Kind >= What.Yard && Kind <= What.Graves;      // lies on the ground; other things may stand on it
+            public bool Cover => Kind >= What.Yard && Kind <= What.Graves || Kind >= What.Slab && Kind <= What.Pit;      // lies on the ground; other things may stand on it
 
             // m from its walls; 0 inside.
             public float Distance(float x, float z)
             {
                 float dx = x - X, dz = z - Z;
+                if (Kind == What.Pit) return Math.Max((float)Math.Sqrt(dx * dx + dz * dz) - 0.5f * Width, 0f);
                 float a = Math.Max(Math.Abs(dx * CosH - dz * SinH) - 0.5f * Width, 0f), b = Math.Max(Math.Abs(dx * SinH + dz * CosH) - 0.5f * Depth, 0f);
                 return (float)Math.Sqrt(a * a + b * b);
             }
@@ -45,7 +52,7 @@ namespace SP2TerrainDiffusion.Civil
         public sealed class Place
         {
             public string Name, Function;
-            public bool Town, City, Farm;     // Farm: an estate's farmstead (Farms)
+            public bool Town, City, Farm, Site;     // Farm: an estate's farmstead (Farms); Site: a plant, a mine, a power line
             public int People;
             public float Temp, Dry;      // °C and Holdridge's aridity there
             public double X, Z;          // its middle
@@ -60,10 +67,15 @@ namespace SP2TerrainDiffusion.Civil
             public House[] Houses;
             public Place[] Places;       // of each
             public House[] Beside;       // these and the ones just outside, without the covers
+            public bool Dam;             // seen from very far
         }
 
-        private static readonly string[] Functions = { "farming", "logging", "fishing", "mining", "quarrying", "trade", "roadside" };
-        private const int Version = 6;
+        private static readonly string[] Functions =
+        {
+            "farming", "logging", "fishing", "mining", "quarrying", "trade", "roadside",
+            "hydro", "nuclear", "coal", "refinery", "port", "pit", "oil", "wind", "solar", "dish", "lighthouse", "lookout", "mast", "fuel", "power",
+        };
+        private const int Version = 7;
         public const int Columns = 13;    // of a building in the files
         private const float Cell = 64f, Margin = 40f;    // m: Distance() looks that far
         public const float Far = Margin;
@@ -73,7 +85,9 @@ namespace SP2TerrainDiffusion.Civil
         public readonly int Count;        // of buildings
         private readonly House[] all;
         private readonly Place[] of;
-        private readonly Dictionary<long, List<int>> cells = new Dictionary<long, List<int>>();
+        private readonly Dictionary<long, List<int>> cells = new Dictionary<long, List<int>>(), spans = new Dictionary<long, List<int>>();
+        private readonly List<House> pits = new List<House>();
+        public const float Swath = 15f;     // m to each side of a power line without trees
 
         public Villages(List<Place> places)
         {
@@ -98,6 +112,16 @@ namespace SP2TerrainDiffusion.Civil
                     if (!cells.TryGetValue(Key(a, b), out List<int> here)) cells[Key(a, b)] = here = new List<int>(8);
                     here.Add(k);
                 }
+                if (all[k].Kind == What.Pit) pits.Add(all[k]);
+                if (all[k].Kind != What.Pylon) continue;
+                int steps = (int)(Math.Sqrt(all[k].LotWidth * all[k].LotWidth + all[k].LotDepth * all[k].LotDepth) / 24.0) + 1;
+                for (int n = 0; n <= steps; n++)
+                for (int c = 0; c < 4; c++)
+                {
+                    long key = Key(Of(all[k].X + all[k].LotWidth * n / steps + ((c & 1) * 2 - 1) * Swath), Of(all[k].Z + all[k].LotDepth * n / steps + ((c >> 1) * 2 - 1) * Swath));
+                    if (!spans.TryGetValue(key, out List<int> here)) spans[key] = here = new List<int>(2);
+                    if (!here.Contains(k)) here.Add(k);
+                }
             }
             Dictionary<long, List<KeyValuePair<House, Place>>> squares = new Dictionary<long, List<KeyValuePair<House, Place>>>();
             foreach (Place p in places)
@@ -118,11 +142,14 @@ namespace SP2TerrainDiffusion.Civil
                 }
                 List<House> beside = new List<House>();
                 foreach (House h in q.Houses)
+                {
                     if (!h.Cover) beside.Add(h);
+                    q.Dam |= h.Kind == What.Dam;
+                }
                 for (int k = 0; k < 9; k++)
                     if (k != 4 && squares.TryGetValue(Key((int)(s.Key >> 32) + k % 3 - 1, (int)s.Key + k / 3 - 1), out List<KeyValuePair<House, Place>> others))
                         foreach (KeyValuePair<House, Place> o in others)
-                            if (!o.Key.Cover && Math.Max(Math.Abs(o.Key.X - q.X), Math.Abs(o.Key.Z - q.Z)) < 0.5f * Square.Size + 60f) beside.Add(o.Key);
+                            if (!o.Key.Cover && Math.Max(Math.Abs(o.Key.X - q.X), Math.Abs(o.Key.Z - q.Z)) < 0.5f * Square.Size + Math.Max(60f, 0.71f * Math.Max(o.Key.Width, o.Key.Depth))) beside.Add(o.Key);
                 q.Beside = beside.ToArray();
                 Squares.Add(q);
             }
@@ -138,6 +165,32 @@ namespace SP2TerrainDiffusion.Civil
             if (cells.Count == 0 || !cells.TryGetValue(Key(Of(x), Of(z)), out List<int> list)) return best;
             foreach (int k in list) best = Math.Min(best, all[k].Forecourt(x, z) ? 0f : all[k].Distance(x, z));
             return best;
+        }
+
+        // Under the wires of a power line: no trees there.
+        public bool UnderLine(float x, float z)
+        {
+            if (spans.Count == 0 || !spans.TryGetValue(Key(Of(x), Of(z)), out List<int> list)) return false;
+            foreach (int k in list)
+            {
+                float ux = all[k].LotWidth, uz = all[k].LotDepth, q = ux * ux + uz * uz, dx = x - all[k].X, dz = z - all[k].Z;
+                float t = q > 0f ? Math.Min(Math.Max((dx * ux + dz * uz) / q, 0f), 1f) : 0f;
+                dx -= t * ux;
+                dz -= t * uz;
+                if (dx * dx + dz * dz < Swath * Swath) return true;
+            }
+            return false;
+        }
+
+        public int PitCount => pits.Count;
+
+        // The open pits that reach into the square; none: null.
+        public List<House> Pits(float xMin, float zMin, float size)
+        {
+            List<House> found = null;
+            foreach (House h in pits)
+                if (h.X + h.Width > xMin && h.X - h.Width < xMin + size && h.Z + h.Width > zMin && h.Z - h.Width < zMin + size) (found = found ?? new List<House>()).Add(h);
+            return found;
         }
 
         // Whether anything of a village may be in the square or less than Far from it.
@@ -209,6 +262,7 @@ namespace SP2TerrainDiffusion.Civil
                 int function = BitConverter.ToInt32(data, at + 16), houses = BitConverter.ToInt32(data, at + 28), side = BitConverter.ToInt32(data, at + 40), letters = BitConverter.ToInt32(data, at + 52);
                 p.Town = BitConverter.ToInt32(data, at + 20) == 1;
                 p.City = BitConverter.ToInt32(data, at + 20) == 2;
+                p.Site = BitConverter.ToInt32(data, at + 20) == 3;
                 p.People = BitConverter.ToInt32(data, at + 24);
                 p.Temp = BitConverter.ToSingle(data, at + 44);
                 p.Dry = BitConverter.ToSingle(data, at + 48);
@@ -235,12 +289,19 @@ namespace SP2TerrainDiffusion.Civil
                 float F(int c) => BitConverter.ToSingle(data, row + 4 * c);
                 for (int c = 0; c < Columns; c++)
                     if (!(Math.Abs(F(c)) < 1e6f)) throw new FormatException("a damaged file of buildings");
-                if (!(Math.Abs(F(0)) < 1e4f && Math.Abs(F(1)) < 1e4f && F(3) > 0f && F(3) < 300f && F(4) > 0f && F(4) < 300f)) throw new FormatException("a damaged file of buildings");
+                if (!(Math.Abs(F(0)) < 1e4f && Math.Abs(F(1)) < 1e4f && F(3) > 0f && F(3) < 1500f && F(4) > 0f && F(4) < 1500f)) throw new FormatException("a damaged file of buildings");
                 all[k] = new House
                 {
                     X = (float)(x + F(0)), Z = (float)(z + F(1)), Heading = F(2), SinH = (float)Math.Sin(F(2)), CosH = (float)Math.Cos(F(2)), Width = F(3), Depth = F(4), Floor = F(5), Low = F(6),
                     Floors = (int)F(7), Kind = (What)(int)F(8), Luck = F(9), LotWidth = F(10), LotDepth = F(11), Setback = F(12),
                 };
+            }
+            for (int k = 0; k < count; k++)      // a line's towers follow each other
+            {
+                if (all[k].Kind != What.Pylon) continue;
+                all[k].Next = all[k].Heading;
+                for (int l = k + 1; l < Math.Min(count, k + 3); l++)
+                    if (all[l].Kind == What.Pylon && Math.Abs(all[k].X + all[k].LotWidth - all[l].X) + Math.Abs(all[k].Z + all[k].LotDepth - all[l].Z) < 2f) all[k].Next = all[l].Heading;
             }
             return all;
         }

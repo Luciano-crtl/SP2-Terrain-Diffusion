@@ -17,7 +17,7 @@ namespace SP2TerrainDiffusion.Civil
             ChalkFront, Chalk, OchreFront, Ochre, StoneFront, Stone, ClayFront, Clay, Stucco, BoardsRed, BoardsWhite, BoardsYellow, BoardsBlue, Planks, SheetWhite, SheetGrey, SheetBlue,
             Flats, Arches, Offices, Villa, Brick, Glass, ShopFlats, ShopDoor, ShopOffices, ShopVilla, ShopBrick, Lobby,
             Tiles, Shingles, RoofRed, RoofGrey, RoofGreen, Gravel, Rim, Base, Gate, Beam,
-            Earth, Slabs, Lawn, LawnDark, Leaves, Beds, Straw, Bark, Paint,      // of YardMesh.cs; Paint: small things in flat colours (Tint)
+            Earth, Slabs, Lawn, LawnDark, Leaves, Beds, Straw, Bark, Panels, Paint,      // of YardMesh.cs and SiteMesh.cs; Paint: small things in flat colours (Tint)
         }
 
         public const int Parts = (int)Part.Paint + 1;
@@ -30,7 +30,7 @@ namespace SP2TerrainDiffusion.Civil
             0.70f, 0.66f, 0.60f, 0.62f, 0.54f, 0.62f, 0.62f, 0.60f, 0.58f, 0.50f, 0.43f, 0.42f, 0.44f, 0.36f, 0.35f, 0.38f, 0.46f, 0.52f, 0.62f, 0.62f, 0.60f, 0.62f, 0.56f, 0.50f, 0.44f, 0.48f, 0.52f,
             0.48f, 0.42f, 0.42f, 0.46f, 0.40f, 0.40f, 0.36f, 0.44f, 0.50f,
             0.60f, 0.30f, 0.18f, 0.30f, 0.31f, 0.33f, 0.50f, 0.20f, 0.17f, 0.42f, 0.43f, 0.45f, 0.24f, 0.34f, 0.28f, 0.40f, 0.36f, 0.32f, 0.66f, 0.60f, 0.55f, 0.47f, 0.43f, 0.41f, 0.56f, 0.55f, 0.53f, 0.34f, 0.28f, 0.24f,
-            0.47f, 0.40f, 0.31f, 0.62f, 0.61f, 0.58f, 0.33f, 0.43f, 0.19f, 0.27f, 0.37f, 0.16f, 0.20f, 0.29f, 0.12f, 0.36f, 0.33f, 0.20f, 0.74f, 0.62f, 0.34f, 0.35f, 0.27f, 0.20f, 0.80f, 0.80f, 0.80f,
+            0.47f, 0.40f, 0.31f, 0.62f, 0.61f, 0.58f, 0.33f, 0.43f, 0.19f, 0.27f, 0.37f, 0.16f, 0.20f, 0.29f, 0.12f, 0.36f, 0.33f, 0.20f, 0.74f, 0.62f, 0.34f, 0.35f, 0.27f, 0.20f, 0.13f, 0.18f, 0.30f, 0.80f, 0.80f, 0.80f,
         };
 
         public struct Stood
@@ -99,8 +99,11 @@ namespace SP2TerrainDiffusion.Civil
         }
 
 
+        public const string Afar = "far";       // Stood.Out: not looked at yet
+
         // `lowest` and `highest`: the ground in memory (NaN: none), `water`: its level where there is some, else negative infinity. Null while ground is missing.
-        public static HouseMesh Build(Villages.Square square, bool far, Func<double, double, float> lowest, Func<double, double, float> highest, Func<double, double, float> water)
+        // `plan`: no ground is there yet, only what goes by the plan is wanted (a dam seen from far away).
+        public static HouseMesh Build(Villages.Square square, bool far, Func<double, double, float> lowest, Func<double, double, float> highest, Func<double, double, float> water, bool plan = false)
         {
             if (!spare.TryTake(out HouseMesh m)) m = new HouseMesh();
             m.far = far;
@@ -111,9 +114,15 @@ namespace SP2TerrainDiffusion.Civil
             for (int k = 0; k < square.Houses.Length; k++)
             {
                 Villages.House h = square.Houses[k];
-                if (h.Kind == Villages.What.Pier)
+                if (plan && h.Kind != Villages.What.Dam)
                 {
-                    m.Stands.Add(m.Pier(h, square, k));
+                    m.Stands.Add(new Stood { House = k, Out = Afar });
+                    continue;
+                }
+                if (m.Outside(h, square, k)) continue;
+                if (square.Places[k].Function == "port" && h.Kind >= Villages.What.Thing)       // on the quay, wherever the ground is
+                {
+                    m.Stands.Add(new Stood { House = k, Floor = h.Floor, Low = h.Floor, High = h.Floor, Eaves = h.Floor });
                     continue;
                 }
                 float low = float.MaxValue, high = float.MinValue;
@@ -191,6 +200,7 @@ namespace SP2TerrainDiffusion.Civil
             seedA = Roll() * 499f;
             seedB = Roll() * 499f;
             hasDoor = false;
+            flat = float.NegativeInfinity;
             Dusk(h);
         }
 

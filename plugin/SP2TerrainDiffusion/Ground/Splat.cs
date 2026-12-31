@@ -73,6 +73,7 @@ namespace SP2TerrainDiffusion.Ground
             Civil.Airfields.Field[] fields = Civil.Airfields.Near(x0, z0, size);
             Civil.Farms farms = Civil.Farms.Shown;
             bool farmed = farms.Touches(x0, z0, size);
+            List<Civil.Villages.House> pits = Civil.Villages.Known.Pits(x0, z0, size);
             float edge = 0.5f * size / alphaRes;
             float[] w = new float[Layers], soil = new float[Layers];
             for (int ay = 0; ay < alphaRes; ay++)
@@ -120,6 +121,18 @@ namespace SP2TerrainDiffusion.Ground
                     w[dirt] += gravel * 0.6f;
                     w[rock] += gravel * 0.4f;
                 }
+                if (pits != null)
+                    foreach (Civil.Villages.House pit in pits)
+                    {
+                        // An open pit: bare earth on its steps, broken rock on their faces.
+                        float dug = 1f - Smooth(0.46f * pit.Width, 0.52f * pit.Width, Mathf.Sqrt((px - pit.X) * (px - pit.X) + (pz - pit.Z) * (pz - pit.Z)));
+                        if (dug <= 0f) continue;
+                        for (int l = 0; l < Layers; l++) w[l] *= 1f - dug;
+                        float face = Smooth(0.2f, 0.45f, slope);
+                        w[cliffDry] += dug * face;
+                        w[sand] += dug * (1f - face) * 0.45f;
+                        w[dirt] += dug * (1f - face) * 0.55f;
+                    }
                 KeepThree(w);
                 float sum = 0f;
                 for (int l = 0; l < Layers; l++) sum += w[l];

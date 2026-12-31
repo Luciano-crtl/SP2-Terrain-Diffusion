@@ -12,7 +12,7 @@ namespace SP2TerrainDiffusion.Civil
             public readonly List<float> Vertices = new List<float>(), Uvs = new List<float>();     // 3 and 2 a corner: first come, whichever they are of
             public readonly List<int> Panes = new List<int>(), Wash = new List<int>(), Ground = new List<int>();       // triangles of the windows, of the light on walls and on the ground
             public readonly List<Habit> Habits = new List<Habit>();                                // of each window in Panes (6 corners of triangles): when it goes dark
-            public readonly List<float> Lamps = new List<float>();                                 // 3 each: the lanterns of squares and parks
+            public readonly List<float> Lamps = new List<float>(), Reds = new List<float>();       // 3 each: the lanterns of squares and parks; warnings to aircraft
         }
 
         public enum Habit : byte { Always, Home, Work }

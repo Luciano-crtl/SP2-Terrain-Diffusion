@@ -95,10 +95,9 @@ namespace SP2TerrainDiffusion.Civil
             // Round the corner into the other street.
             foreach (Meeting m in meets)
             {
-                float f = m.Joint.Flare, d = FromEnd(m, s, way.Length);
-                if (m.On == null || d >= f) continue;
-                d = Math.Max(d, 0f);
-                float shrink = (f - Streets.Wide) / f, across = way.Half + f - shrink * (float)Math.Sqrt(Math.Max(f * f - (f - d) * (f - d), 0f)), along = m.Joint.Edge + f - shrink * (f - d);
+                float f = m.Joint.Flare, d = m.Joint.Corner - Math.Max(m.Start ? s : way.Length - s, m.Joint.Least);
+                if (m.On == null || m.GoesOn || d <= 0f) continue;
+                float shrink = (f - Streets.Wide) / f, across = way.Half + f - shrink * (float)Math.Sqrt(Math.Max(f * f - d * d, 0f)), along = m.Joint.Corner - shrink * d;
                 way.At(m.Start ? along : way.Length - along, out double cx, out double cz, out float plan, out float tx, out float tz);
                 ox = (float)(cx + side * across * tz - chunk.X);
                 oz = (float)(cz - side * across * tx - chunk.Z);
@@ -194,13 +193,13 @@ namespace SP2TerrainDiffusion.Civil
         {
             Streets.Foot(way, p, out double x, out double z, out float plan, out float dx, out float dz);
             float y = Floor(p.S, p.Side * (way.Half + Streets.LampOff), x, z) - chunk.Y, px = (float)(x - chunk.X), pz = (float)(z - chunk.Z), tx = -p.Side * dz, tz = p.Side * dx;     // t: to the road
-            float top = y + Streets.LampHigh, hx = px + Streets.LampArm * tx, hz = pz + Streets.LampArm * tz;
-            Beam(px, y - 0.2f, pz, px, y + 0.7f, pz, 0.2f, Metal);
-            Beam(px, y + 0.7f, pz, px, top - 0.5f, pz, 0.11f, Metal);
+            float arm = p.High ? Streets.MastArm : Streets.LampArm, top = y + (p.High ? Streets.MastHigh : Streets.LampHigh), hx = px + arm * tx, hz = pz + arm * tz;
+            Beam(px, y - 0.2f, pz, px, y + 0.7f, pz, p.High ? 0.28f : 0.2f, Metal);
+            Beam(px, y + 0.7f, pz, px, top - 0.5f, pz, p.High ? 0.17f : 0.11f, Metal);
             Beam(px, top - 0.5f, pz, hx - 0.4f * tx, top, hz - 0.4f * tz, 0.08f, Metal);
             Beam(hx - 0.45f * tx, top, hz - 0.45f * tz, hx + 0.3f * tx, top + 0.04f, hz + 0.3f * tz, 0.17f, Metal);
             Lamps.AddRange(new[] { hx, top - 0.26f, hz, way.Posts.IndexOf(p) });
-            Pool(p.S, p.Side * (way.Half + Streets.LampOff - Streets.LampArm), 13f);
+            Pool(p.S, p.Side * (way.Half + Streets.LampOff - arm), p.High ? 18f : 13f);
         }
 
         // A wooden pole, its lamp over the road, its wires to the next.

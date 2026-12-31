@@ -106,7 +106,7 @@ class Laid(unittest.TestCase):
         a = (way[0, :2] - (x, z)) @ np.array([c, -s])
         self.assertAlmostEqual(float(a * f["side"]), f["half"] + f["apron"][1] - 1.0, 2)
         self.assertLess(np.abs(way[:3, 2] - y).max(), 0.05)
-        self.assertLess(min(R._nearest(way[-1:, 0].copy(), way[-1:, 1].copy(), q["p"])[0][0] for q in p["roads"]), 0.01)
+        self.assertLess(min(R._nearest(way[-1:, 0].copy(), way[-1:, 1].copy(), q["p"])[0][0] for q in p["roads"]), 0.01 if not p["info"]["interchanges"] else 2.61)  # over a highway it ends between two lanes
         for q in p["roads"]:
             u, v = (q["p"][:, 0] - x) * s + (q["p"][:, 1] - z) * c, (q["p"][:, 0] - x) * c - (q["p"][:, 1] - z) * s
             for u0, u1, v0, v1 in f["rects"]:
@@ -159,7 +159,15 @@ class Bed(unittest.TestCase):
         for y in (47.0, 20.0):  # high over it, and dug in
             s = R.shape([road([(-7000.0, 0.0, y), (7000.0, 0.0, y)])], h, level, -256, -256, 1.0, S)
             np.testing.assert_array_equal(s[:, 254:259], h[:, 254:259])
-            self.assertTrue((s[:, 236:277][h[:, 236:277] > 36.0] >= 36.9).all())
+            self.assertTrue((s[:, 250:263][h[:, 250:263] > 36.0] >= 36.9).all())
+            new = R.dry_out(h, s, level)  # farther off a cut may go below the level painted there, which goes down with it
+            dry = h > level
+            self.assertTrue((s[dry] > new[dry]).all())
+            np.testing.assert_array_equal(new[~dry], level[~dry])
+            np.testing.assert_array_equal(new[:, 250:263], level[:, 250:263])
+            if y < 40.0:
+                self.assertAlmostEqual(float(s[256, 240]), y - R.DEEP, 3)
+                self.assertLess(float(new[256, 240]), y - 2.0)
             if y > 40.0:
                 np.testing.assert_array_equal(s[:, 253:260], h[:, 253:260])  # its banks; what lies farther off is filled
                 self.assertGreater(float(s[256, 251]), 45.0)

@@ -77,8 +77,9 @@ class Layout(unittest.TestCase):
         return [V._corners(h[0] + q["x"], h[1] + q["z"], np.sin(h[2]), np.cos(h[2]), h[3], h[4]) for h in self.solid(q)]
 
     def test_every_place_has_its_village(self):
-        self.assertEqual({q["name"] for q in self.villages}, {p["name"] for p in self.civil["settlements"]})
-        for q in self.villages:
+        lived = [q for q in self.villages if q["tier"] != "site"]
+        self.assertEqual({q["name"] for q in lived}, {p["name"] for p in self.civil["settlements"]})
+        for q in lived:
             want = V.houses(q["people"], q["tier"])
             self.assertGreaterEqual(int((q["houses"][:, 8] == V.HOUSE).sum()), 0.6 * want, q["name"])
             self.assertEqual(int((q["houses"][:, 8] == V.HALL).sum()), int(want >= 14), q["name"]) if q["tier"] != settle.CITY else None

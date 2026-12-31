@@ -21,7 +21,7 @@ namespace SP2TerrainDiffusion.Civil
         private sealed class Stretch
         {
             public int Chunk;
-            public GameObject Root, Seen, Wheels, Posts, Pools, Glow;
+            public GameObject Root, Seen, Wheels, Posts, Pools, Glow, Inside;
             public Mesh Mesh, PostMesh, PoolMesh;
             public RoadMesh Made;
             public Task<RoadMesh> Making;
@@ -31,6 +31,7 @@ namespace SP2TerrainDiffusion.Civil
         }
 
         public static volatile RoadNet Net = RoadNet.Empty;    // replaced as a whole: read by the workers
+        public static volatile Cutter.Cut[] Cuts = new Cutter.Cut[0];     // of the tunnels on screen, where the ground must be open: as Net
         public static int Version { get; private set; }
         public static bool Reading => reading != null && !stopped;
 
@@ -45,9 +46,10 @@ namespace SP2TerrainDiffusion.Civil
 
         private static Task<Civics> reading;
         private static string known = "";
-        private static Material[] materials;
+        private static Material[] materials, own;     // the airports' surfaces; those by RoadMesh part
+        private static readonly List<Material> made = new List<Material>();
         private static float nextLook;
-        private static bool stopped, told;
+        private static bool stopped, told, moved;    // moved: tunnels may have come or gone
         private static int seen = -1, built;
         private static double worstMs;
 
@@ -73,12 +75,12 @@ namespace SP2TerrainDiffusion.Civil
             if (now == known || reading != null || stopped) return;
             known = now;
             string dir = Path.Combine(WorldStore.FolderOf(world), "civ", folder);
-            float square = 32f * BlockTerrain.Spacing;    // within one tile of 7.5 m ground
+            float spacing = BlockTerrain.Spacing, square = 32f * spacing;    // within one tile of 7.5 m ground
             reading = Task.Run(() =>
             {
                 Civics c = new Civics
                 {
-                    Net = new RoadNet(files.SelectMany(f => RoadNet.Read(File.ReadAllBytes(Path.Combine(dir, f)))).ToList()),
+                    Net = new RoadNet(files.SelectMany(f => RoadNet.Read(File.ReadAllBytes(Path.Combine(dir, f)))).ToList(), spacing),
                     Farms = new Farms(farms.SelectMany(f => Farms.Read(File.ReadAllBytes(Path.Combine(dir, f)))).ToList(), square),
                 };
                 c.Villages = new Villages(villages.SelectMany(f => Villages.Read(File.ReadAllBytes(Path.Combine(dir, f)))).Concat(c.Farms.Farmsteads()).ToList());
@@ -86,6 +88,8 @@ namespace SP2TerrainDiffusion.Civil
                 return c;
             });
         }
+
+        private static Villages painted = Villages.Empty;    // whose pits the ground's colours show
 
         private static void Collect()
         {
@@ -116,7 +120,7 @@ namespace SP2TerrainDiffusion.Civil
             stretches.Clear();
             foreach (Stretch s in all)
             {
-                if (now.TryGetValue(Place(old.Chunks[s.Chunk]), out int k) && !stretches.ContainsKey(k) && Net.Ways[Net.Chunks[k].Way].Main == old.Ways[old.Chunks[s.Chunk].Way].Main)
+                if (now.TryGetValue(Place(old.Chunks[s.Chunk]), out int k) && !stretches.ContainsKey(k) && Alike(Net.Ways[Net.Chunks[k].Way], old.Ways[old.Chunks[s.Chunk].Way]))
                 {
                     if (Net.Chunks[k].Meets != old.Chunks[s.Chunk].Meets) s.Ground = double.NaN;   // it meets another road now: made again
                     s.Making = null;
@@ -127,6 +131,8 @@ namespace SP2TerrainDiffusion.Civil
             }
             nextLook = 0f;
         }
+
+        private static bool Alike(RoadNet.Way a, RoadNet.Way b) => a.Kind == b.Kind && a.Main == b.Main && a.Tube == b.Tube && a.Half == b.Half;
 
         private static Vector4 Place(RoadNet.Chunk c) => new Vector4(c.X, c.Y, c.Z, c.To - c.From);
 
@@ -149,19 +155,30 @@ namespace SP2TerrainDiffusion.Civil
                 if (!TdConfig.RoadsEnabled.Value)
                 {
                     if (stretches.Count > 0) Drop();
+                    Open(ground);
                     seen = -1;
                     return;
                 }
                 if (Net.Chunks.Count == 0) return;
                 Material[] now = Airports.Surfaces();
-                if (now != materials) Drop();
-                materials = now;
-                if (materials == null) return;
+                if (now != materials)
+                {
+                    Drop();
+                    materials = now;
+                    if (now != null) Mix();
+                }
+                if (materials == null)
+                {
+                    Open(ground);
+                    return;
+                }
                 if (seen != Version)
                 {
                     seen = Version;
                     ground.Sharpen();
                     ground.RoadsChanged();
+                    ground.PitsChanged(painted, Villages.Known);
+                    painted = Villages.Known;
                 }
                 if (Time.unscaledTime >= nextLook)
                 {
@@ -169,6 +186,7 @@ namespace SP2TerrainDiffusion.Civil
                     Survey(ground, camera, aircraft);
                 }
                 Put();
+                Open(ground);
                 if (Camera.main != null) Lift(Camera.main);
             }
             catch (Exception e)
@@ -176,18 +194,63 @@ namespace SP2TerrainDiffusion.Civil
                 Log.Error("[ROADS] the roads stopped: " + e);
                 Drop();
                 stopped = true;
+                Open(ground);
             }
+        }
+
+        // The ground is opened for the tunnels that are on screen, and closed again where one is not any more.
+        private static void Open(Streamer ground)
+        {
+            if (!moved) return;
+            moved = false;
+            Cutter.Cut[] old = Cuts, now = stretches.Values.Where(s => s.Root != null && s.Root.activeSelf).SelectMany(s => s.Made.Cuts).ToArray();
+            List<Cutter.Cut> changed = now.Where(c => !old.Any(c.Same)).Concat(old.Where(c => !now.Any(c.Same))).ToList();
+            if (changed.Count == 0) return;
+            Cuts = now;
+            ground.CutsChanged(changed);
+        }
+
+        // The surfaces by RoadMesh part.
+        private static void Mix()
+        {
+            Unmix();
+            Material concrete = materials[2], grass = GamePieces.Earth(concrete, "Grass_Dry_7"), lining = new Material(concrete) { name = "SP2TD tunnel wall" };
+            lining.SetColor("_BaseColor", concrete.GetColor("_BaseColor") * new Color(0.62f, 0.62f, 0.6f, 1f));
+            made.Add(lining);
+            if (grass != null) made.Add(grass);
+            own = new Material[RoadMesh.Parts];
+            own[RoadMesh.Dark] = materials[0];
+            own[RoadMesh.White] = materials[4];
+            own[RoadMesh.Yellow] = materials[5];
+            own[RoadMesh.Dirt] = materials[3];
+            own[RoadMesh.Concrete] = concrete;
+            own[RoadMesh.Grass] = grass != null ? grass : materials[3];
+            own[RoadMesh.Lining] = lining;
+        }
+
+        private static void Unmix()
+        {
+            foreach (Material m in made)
+                if (m != null) UnityEngine.Object.Destroy(m);
+            made.Clear();
+            own = null;
         }
 
         private static void Survey(Streamer ground, Vector2 camera, Vector3? aircraft)
         {
             float far = TdConfig.RoadsKm.Value * 1000f;
+            bool tunnels = TdConfig.TunnelsEnabled.Value;
             RoadNet net = Net;
             StreamField field = ground.Field as StreamField;
             if (field == null) return;
             for (int k = 0; k < net.Chunks.Count; k++)
             {
                 RoadNet.Chunk c = net.Chunks[k];
+                if (!tunnels && net.Ways[c.Way].Tube)
+                {
+                    if (stretches.ContainsKey(k)) Remove(k);
+                    continue;
+                }
                 float dx = c.X - camera.x, dz = c.Z - camera.y, d = Mathf.Max(0f, Mathf.Sqrt(dx * dx + dz * dz) - 0.5f * RoadNet.ChunkLength);
                 if (stretches.TryGetValue(k, out Stretch s))
                 {
@@ -201,7 +264,11 @@ namespace SP2TerrainDiffusion.Civil
             {
                 RoadNet.Chunk c = net.Chunks[s.Chunk];
                 bool drawn = s.Root != null && Drawn(ground, net, c);
-                if (s.Root != null && s.Root.activeSelf != drawn) s.Root.SetActive(drawn);
+                if (s.Root != null && s.Root.activeSelf != drawn)
+                {
+                    s.Root.SetActive(drawn);
+                    moved |= s.Made.Cuts.Count > 0;
+                }
                 if (s.Root != null)
                 {
                     Tyres(s);
@@ -234,10 +301,12 @@ namespace SP2TerrainDiffusion.Civil
                 RoadNet.Chunk c = Net.Chunks[k];
                 if ((c.X - x) * (c.X - x) + (c.Z - z) * (c.Z - z) > RoadNet.ChunkLength * RoadNet.ChunkLength) continue;
                 RoadNet.Way way = Net.Ways[c.Way];
+                if (way.Tube) continue;      // the ground over it was meant
                 way.Project(x, z, 0.5f * (c.From + c.To), 0.5f * (c.To - c.From), out float s, out float right);
                 way.At(s, out double px, out double pz, out float y, out float dx, out float dz);
                 float d = Mathf.Sqrt((float)((px - x) * (px - x) + (pz - z) * (pz - z)));
-                if (s < c.From - 1f || s > c.To + 1f || d > way.Half + beside) continue;
+                float half = way.HalfAt(s);
+                if (s < c.From - 1f || s > c.To + 1f || d > half + beside) continue;
                 if (!stretches.TryGetValue(k, out Stretch t)) stretches[k] = t = new Stretch { Chunk = k };
                 t.Distance = 0f;
                 if (t.Root == null)
@@ -253,7 +322,7 @@ namespace SP2TerrainDiffusion.Civil
                 Tyres(t);
                 bool bridge = t.Made.BridgeAt(s);
                 float at = t.Made.HeightAt((float)(px - c.X), (float)(pz - c.Z)) + c.Y;
-                if (float.IsNaN(at) || d >= off || !bridge && d > way.Half) continue;
+                if (float.IsNaN(at) || d >= off || !bridge && d > half) continue;
                 off = d;
                 best = at;
                 bx = bridge ? (float)px : x;
@@ -328,6 +397,8 @@ namespace SP2TerrainDiffusion.Civil
         }
 
         // One finished stretch a frame.
+        private static int slow;     // stretches told of in the log
+
         private static void Put()
         {
             foreach (Stretch s in stretches.Values)
@@ -348,7 +419,10 @@ namespace SP2TerrainDiffusion.Civil
                 }
                 System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
                 Show(s, m);
-                worstMs = Math.Max(worstMs, clock.Elapsed.TotalMilliseconds);
+                double took = clock.Elapsed.TotalMilliseconds;
+                worstMs = Math.Max(worstMs, took);
+                if (took > 20.0 && slow++ < 10)
+                    Log.Info("[ROADS] a slow stretch: " + s.Root?.name + ", " + took.ToString("0.0", CultureInfo.InvariantCulture) + " ms, " + m.Triangles.Sum(t => t.Count) / 3 + " triangles, " + N(m.TunnelLength) + " m of tunnel, " + N(m.DeckLength) + " m of deck");
                 built++;
                 if (!told || built % 200 == 0)
                 {
@@ -367,11 +441,12 @@ namespace SP2TerrainDiffusion.Civil
             if (s.Root == null) nextLook = 0f;
             Free(s);
             s.Made = m;
+            moved |= m.Cuts.Count > 0;
             s.Root = new GameObject("SP2TD road " + c.Way + "/" + c.Index);
             s.Root.transform.SetParent(TdFlight.Root.transform, false);
             s.Root.transform.localPosition = new Vector3(c.X, c.Y, c.Z);
             s.Root.SetActive(active);
-            Mesh mesh = s.Mesh = new Mesh { name = "SP2TD road" };
+            Mesh mesh = s.Mesh = new Mesh { name = "SP2TD road", indexFormat = m.Vertices.Count / 3 > 65000 ? IndexFormat.UInt32 : IndexFormat.UInt16 };
             mesh.SetVertices(Points(m.Vertices));
             Vector2[] uv = new Vector2[m.Uvs.Count / 2];
             for (int k = 0; k < uv.Length; k++) uv[k] = new Vector2(m.Uvs[2 * k], m.Uvs[2 * k + 1]);
@@ -386,8 +461,8 @@ namespace SP2TerrainDiffusion.Civil
             s.Seen.transform.SetParent(s.Root.transform, false);
             s.Seen.AddComponent<MeshFilter>().sharedMesh = mesh;
             MeshRenderer r = s.Seen.AddComponent<MeshRenderer>();
-            r.sharedMaterials = used.Select(k => materials[k == RoadMesh.Dark ? 0 : k == RoadMesh.White ? 4 : k == RoadMesh.Yellow ? 5 : k == RoadMesh.Dirt ? 3 : 2]).ToArray();
-            r.shadowCastingMode = m.DeckLength > 0f ? ShadowCastingMode.On : ShadowCastingMode.Off;
+            r.sharedMaterials = used.Select(k => own[k]).ToArray();
+            r.shadowCastingMode = m.DeckLength > 0f || m.TunnelLength > 0f ? ShadowCastingMode.On : ShadowCastingMode.Off;
             Tyres(s);
             Extras(s);
         }
@@ -414,6 +489,20 @@ namespace SP2TerrainDiffusion.Civil
                 UnityEngine.Object.Destroy(s.Posts);
                 s.PostMesh = null;
                 s.Posts = null;
+            }
+            // Those in a tunnel burn by day as well.
+            bool inside = TdConfig.LightsEnabled.Value && m.TunnelLamps.Count > 0 && s.Distance < TdConfig.StreetsKm.Value * 1500f && Airports.Lamp != null;
+            if (inside && s.Inside == null)
+            {
+                KeyValuePair<Vector3, Color32>[] at = new KeyValuePair<Vector3, Color32>[m.TunnelLamps.Count / 3];
+                for (int k = 0; k < at.Length; k++)
+                    at[k] = new KeyValuePair<Vector3, Color32>(new Vector3(m.TunnelLamps[3 * k], m.TunnelLamps[3 * k + 1], m.TunnelLamps[3 * k + 2]), StreetLights.Pale);
+                s.Inside = Airports.Lamps(s.Root.transform, "Tunnel lamps", at, 0.5f, 1f);
+            }
+            else if (!inside && s.Inside != null)
+            {
+                UnityEngine.Object.Destroy(s.Inside);
+                s.Inside = null;
             }
             bool shine = TdConfig.LightsEnabled.Value && StreetLights.Dark && m.Lamps.Count > 0;
             bool glow = shine && s.Distance < TdConfig.LightsKm.Value * 1000f && Airports.Lamp != null;
@@ -534,12 +623,13 @@ namespace SP2TerrainDiffusion.Civil
 
         private static void Free(Stretch s)
         {
+            moved |= s.Made != null && s.Made.Cuts.Count > 0;
             DropWheels(s);
             foreach (Mesh m in new[] { s.Mesh, s.PostMesh, s.PoolMesh })
                 if (m != null) UnityEngine.Object.Destroy(m);
             if (s.Root != null) UnityEngine.Object.Destroy(s.Root);
             s.Mesh = s.PostMesh = s.PoolMesh = null;
-            s.Root = s.Seen = s.Posts = s.Pools = s.Glow = null;
+            s.Root = s.Seen = s.Posts = s.Pools = s.Glow = s.Inside = null;
             s.Made = null;
         }
 
@@ -560,8 +650,12 @@ namespace SP2TerrainDiffusion.Civil
         public static void Clear()
         {
             Drop();
+            Cuts = new Cutter.Cut[0];
+            moved = false;
+            Unmix();
             Net = RoadNet.Empty;
             Villages.Known = Villages.Empty;
+            painted = Villages.Empty;
             Farms.Known = Farms.Empty;
             Version++;
             reading = null;

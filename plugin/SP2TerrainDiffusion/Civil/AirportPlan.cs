@@ -39,6 +39,7 @@ namespace SP2TerrainDiffusion.Civil
         public readonly List<Slab> Slabs = new List<Slab>();
         public readonly List<Item> Items = new List<Item>();
         public readonly List<Lamp> Lamps = new List<Lamp>();
+        public readonly List<float[]> Fences = new List<float[]>();                   // x0, z0, x1, z1 of straight stretches; gates are left out
         public readonly List<RunwayMesh.Mark> Boards = new List<RunwayMesh.Mark>();   // white boards at the edges of a dirt runway
         public float BeaconX, BeaconZ, BeaconHeight;                                  // 0 high: none
 
@@ -61,7 +62,12 @@ namespace SP2TerrainDiffusion.Civil
                 case "Fire station": depth = 16f; wide = 37.5f; break;
                 case "Fuel pumps": depth = 6f; wide = 13.5f; break;
                 case "Fuel tank, round": depth = wide = 16.5f; break;
+                case "Fuel tank, long": depth = 19.5f; wide = 37.5f; break;
                 case "Guard house": depth = 10f; wide = 14.5f; break;
+                case "Radar": depth = wide = 10.5f; break;
+                case "Shipping container": depth = 3f; wide = 8.7f; break;
+                case "Old barracks (WW2)": depth = 12.5f; wide = 17f; break;
+                case "Old tower (WW2)": depth = 6f; wide = 6.6f; break;
                 case "Tower, 33 m": depth = 13.5f; wide = 12f; break;
                 case "Tower, 36 m": depth = 7f; wide = 8f; break;
                 case Terminal: depth = TerminalDepth; wide = TerminalLength; break;
@@ -88,6 +94,17 @@ namespace SP2TerrainDiffusion.Civil
             };
 
             Surface surface = kind == "regional" ? Surface.Dark : kind == "local" ? Surface.Light : Surface.Dirt;
+            // A fence around a piece of ground with a gate from g0 to g1: in the side towards the runway, or, where the apron takes that side's place, in the other.
+            Action<float, float, float, float, float, float, bool> fence = (z0, z1, near, away, g0, g1, apronSide) =>
+            {
+                Action<float, float, float, float> stretch = (o0, a0, o1, a1) => p.Fences.Add(new[] { side * o0, flip * a0, side * o1, flip * a1 });
+                float gated = apronSide ? away : near;
+                stretch(near, z0, away, z0);
+                stretch(near, z1, away, z1);
+                stretch(gated, z0, gated, g0);
+                stretch(gated, g1, gated, z1);
+                if (!apronSide) stretch(away, z0, away, z1);
+            };
             Slab runway = new Slab { Area = new RunwayMesh.Mark(-w, w, -l, l), Surface = surface };
             if (paved)
             {
@@ -116,16 +133,28 @@ namespace SP2TerrainDiffusion.Civil
                     put("Small hangar", -88f, 154f, true);
                     put("Small hangar", -107f, 154f, true);
                     put("Fuel pumps", -132f, 140f, false);
+                    // The fuel depot behind the hangars.
                     put("Fuel tank, round", -132f, 178f, false);
-                    put("Guard house", 46f, 182f, false);
+                    put("Fuel tank, round", -112f, 178f, false);
+                    put("Fuel tank, long", -80f, 177.5f, false);
+                    fence(-145f, -58f, 175f, 200f, -101.5f, -98.5f, false);
+                    put("Radar", -22f, 184f, false);
+                    put("Shipping container", 58f, 160f, false);
+                    put("Shipping container", 58f, 165f, false);
+                    put("Guard house", 15f, 202f, false);
+                    fence(-149f, 149f, 152f, 217f, -5.5f, 5.5f, true);
                     break;
                 case "local":
                     apronIn = 55f; apronOut = 129f; apronHalf = 78f; link = 15f;
                     links.Add(0f);
                     int hangars = 2 + (seed >> 1 & 1);
                     for (int k = 0; k < hangars; k++) put("Small hangar", -66f + k * 20f, 97f, true);
-                    put("Guard house", 4f, 100f, false);
+                    put("Old barracks (WW2)", 14f, 104f, false);
+                    put("Old tower (WW2)", 40f, 98f, false);
+                    put("Fuel tank, round", 34f, 110f, false);
+                    put("Guard house", 14f, 131f, false);
                     put("Fuel pumps", 28f, 84f, false);
+                    fence(-79f, 79f, 97f, 143f, -5.5f, 5.5f, true);
                     put("Museum hangar", 60f, 96f, true);
                     break;
                 case "mountain":
@@ -137,13 +166,18 @@ namespace SP2TerrainDiffusion.Civil
                 default:
                     apronIn = 35f; apronOut = 80f; apronHalf = 38f; link = 12f;
                     links.Add(0f);
-                    put("Small hangar", -26f, 61f, true);
-                    if ((seed & 2) != 0) put("Small hangar", -7f, 61f, true);
-                    put("Fuel pumps", 22f, 64f, true);
+                    put("Small hangar", -29.5f, 61f, true);
+                    if ((seed & 2) != 0) put("Small hangar", -12.4f, 61f, true);
+                    else put("Old barracks (WW2)", 13.5f, 64f, false);
+                    put("Fuel pumps", 30f, 64f, true);
+                    put("Old tower (WW2)", 33f, 72f, false);
                     break;
             }
             Slab apron = new Slab { Area = area(-apronHalf, apronHalf, apronIn, apronOut), Surface = paved ? Surface.Concrete : Surface.Dirt };
             p.Slabs.Add(apron);
+            // The way out, to the road that starts at the edge of the level ground (roads.py, _access).
+            float edge = kind == "regional" ? 219.5f : kind == "local" ? 144.5f : kind == "mountain" ? 69.5f : 89.5f;
+            if (edge > apronOut + 1f) p.Slabs.Add(new Slab { Area = area(-4f, 4f, apronOut, edge), Surface = paved ? Surface.Dark : Surface.Dirt });
             foreach (float z in links)
             {
                 Slab s = new Slab { Area = area(z - link / 2f, z + link / 2f, w, apronIn), Surface = surface };

@@ -115,6 +115,30 @@ namespace SP2TerrainDiffusion.Ground
             return to;
         }
 
+        // The places and triangles of a mesh that can't be read from C#: enough for a collider.
+        public static Mesh Bare(Mesh from)
+        {
+            int n = from.vertexCount, stride = from.GetVertexBufferStride(0);
+            byte[] data = new byte[n * stride];
+            using (GraphicsBuffer b = from.GetVertexBuffer(0)) b.GetData(data);
+            Vector4[] position = Read(from, data, n, stride, VertexAttribute.Position) ?? throw new InvalidOperationException("its data has another layout");
+            int[] indices = Indices(from);
+            List<Vector3> p = new List<Vector3>(n);
+            foreach (Vector4 v in position) p.Add(v);
+            List<int> all = new List<int>();
+            for (int s = 0; s < from.subMeshCount; s++)
+            {
+                SubMeshDescriptor sub = from.GetSubMesh(s);
+                if (sub.topology != MeshTopology.Triangles) continue;
+                for (int k = 0; k < sub.indexCount; k++) all.Add(indices[sub.indexStart + k] + sub.baseVertex);
+            }
+            Mesh to = new Mesh { name = from.name + " (shape)" };
+            if (n > 65000) to.indexFormat = IndexFormat.UInt32;
+            to.SetVertices(p);
+            to.SetTriangles(all, 0);
+            return to;
+        }
+
         private static float Chance(int i, int k)
         {
             return Water.RiverCurrent.Hash(i, k, 91);

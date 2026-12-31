@@ -10,6 +10,8 @@ namespace SP2TerrainDiffusion.Civil
         public const float Wide = 1.8f, Curb = 0.14f;      // m: a pavement, and its height over the road
         public const float LampOff = 0.45f, PoleOff = 1.15f, TreeOff = 0.95f;     // m from the road's edge
         public const float LampHigh = 7.4f, LampArm = 1.5f, PoleHigh = 8.2f, PoleLamp = 5.8f, PoleArm = 1.1f;
+        public const float MastHigh = 10.5f, MastArm = 2.6f;      // beside motorways
+        private const float CityNear = 3000f;                    // m from a city's middle in which a motorway is lit
         private const float Step = 4f;
 
         public struct Walk
@@ -23,6 +25,7 @@ namespace SP2TerrainDiffusion.Civil
             public float S;
             public int Side;
             public bool Wood;            // a pole with wires, else a lamp post
+            public bool High;            // that one beside a motorway
             public float Next;           // m along of the pole its wires go to; NaN: none
         }
 
@@ -39,8 +42,45 @@ namespace SP2TerrainDiffusion.Civil
         {
             if (villages.Count == 0) return;
             foreach (RoadNet.Way way in net.Ways)
-                if (way.Kind != 4 && way.Kind != 6) Dress(way, villages);
+                if (way.Tube) continue;
+                else if (way.Kind == RoadNet.Motorway) Masts(way, villages);
+                else if (way.Closed) Round(way, villages);
+                else if (way.Kind != 4 && way.Kind != 6 && way.Kind < RoadNet.Motorway) Dress(way, villages);
             net.Dressed();
+        }
+
+        // Tall lamps along a motorway near a city, on one side and the other in turn.
+        private static void Masts(RoadNet.Way way, Villages villages)
+        {
+            int k = 0;
+            for (float s = 22f; s < way.Length - 10f; s += 45f, k++)
+            {
+                way.At(s, out double x, out double z, out float y, out float dx, out float dz);
+                if (!InCity(villages, x, z, CityNear)) continue;
+                int side = k % 2 == 0 ? 1 : -1;
+                if (Free(way, s, side, 2f)) way.Posts.Add(new Post { S = s, Side = side, High = true, Next = float.NaN });
+            }
+        }
+
+        // Lamps round a city's roundabout, on its outside between the roads that run in.
+        private static void Round(RoadNet.Way way, Villages villages)
+        {
+            way.At(0f, out double x, out double z, out float y, out float dx, out float dz);
+            if (way.Mouths.Count == 0 || !villages.Nearest((float)x, (float)z, false, out Villages.House h, out Villages.Place p, out float d) || !p.City && !p.Town || d > 120f) return;
+            int side = way.Mouths[0].Side > 0f ? 1 : -1, n = Math.Max(3, (int)Math.Round(way.Length / 15f));
+            if (d < 45f) way.Walks.Add(new Walk { From = 0f, To = way.Length, Side = side });
+            for (int k = 0; k < n; k++)
+            {
+                float s = way.Length * (k + 0.5f) / n;
+                if (Free(way, s, side, 0.8f)) way.Posts.Add(new Post { S = s, Side = side, Next = float.NaN });
+            }
+        }
+
+        private static bool InCity(Villages villages, double x, double z, float near)
+        {
+            foreach (Villages.Place p in villages.Places)
+                if (p.City && (p.X - x) * (p.X - x) + (p.Z - z) * (p.Z - z) < near * near) return true;
+            return false;
         }
 
         private static void Dress(RoadNet.Way way, Villages villages)

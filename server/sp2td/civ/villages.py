@@ -15,15 +15,15 @@ from scipy.spatial import cKDTree
 
 from .. import drainage as D, valleys
 from ..blocks import BLOCK as SIDE
-from . import airfields, settle, yards
+from . import airfields, settle, sites, yards
 
-VERSION = 6  # goes up when a rule changes: the villages are laid again and only the ground under them changes
+VERSION = 7  # goes up when a rule changes: the villages are laid again and only the ground under them changes
 
 HOUSE, BARN, HALL, WORK, BLOCK, DEPOT = range(6)  # kinds of buildings; HALL: church, school or market, in the middle; WORK: what the place lives
 # on; BLOCK, DEPOT: flats, offices and warehouses of cities; the kinds after these: yards.py
-FUNCTIONS = (*settle.FUNCTIONS, settle.STOP)
-TIERS = (settle.VILLAGE, settle.TOWN, settle.CITY)
-STREET, HALF = 2, (2.5, 4.0, 2.5, 4.0, 2.2, 3.0, 1.7)  # as roads.KINDS
+FUNCTIONS = (*settle.FUNCTIONS, settle.STOP, *sites.FUNCTIONS)  # indices are written in the files
+TIERS = (settle.VILLAGE, settle.TOWN, settle.CITY, sites.SITE)
+STREET, HALF = 2, (2.5, 4.0, 2.5, 4.0, 2.2, 3.0, 1.7, 10.5, 3.0, 4.5, 0.0)  # as roads.KINDS
 # Of the ordinary lots, m: width along the street, the house's own width and depth, from the street's edge to the house, room behind it; share of
 # houses with a second floor; metres of a lane at most.
 FORM = {
@@ -674,11 +674,8 @@ def surface(s, i, j):
     return np.maximum(flat, (nw * (1 - x) + ne * x) * (1 - y) + (sw * (1 - x) + se * x) * y)
 
 
-def lay(L, plan: dict, vertical: float, nearest) -> list:
-    """The villages of a region whose roads are laid (L: roads.Laying); their streets join its roads."""
-    places = [p for p in L.civil["settlements"] if p["tier"] in TIERS]
-    if not places:
-        return []
+def water_of(plan: dict, vertical: float) -> tuple:
+    """What _Site wants to know about the plan's water: its rivers, lakes and sea; how far (cells) and how high the nearest is; the same of the rivers alone."""
     still = plan["sea"] | (np.isfinite(plan["level"]) & (plan["kind"] > 0))
     river = ~still & (plan["q"] >= D.Q_MIN)
     level = np.where(plan["sea"], 0.0, np.where(river, np.minimum(plan["level"], plan["ground"] + 5.0), np.nan_to_num(plan["level"]))) * vertical
@@ -696,7 +693,15 @@ def lay(L, plan: dict, vertical: float, nearest) -> list:
     river = river.copy()
     for part in (np.s_[:-1, :-1], np.s_[:-1, 1:], np.s_[1:, :-1], np.s_[1:, 1:]):
         river[part] |= cut
-    wet = river, still, far, level, deep, course
+    return river, still, far, level, deep, course
+
+
+def lay(L, plan: dict, vertical: float, nearest) -> list:
+    """The villages of a region whose roads are laid (L: roads.Laying); their streets join its roads."""
+    places = [p for p in L.civil["settlements"] if p["tier"] in TIERS]
+    if not places:
+        return []
+    wet = L.wet = L.wet or water_of(plan, vertical)
     from .cityplan import City
     out, none, short, alone = [], [], 0, 0
     for p in sorted(places, key=lambda p: (-p["people"], p["square"])):
@@ -740,10 +745,12 @@ def lay(L, plan: dict, vertical: float, nearest) -> list:
 def shape(villages: list, h: np.ndarray, level: np.ndarray, i0: float, j0: float, step: float, spacing: float) -> np.ndarray:
     """h with the villages' ground (as roads.shape: h[a, b] at native px (i0 + a * step, j0 + b * step), level of the water). h itself when nothing
     changes."""
-    from .roads import BANKS, STEEPER, _bed, larger
+    from .roads import BANKS, STEEPER, _bed, larger, riverside
     big = larger(spacing)
     out = h
     for v in villages:
+        if v["function"] == "hydro":  # dams.ground()
+            continue
         n = len(v["level"]) - 1
         a, b = max(int(np.ceil((v["i0"] - i0) / step)), 0), min(int(np.floor((v["i0"] + n - i0) / step)), h.shape[0] - 1)
         c, d = max(int(np.ceil((v["j0"] - j0) / step)), 0), min(int(np.floor((v["j0"] + n - j0) / step)), h.shape[1] - 1)
@@ -757,7 +764,7 @@ def shape(villages: list, h: np.ndarray, level: np.ndarray, i0: float, j0: float
         far[far >= BANKS * big] = np.inf
         if out is h:
             out = np.array(h, dtype=np.float32)
-        _bed(out, level, far, lev, np.zeros(h.shape), step * spacing, BANKS * big, STEEPER * big, BANK)
+        _bed(out, level, riverside(h, level, step * spacing, big), far, lev, np.zeros(h.shape), step * spacing, BANKS * big, STEEPER * big, BANK)
     return h if out is h or np.array_equal(out, h) else out
 
 

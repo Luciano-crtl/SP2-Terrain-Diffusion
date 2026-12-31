@@ -12,9 +12,12 @@ import numpy as np
 # Logs and gravel in piles; a pier out from the shore along its heading; ground covers: earth, slabs, a park, a football pitch, a playground, a graveyard;
 # market stalls in rows; a water tower; straw bales and crates in stacks.
 LOGS, HEAP, PIER, YARD, PAVED, PARK, PITCH, PLAY, GRAVES, MARKET, TOWER, BALES, CRATES = range(6, 19)
+# Outside the villages (sites.py): rows of solar panels; a tower of a power line, whose lot's width, depth and setback say where the next one stands (m east,
+# m north, height; 0, 0: the last); the floor of a plant; a fence around one; an open pit; a dam; a quay; a substation; a radio mast.
+SOLAR, PYLON, SLAB, FENCE, PIT, DAM, QUAY, SUBSTATION, MAST = range(19, 28)
 THING = 100
 ROW = 13  # numbers of a building or a piece in the files (villages.COLUMNS)
-COVERS = (YARD, PAVED, PARK, PITCH, PLAY, GRAVES)  # lie on the ground as it is; other things may stand on them
+COVERS = (YARD, PAVED, PARK, PITCH, PLAY, GRAVES, SLAB, FENCE, PIT)  # lie on the ground as it is; other things may stand on them
 BIG, SMALL = "big", "small"  # on a level base of its own; on the ground as it slopes
 # m: its front (across the way it looks) and its depth.
 THINGS = {
@@ -24,11 +27,19 @@ THINGS = {
     "Works, brick": (33.1, 26.9, BIG), "Workshop": (29.9, 16.1, BIG), "Weaving shed": (29.3, 36.8, BIG), "Works, two houses": (24.6, 47.2, BIG), "Warehouse, flat": (41.7, 81.2, BIG),
     "Grain silo": (9.1, 11.7, BIG), "Chimney, 60 m": (9.8, 9.5, BIG), "Tank, 25 m": (25.4, 25.4, BIG), "Tank, 17 m": (16.9, 16.9, BIG),
     "Mine headframe": (52.6, 57.4, BIG), "Fire lookout, tall": (6.2, 6.2, BIG), "Lighthouse, short": (8.8, 9.5, BIG),
+    "Cooling tower": (141.7, 141.7, BIG), "Power plant dome": (103.2, 103.2, BIG), "Turbine hall": (140.8, 85.8, BIG), "Boiler house": (101.1, 89.1, BIG), "Filters": (72.6, 86.5, BIG),
+    "Coal silo": (18.5, 16.3, BIG), "Coal conveyor": (20.2, 248.3, BIG), "Wind turbine": (14.4, 14.4, BIG), "Stack, 150 m": (15.0, 15.0, BIG), "Stack, 95 m": (9.1, 9.1, BIG), "Stack, 59 m": (9.7, 9.7, BIG),
+    "Refinery hall A": (45.0, 89.8, BIG), "Refinery hall B": (45.0, 115.1, BIG), "Refinery hall C": (110.7, 89.3, BIG), "Refinery hall D": (90.8, 51.7, BIG), "Refinery hall F": (72.1, 61.9, BIG),
+    "Tank, 90 m": (78.3, 78.6, BIG), "Tank, 49 m": (49.3, 48.9, BIG), "Gas sphere": (26.7, 32.6, BIG), "Gas sphere, large": (57.4, 59.7, BIG), "Columns": (51.6, 18.7, BIG), "Process plant": (31.2, 67.7, BIG),
+    "Furnace": (29.5, 52.1, BIG), "Pressure tank": (13.6, 28.5, BIG), "Storage tank": (50.9, 59.0, BIG), "Pipes": (18.7, 161.7, BIG), "Pipe rack": (15.7, 174.5, BIG), "Chimney with vessels": (21.4, 47.8, BIG),
+    "Oil pump": (6.2, 16.9, BIG), "Lighthouse, tall": (9.5, 9.5, BIG), "Port crane": (30.3, 73.5, BIG), "Port barracks": (19.9, 35.8, BIG), "Satellite dish": (92.2, 95.9, BIG), "Yacht": (5.9, 22.0, SMALL),
+    "Guard house": (17.0, 13.0, BIG), "Sheds in a row": (6.4, 38.2, BIG),
 }
 NAMES = list(THINGS)
 FACTORIES = ["Works, two halls", "Works, long hall", "Weaving shed", "Works, tower", "Warehouse, flat", "Works, raised roof", "Works, two houses", "Works, brick"]
 # m the ground may fall under them.
-FALL = {LOGS: 1.4, HEAP: 2.5, PIER: 1e9, YARD: 5.0, PAVED: 4.0, PARK: 7.0, PITCH: 1.8, PLAY: 1.6, GRAVES: 4.0, MARKET: 2.5, TOWER: 1.8, BALES: 1.2, CRATES: 1.0}
+FALL = {LOGS: 1.4, HEAP: 2.5, PIER: 1e9, YARD: 5.0, PAVED: 4.0, PARK: 7.0, PITCH: 1.8, PLAY: 1.6, GRAVES: 4.0, MARKET: 2.5, TOWER: 1.8, BALES: 1.2, CRATES: 1.0,
+        SOLAR: 9.0, PYLON: 1e9, SLAB: 8.0, FENCE: 1e9, PIT: 1e9, DAM: 1e9, QUAY: 1e9, SUBSTATION: 2.5, MAST: 4.0}
 FALL_BIG, FALL_SMALL = 2.6, 1.2  # a small one: from its one end to the other
 LEVELLED = 3.0  # m a village's lot may fall before it is levelled; twice that for the long ones
 WIDER = 1.0  # m of base around a big one

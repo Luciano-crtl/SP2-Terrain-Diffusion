@@ -65,6 +65,7 @@ namespace SP2TerrainDiffusion.Civil
         public static TreeTextures.Picture Cover(HouseMesh.Part part, int size)
         {
             if (part == HouseMesh.Part.Beds) return Above(Crop.Vegetables, size);
+            if (part == HouseMesh.Part.Panels) return Cells(size);
             byte[] px = new byte[size * size * 4];
             int seed = 500 + (int)part;
             Tone dark = new Tone(part == HouseMesh.Part.Lawn ? 0x46602a : part == HouseMesh.Part.LawnDark ? 0x395223 : part == HouseMesh.Part.Leaves ? 0x1c2d10 : part == HouseMesh.Part.Straw ? 0x8f713a : 0x3a2c20);
@@ -106,6 +107,42 @@ namespace SP2TerrainDiffusion.Civil
                     }
                 }
                 Tone c = Tone.Mix(dark, light, Clamp01(t)).Times(shade);
+                int at = (y * size + x) * 4;
+                px[at] = Byte(c.R);
+                px[at + 1] = Byte(c.G);
+                px[at + 2] = Byte(c.B);
+                px[at + 3] = 255;
+            }
+            return new TreeTextures.Picture { Width = size, Height = size, Mips = TreeTextures.Mips(px, size, size, false, 0f) };
+        }
+
+        // Solar panels, four beside each other and two rows of them: dark cells with cut corners in a frame.
+        private static TreeTextures.Picture Cells(int size)
+        {
+            byte[] px = new byte[size * size * 4];
+            Tone frame = new Tone(0x9aa0a6), gap = new Tone(0x3c4450), cell = new Tone(0x0d1a38), other = new Tone(0x15284f), wire = new Tone(0x4a5a7a);
+            for (int y = 0; y < size; y++)
+            for (int x = 0; x < size; x++)
+            {
+                float u = 4f * (x + 0.5f) / size, v = 2f * (y + 0.5f) / size;
+                int panel = (int)u + 4 * (int)v;
+                u -= (int)u;
+                v -= (int)v;
+                float rim = Math.Min(Math.Min(u, 1f - u), 2f * Math.Min(v, 1f - v));          // a panel is twice as long as wide
+                Tone c;
+                if (rim < 0.035f) c = frame;
+                else
+                {
+                    float a = (u - 0.05f) / 0.9f * 6f, b = (v - 0.025f) / 0.95f * 12f, fa = a - (float)Math.Floor(a), fb = b - (float)Math.Floor(b);
+                    float da = Math.Min(fa, 1f - fa), db = Math.Min(fb, 1f - fb);
+                    if (da < 0.04f || db < 0.04f || da + db < 0.2f || a < 0f || b < 0f || a > 6f || b > 12f) c = gap;
+                    else
+                    {
+                        float tone = 0.35f * TreeTextures.Rand(panel, 1, 640) + 0.45f * TreeTextures.Rand((int)a + 7 * panel, (int)b, 641);
+                        c = Tone.Mix(cell, other, tone);
+                        if (Math.Abs(fa - 0.33f) < 0.035f || Math.Abs(fa - 0.67f) < 0.035f) c = Tone.Mix(c, wire, 0.6f);
+                    }
+                }
                 int at = (y * size + x) * 4;
                 px[at] = Byte(c.R);
                 px[at + 1] = Byte(c.G);

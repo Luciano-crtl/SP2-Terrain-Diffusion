@@ -126,17 +126,17 @@ namespace SP2TerrainDiffusion.Civil
         {
             StreamField field = ground.Field as StreamField;
             if (field == null) return;
-            float far = TdConfig.BuildingsKm.Value * 1000f, near = Mathf.Min(far, TdConfig.BuildingsNearKm.Value * 1000f);
+            float far = TdConfig.BuildingsKm.Value * 1000f, near = Mathf.Min(far, TdConfig.BuildingsNearKm.Value * 1000f), dams = Mathf.Max(far, TdConfig.SiteKm.Value * 1000f);
             foreach (Villages.Square q in known.Squares)
             {
                 float d = Mathf.Max(0f, Mathf.Sqrt((q.X - camera.x) * (q.X - camera.x) + (q.Z - camera.y) * (q.Z - camera.y)) - 0.5f * Villages.Square.Size);
                 Vector2 key = new Vector2(q.X, q.Z);
                 if (squares.TryGetValue(key, out State s)) s.Distance = d;
-                else if (d < far) squares[key] = new State { Square = q, Distance = d };
+                else if (d < (q.Dam ? dams : far)) squares[key] = new State { Square = q, Distance = d };
             }
             gone.Clear();
             foreach (KeyValuePair<Vector2, State> kv in squares)
-                if (kv.Value.Distance > far * Leave) gone.Add(kv.Key);
+                if (kv.Value.Distance > (kv.Value.Square.Dam ? dams : far) * Leave) gone.Add(kv.Key);
             foreach (Vector2 k in gone) Remove(k);
 
             shining = 0;
@@ -149,11 +149,19 @@ namespace SP2TerrainDiffusion.Civil
                     s.Like = Like(field, s.Square);
                 }
                 if (s.Distance > near * Leave) Free(s.Near);
-                Arrange(s, Drawn(ground, s.Square));
+                Arrange(s, s.Square.Dam || Drawn(ground, s.Square));
                 if (s.Near.Walls != null && !s.Near.Walls.activeSelf && !Occupied(s, aircraft)) s.Near.Walls.SetActive(true);
                 Shine(s, s.Near);
                 Shine(s, s.Far);
-                if (double.IsNaN(s.Like)) continue;
+                if (s.Square.Dam && s.Far.Root == null && s.Far.Making == null && (s.Distance > far || double.IsNaN(s.Like)))
+                {
+                    Villages.Square q = s.Square;         // on the plan's word, before any ground is there
+                    s.Far.MakingFrom = double.MinValue;
+                    s.Far.Making = Task.Run(() => HouseMesh.Build(q, true, (x, z) => float.NaN, (x, z) => float.NaN, (x, z) => float.NegativeInfinity, true));
+                    making++;
+                    continue;
+                }
+                if (double.IsNaN(s.Like) || s.Distance > far * Leave) continue;
                 bool full = s.Distance < near || s.Near.Root != null;
                 making += Start(ground, field, s, full ? s.Near : s.Far, !full, making, aircraft);
                 if (full && s.Near.Root != null) making += Start(ground, field, s, s.Far, true, making, null);    // for when the camera leaves
@@ -206,6 +214,14 @@ namespace SP2TerrainDiffusion.Civil
                 KeyValuePair<Vector3, Color32>[] beacons = StreetLights.Beacons(s.Square, f.Stands).ToArray();
                 if (beacons.Length > 0) Airports.Lamps(f.Glow.transform, "Beacons", beacons, 0.9f, 2f);
                 HouseMesh.Night n = f.AtNight;
+                foreach (List<float> lamps in n == null ? new List<float>[0] : new[] { n.Lamps, n.Reds })
+                {
+                    if (lamps.Count == 0) continue;
+                    bool red = lamps == n.Reds;
+                    KeyValuePair<Vector3, Color32>[] lanterns = new KeyValuePair<Vector3, Color32>[lamps.Count / 3];
+                    for (int k = 0; k < lanterns.Length; k++) lanterns[k] = new KeyValuePair<Vector3, Color32>(new Vector3(lamps[3 * k], lamps[3 * k + 1], lamps[3 * k + 2]), red ? StreetLights.Red : StreetLights.Pale);
+                    Airports.Lamps(f.Glow.transform, red ? "Warnings" : "Lanterns", lanterns, red ? 0.9f : 0.5f, red ? 2f : 1.4f);
+                }
                 if (n != null && n.Vertices.Count > 0 && StreetLights.Pool != null)
                 {
                     Vector3[] places = new Vector3[n.Vertices.Count / 3];
@@ -238,9 +254,6 @@ namespace SP2TerrainDiffusion.Civil
                     r.sharedMaterials = new[] { StreetLights.Panes, StreetLights.Front, StreetLights.Pool };
                     r.shadowCastingMode = ShadowCastingMode.Off;
                     r.receiveShadows = false;
-                    KeyValuePair<Vector3, Color32>[] lanterns = new KeyValuePair<Vector3, Color32>[n.Lamps.Count / 3];
-                    for (int k = 0; k < lanterns.Length; k++) lanterns[k] = new KeyValuePair<Vector3, Color32>(new Vector3(n.Lamps[3 * k], n.Lamps[3 * k + 1], n.Lamps[3 * k + 2]), StreetLights.Pale);
-                    if (lanterns.Length > 0) Airports.Lamps(f.Glow.transform, "Lanterns", lanterns, 0.5f, 1.4f);
                 }
             }
             if (!now || Mathf.Abs(f.Awake - StreetLights.Awake) < 0.002f) return;
@@ -579,6 +592,7 @@ namespace SP2TerrainDiffusion.Civil
             all[Earth] = ground[3];
             all[Earth + 1] = ground[2];
             for (int k = Drawn0; k < Drawn1; k++) all[k] = Lit(shader, "SP2TD " + (HouseMesh.Part)k, pictures[k - Drawn0], Color.white);
+            all[(int)HouseMesh.Part.Panels].SetFloat("_Smoothness", 0.72f);       // glass
             all[Drawn1] = Lit(shader, "SP2TD paint", Row("SP2TD paints", HouseMesh.TintColours), Color.white);
             for (int k = 0; k < Sources.Length; k++)
             {
@@ -645,14 +659,20 @@ namespace SP2TerrainDiffusion.Civil
         }
 
         // The models of the game that belong to the squares on screen.
-        public static void Pieces(List<Things.Place> into)
+        // `judged`: where all of them are, also those that can't stand.
+        public static void Pieces(List<Things.Place> into, HashSet<Vector2> judged)
         {
             foreach (State s in squares.Values)
             {
                 Face f = On(s.Near) ? s.Near : On(s.Far) ? s.Far : null;
                 if (f?.Stands == null) continue;
                 foreach (HouseMesh.Stood h in f.Stands)
-                    if (h.Out == null && s.Square.Houses[h.House].Kind >= Villages.What.Thing) into.Add(new Things.Place { House = s.Square.Houses[h.House], Floor = h.Floor });
+                {
+                    Villages.House t = s.Square.Houses[h.House];
+                    if (t.Kind < Villages.What.Thing || h.Out == HouseMesh.Afar) continue;
+                    judged.Add(new Vector2(t.X, t.Z));
+                    if (h.Out == null) into.Add(new Things.Place { House = t, Floor = h.Floor });
+                }
             }
         }
 

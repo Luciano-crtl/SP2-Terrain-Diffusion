@@ -82,7 +82,7 @@ namespace SP2TerrainDiffusion.Civil
         private static Task<ServerReply> asking;
         private static float nextAsk;
         private static int seen;
-        private static readonly HashSet<Vector2Int> blocks = new HashSet<Vector2Int>(), units = new HashSet<Vector2Int>();   // changed on the disk, old in memory
+        private static readonly HashSet<Vector2Int> blocks = new HashSet<Vector2Int>(), units = new HashSet<Vector2Int>(), water = new HashSet<Vector2Int>();   // changed on the disk, old in memory
 
         public static Field At(float x, float z)
         {
@@ -127,6 +127,7 @@ namespace SP2TerrainDiffusion.Civil
             nextAsk = 0f;
             blocks.Clear();
             units.Clear();
+            water.Clear();
         }
 
         // The world's airfields as the last flight knew them, before the server answers.
@@ -225,7 +226,7 @@ namespace SP2TerrainDiffusion.Civil
                 else
                     asking = ServerApi.Get("/airfields" + ServerApi.Query("world", w.Id, "since", seen, "x", Mathf.Round(camera.x), "z", Mathf.Round(camera.y)), 10f);
             }
-            if (blocks.Count == 0 && units.Count == 0 || Roads.Reading) return;
+            if (blocks.Count == 0 && units.Count == 0 && water.Count == 0 || Roads.Reading) return;
             if (aircraft.HasValue)
             {
                 Vector3 p = aircraft.Value;
@@ -233,10 +234,14 @@ namespace SP2TerrainDiffusion.Civil
                     if (new Vector2(p.x - f.X, p.z - f.Z).magnitude < f.Reach + Beside && p.y - ground.Field.Height(p.x, p.z) < LowOver) return;   // later
                 if (Roads.Touches(p.x - RoadBeside, p.z - RoadBeside, 2f * RoadBeside) && p.y - ground.Field.Height(p.x, p.z) < LowOver) return;
             }
-            Log.Info("[AIR] ground levelled for airfields and roads read again: " + blocks.Count + " block(s), " + units.Count + " fine unit(s)");
+            Log.Info("[AIR] ground levelled for airfields and roads read again: " + blocks.Count + " block(s), " + units.Count + " fine unit(s)" +
+                     (water.Count > 0 ? "; other water in " + water.Count + " block(s)" : ""));
+            RoadWater.Changed();
             ground.ReadAgain(blocks, units);
+            TdFlight.WaterAgain(water, units);
             blocks.Clear();
             units.Clear();
+            water.Clear();
         }
 
         private static void Read(object json, Streamer ground)
@@ -254,6 +259,7 @@ namespace SP2TerrainDiffusion.Civil
             seen = version;
             Pairs(MiniJson.Arr(json, "blocks"), blocks);
             Pairs(MiniJson.Arr(json, "fine"), units);
+            Pairs(MiniJson.Arr(json, "water"), water);
             List<object> files = MiniJson.Arr(json, "roads");
             List<object> villages = MiniJson.Arr(json, "villages");
             if (files != null && villages != null)

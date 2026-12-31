@@ -97,12 +97,12 @@ namespace SP2TerrainDiffusion
         public static ConfigEntry<int> AirportStartLocations;
 
         // ---- Roads ----
-        public static ConfigEntry<bool> RoadsEnabled;
+        public static ConfigEntry<bool> RoadsEnabled, TunnelsEnabled;
         public static ConfigEntry<float> RoadsKm, RoadPixelError;
 
         // ---- Buildings ----
         public static ConfigEntry<bool> BuildingsEnabled;
-        public static ConfigEntry<float> BuildingsKm, BuildingsNearKm, PieceDetail, StreetsKm, LightsKm, LightsBright, SmokeKm;
+        public static ConfigEntry<float> BuildingsKm, BuildingsNearKm, SiteKm, PieceDetail, StreetsKm, LightsKm, LightsBright, SmokeKm;
         public static ConfigEntry<bool> PiecesEnabled, StreetsEnabled, LightsEnabled, SmokeEnabled;
 
         // ---- Farms ----
@@ -440,6 +440,8 @@ namespace SP2TerrainDiffusion
             RoadPixelError = config.Bind("Roads", "GroundError", 0.5f,
                 new ConfigDescription("How far off (screen pixels) the ground around roads may be drawn. Larger = lighter, but the ground may cover parts of a " +
                     "road.", new AcceptableValueRange<float>(0.02f, 5f)));
+            TunnelsEnabled = config.Bind("Roads", "Tunnels", true,
+                "Tunnels where a road goes through a mountain, with the ground opened at their ends. Off = such roads end at the mountain.");
             BuildingsEnabled = config.Bind("Buildings", "Enabled", true,
                 "Houses and other buildings of the villages and cities. How many villages a world has is set in the world itself.");
             BuildingsKm = config.Bind("Buildings", "RadiusKm", 6f,
@@ -451,9 +453,12 @@ namespace SP2TerrainDiffusion
                 "The game's own models in the villages and cities: petrol stations, factories, cranes, silos, chimneys. Off = their places stay empty.");
             PieceDetail = config.Bind("Buildings", "PieceDetail", 1f,
                 new ConfigDescription("How far those models are seen, times the usual distance (some 90 times their size, 0.7 km at least).", new AcceptableValueRange<float>(0.2f, 3f)));
+            SiteKm = config.Bind("Buildings", "SiteKm", 20f,
+                new ConfigDescription("The large models of power plants, wind farms, refineries and ports, and dams, are seen from this far at most (km). Each one is there " +
+                    "as far as its size asks: a cooling tower or a wind turbine at 16 km, a hall at 3 to 8.", new AcceptableValueRange<float>(2f, 40f)));
             SmokeEnabled = config.Bind("Buildings", "Smoke", true, "Smoke over some chimneys, carried by the wind.");
             SmokeKm = config.Bind("Buildings", "SmokeKm", 1.5f,
-                new ConfigDescription("Chimneys smoke when you are this close (km); tall ones twice as far.", new AcceptableValueRange<float>(0.2f, 5f)));
+                new ConfigDescription("Chimneys smoke when you are this close (km); tall ones two to five times as far, cooling towers ten times.", new AcceptableValueRange<float>(0.2f, 5f)));
             StreetsEnabled = config.Bind("Streets", "Posts", true, "Lamp posts in the cities, wooden poles with wires in the villages.");
             StreetsKm = config.Bind("Streets", "PostsKm", 1.2f,
                 new ConfigDescription("Posts and wires are there when you are this close (km).", new AcceptableValueRange<float>(0.2f, 5f)));

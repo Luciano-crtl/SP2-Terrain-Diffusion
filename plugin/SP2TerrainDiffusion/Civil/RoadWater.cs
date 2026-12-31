@@ -96,10 +96,27 @@ namespace SP2TerrainDiffusion.Civil
             }
         }
 
+        // The server changed files that may have been read (a reservoir, level ground): every reader starts again.
+        private static volatile int changes;
+        private int known = changes;
+
+        public static void Changed() => changes++;
+
+        private void Refresh()
+        {
+            if (known == changes) return;
+            known = changes;
+            levels.Clear();
+            grounds.Clear();
+            wide.Clear();
+            rivers.Clear();
+        }
+
         private readonly ConcurrentDictionary<long, Lines> rivers = new ConcurrentDictionary<long, Lines>();
 
         private Lines River(int bi, int bj)
         {
+            Refresh();
             long key = ((long)bi << 32) ^ (uint)bj;
             if (rivers.TryGetValue(key, out Lines l)) return l;
             if (!File.Exists(Path.Combine(Folder, "b_" + bi + "_" + bj + ".f32"))) return null;   // not generated yet: ask again
@@ -130,6 +147,7 @@ namespace SP2TerrainDiffusion.Civil
 
         private float[] Read(ConcurrentDictionary<long, float[]> from, int bi, int bj, string name, string otherwise)
         {
+            Refresh();
             long key = ((long)bi << 32) ^ (uint)bj;
             if (from.TryGetValue(key, out float[] v)) return v;
             string path = Path.Combine(Folder, name + bi + "_" + bj + ".f32");

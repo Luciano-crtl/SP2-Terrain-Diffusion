@@ -7,7 +7,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from .. import drainage as D
-from . import airfields, farms, links, names, roads, settle, store, yards
+from . import airfields, dams, farms, links, names, roads, settle, sites, store, yards
 
 TILE = 256
 PLAN_LEVELS = 3  # regions are planned for the map up to this level (as its rivers are)
@@ -18,8 +18,13 @@ ROOM = 110  # map px around a tile whose places can reach into it with their nam
 # The plugin's legend lists the same (MapOverlay.CivNames / CivColours).
 COLOURS = {"farming": (240, 208, 72), "logging": (60, 160, 72), "fishing": (64, 170, 226), "mining": (214, 92, 60),
            "quarrying": (178, 170, 160), "trade": (196, 104, 208), settle.STOP: (250, 250, 250)}
-ROAD = {"main": (255, 170, 60), "local": (246, 236, 208), "street": (246, 236, 208), "branch": (232, 214, 176)}
-ROADS = {"main": (1,), "local": (0, 5), "branch": (4, 6), "street": (2, 3)}  # their kinds in roads.KINDS
+ROAD = {"motorway": (255, 120, 50), "main": (255, 170, 60), "local": (246, 236, 208), "street": (246, 236, 208), "ramp": (255, 150, 60), "branch": (232, 214, 176)}
+ROADS = {"motorway": (7,), "main": (1,), "local": (0, 5), "branch": (4, 6), "street": (2, 3), "ramp": (8, 9)}  # their kinds in roads.KINDS
+# What stands outside the villages (sites.py): its colour, the last level it is drawn at and the last its name is.
+ENERGY, INDUSTRY, PIT, PORT, FUEL, OTHER, WATER = (255, 222, 40), (236, 110, 60), (170, 110, 60), (60, 150, 240), (90, 226, 130), (226, 228, 236), (62, 128, 214)
+SITES = {"hydro": (ENERGY, 5, 3), "nuclear": (ENERGY, 5, 3), "coal": (ENERGY, 5, 3), "wind": (ENERGY, 5, 2), "solar": (ENERGY, 5, 2), "refinery": (INDUSTRY, 5, 3), "oil": (INDUSTRY, 5, 2), "port": (PORT, 5, 3),
+         "pit": (PIT, 5, 3), "dish": (OTHER, 4, 2), "lighthouse": (OTHER, 3, 1), "lookout": (OTHER, 3, 1), "mast": (OTHER, 3, 0), "fuel": (FUEL, 3, 1)}
+LINE_LEVELS = 3  # of the power lines
 BRANCH_LEVELS = 3
 FARM_LEVELS = 5  # estates as they are laid out; farther than FIELD_LEVELS as one patch each
 FIELD_LEVELS = 3
@@ -87,6 +92,26 @@ def _place(d, x, y, tier, function):
         d.ellipse((x - r, y - r, x + r, y + r), fill=rgb, outline=(20, 20, 24))
         if tier == settle.TOWN:
             d.ellipse((x - r - 1, y - r - 1, x + r + 1, y + r + 1), outline=(255, 255, 255))
+
+
+def _site(d, x, y, function):
+    rgb = SITES[function][0]
+    r = 7 if SITES[function][1] >= 4 else 5
+    d.polygon(((x, y - r), (x + r, y), (x, y + r), (x - r, y)), fill=rgb, outline=(20, 20, 24))
+    if function in ("nuclear", "coal", "hydro"):
+        d.ellipse((x - 2, y - 2, x + 2, y + 2), fill=(20, 20, 24))
+
+
+def _lake(d, i0, j0, p, v):
+    """A dam's lake: row after row of the samples it was planned on."""
+    n = len(v["far"])
+    for r in range(0, n, p):
+        y = (v["i0"] + r - i0) / p
+        if not -1 < y < TILE + 1:
+            continue
+        wet = np.flatnonzero(np.diff(np.r_[False, v["far"][r] <= 0.0, False].astype(np.int8)))
+        for a, b in wet.reshape(-1, 2).tolist():
+            d.line(((v["j0"] + a - j0) / p, y, (v["j0"] + b - j0) / p, y), fill=WATER, width=2 if p == 1 else 1)
 
 
 def _reach(e) -> float:
@@ -173,9 +198,10 @@ def layer(server, w, level: int, tx: int, ty: int, img: np.ndarray) -> tuple[np.
             elif k not in air.failed and not airfields.missing(w.plans, *k) and not roads.surveyed(w.plans, plans[k], *k):
                 air.want(*k)  # no GPU needed
                 done = False
-    places, built = [], {}
+    places, built, plants = [], {}, []
     if air is not None:
-        built = {tuple(q["square"]): q for k in plans if k in air.plans for q in air.villages.get(k, ())}
+        plants = [q for k in plans if k in air.plans for q in air.villages.get(k, ()) if q["tier"] == sites.SITE]
+        built = {tuple(q["square"]): q for k in plans if k in air.plans for q in air.villages.get(k, ()) if q["tier"] != sites.SITE}
     m = D.CELL * w.spacing
     for q in plans.values():
         places += [{**s, "px": at(-t["z"] / m - 0.5, t["x"] / m - 0.5)} if (t := built.get(tuple(s["square"]))) else s for s in q["settlements"]]
@@ -211,17 +237,20 @@ def layer(server, w, level: int, tx: int, ty: int, img: np.ndarray) -> tuple[np.
         for k in plans:
             for e in air.farms.get(k, ()) if k in air.plans else ():
                 _farm(d, at, e, m, level)
+    if level <= SITES["hydro"][1]:
+        for q in dams.of(plants):
+            _lake(d, i0, j0, p, q)
     if level <= STREET_LEVELS:
-        for q in built.values():
+        for q in [*built.values(), *plants]:
             x, y = at(-(q["houses"][:, 1] + q["z"]) / m - 0.5, (q["houses"][:, 0] + q["x"]) / m - 0.5)
             for a, b, h in zip(x.tolist(), y.tolist(), q["houses"]):
                 if -4 < a < TILE + 4 and -4 < b < TILE + 4 and (h[8] < len(BUILDINGS) or min(h[3], h[4]) > 15.0 and h[8] not in yards.COVERS):
                     s = 0.5 if level or h[8] < 2 else 1.0
                     d.rectangle((a - s, b - s, a + s, b + s), fill=BUILDINGS[int(h[8]) if h[8] < len(BUILDINGS) else 5])  # large pieces as depots
-    for kind in ("street", "branch", "local", "main"):
-        if level > {"street": STREET_LEVELS, "branch": BRANCH_LEVELS, "local": VILLAGE_LEVELS, "main": COARSE_LEVELS}[kind]:
+    for kind in ("street", "branch", "local", "main", "ramp", "motorway"):
+        if level > {"street": STREET_LEVELS, "ramp": STREET_LEVELS, "branch": BRANCH_LEVELS, "local": VILLAGE_LEVELS, "main": COARSE_LEVELS, "motorway": COARSE_LEVELS}[kind]:
             continue
-        width = {"main": 3 if level <= 3 else 2, "local": 2 if level <= 2 else 1, "branch": 1, "street": 1}[kind]
+        width = {"motorway": 4 if level <= 3 else 2, "main": 3 if level <= 3 else 2, "local": 2 if level <= 2 else 1, "branch": 1, "street": 1, "ramp": 1}[kind]
         for k, q in plans.items():
             laid = air.roads.get(k) if air is not None and k in air.plans else None
             for r in laid or q["roads"] + q.get("branches", []):
@@ -237,9 +266,25 @@ def layer(server, w, level: int, tx: int, ty: int, img: np.ndarray) -> tuple[np.
                         line = list(zip(x.tolist(), y.tolist()))
                     else:
                         line = [at(*c) for c in r["cells"]]
-                    if level <= 3 and kind in ("main", "local") or level <= 1 and kind == "branch":
+                    if r.get("tube"):  # a tunnel: dashes
+                        for a, b in zip(line[::2], line[1::2]):
+                            d.line((*a, *b), fill=ROAD[kind], width=max(width - 1, 1))
+                        continue
+                    if level <= 3 and kind in ("motorway", "main", "local") or level <= 1 and kind == "branch":
                         d.line([z for c in line for z in c], fill=(40, 34, 30), width=width + 2, joint="curve")
                     d.line([z for c in line for z in c], fill=ROAD[kind], width=width, joint="curve")
+
+    if level <= LINE_LEVELS:
+        for q in plants:
+            if q["function"] != "power":
+                continue
+            h = q["houses"][(q["houses"][:, 8] == yards.PYLON) & ((q["houses"][:, 10] != 0.0) | (q["houses"][:, 11] != 0.0))]
+            for x, z, to_x, to_z in zip(h[:, 0] + q["x"], h[:, 1] + q["z"], h[:, 10], h[:, 11]):
+                a, b = at(-z / m - 0.5, x / m - 0.5), at(-(z + to_z) / m - 0.5, (x + to_x) / m - 0.5)
+                if max(a[0], b[0]) > 0 and max(a[1], b[1]) > 0 and min(a[0], b[0]) < TILE and min(a[1], b[1]) < TILE:
+                    d.line((*a, *b), fill=(250, 236, 130))
+                    if level <= STREET_LEVELS:
+                        d.rectangle((a[0] - 1, a[1] - 1, a[0] + 1, a[1] + 1), fill=(40, 40, 44))
 
     if level <= TOWN_LEVELS - 1:
         for f in fields.values():
@@ -251,6 +296,14 @@ def layer(server, w, level: int, tx: int, ty: int, img: np.ndarray) -> tuple[np.
     where = lambda q: q["px"] if "px" in q else at(q["row"], q["col"])
     rank = (settle.VILLAGE, settle.TOWN, settle.CITY)
     larger = {t: [where(q) for q in places if rank.index(q["tier"]) > rank.index(t)] for t in rank}
+    for q in plants:
+        if q["function"] not in SITES or level > SITES[q["function"]][1]:
+            continue
+        x, y = at(-q["z"] / m - 0.5, q["x"] / m - 0.5)
+        if -ROOM < x < TILE + ROOM and -ROOM < y < TILE + ROOM:
+            _site(d, x, y, q["function"])
+            if level <= SITES[q["function"]][2] and not any(abs(a - x) < 80 and abs(b - y) < 18 for a, b in larger[settle.VILLAGE]):
+                d.text((x, y - 10), q["name"], font=_font(11), fill=(255, 244, 200), stroke_width=2, stroke_fill=(16, 18, 24), anchor="ms")
     for tier in (settle.VILLAGE, settle.TOWN, settle.CITY):  # the largest on top
         if level > shown[tier]:
             continue
@@ -281,7 +334,8 @@ def probe(w, x: float, z: float, reach: float) -> dict | None:
     here = w.civ.region(u, v)
     around = [q for a in (u - 1, u, u + 1) for b in (v - 1, v, v + 1) if (q := w.civ.region(a, b)) is not None]
     air = getattr(w, "air", None)
-    built = {tuple(q["square"]): q for k, p in (list(air.villages.items()) if air is not None else ()) if abs(k[0] - u) < 2 and abs(k[1] - v) < 2 for q in p}
+    every = [q for k, p in (list(air.villages.items()) if air is not None else ()) if abs(k[0] - u) < 2 and abs(k[1] - v) < 2 for q in p]
+    built = {tuple(q["square"]): q for q in every if q["tier"] != sites.SITE}
     moved = lambda q: {**q, "x": round(t["x"], 1), "z": round(t["z"], 1), "houses": yards.counts(t["houses"])} if (t := built.get(tuple(q["square"]))) else q
     best = min((((q["x"] - x) ** 2 + (q["z"] - z) ** 2, k, q) for k, q in enumerate(moved(q) for a in around for q in a["settlements"])),
                default=None, key=lambda t: t[:2])
@@ -289,6 +343,10 @@ def probe(w, x: float, z: float, reach: float) -> dict | None:
                 if abs(k[0] - u) < 2 and abs(k[1] - v) < 2 for f in p["fields"]), default=None, key=lambda t: t[:2])
     if near is not None and near[0] <= max(reach, near[2]["length"] / 2.0) ** 2 and (best is None or near[0] < best[0]):
         return {"airfield": {k: near[2][k] for k in ("name", "kind", "x", "z", "height", "grade", "heading", "length", "width", "free", "paved")}}
+    plant = min((((q["x"] - x) ** 2 + (q["z"] - z) ** 2, k) for k, q in enumerate(every) if q["tier"] == sites.SITE and (q["function"] != "power" or not (q["houses"][:, 8] == yards.PYLON).any())), default=None)
+    if plant is not None and plant[0] <= max(reach, 400.0) ** 2 and (best is None or plant[0] < best[0]):
+        q = every[plant[1]]
+        return {"site": {"name": q["name"], "function": q["function"], "x": round(q["x"], 1), "z": round(q["z"], 1), "count": sites.counts(q)}}
     if best is not None and best[0] <= reach * reach:
         q = best[2]
         return {k: q[k] for k in ("name", "tier", "function", "also", "people", "airport", "road", "heightM", "x", "z", "houses") if k in q}
@@ -299,7 +357,7 @@ def probe(w, x: float, z: float, reach: float) -> dict | None:
     near = max(reach / m, 1.5)
     laid = air.roads.get((u, v)) if air is not None and (u, v) in air.plans else None
     if laid:
-        best = min(((float(np.hypot(r["p"][:, 0] - x, r["p"][:, 1] - z).min()), -(r["kind"] == 1), r["kind"]) for r in laid if "stub" not in r), default=(np.inf, 0, 0))
+        best = min(((float(np.hypot(r["p"][:, 0] - x, r["p"][:, 1] - z).min()), -(r["kind"] in (1, 7)), r["kind"]) for r in laid if "stub" not in r and r["kind"] < 10), default=(np.inf, 0, 0))
         return {"roadHere": roads.KINDS[best[2]].name.replace("avenue", "street").replace("farm", "dirt").replace("second", "local")} if best[0] <= max(reach, 100.0) else {}
     for kind in ("main", "local"):
         for road in here["roads"]:

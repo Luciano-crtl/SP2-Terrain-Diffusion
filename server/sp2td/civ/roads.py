@@ -5,7 +5,7 @@ Both sides of a region's border find the same crossing: a straight stub square t
 height and slope come from the survey on both sides. Everything else stays so far from the border that it changes no ground there. So a block
 only needs the roads of its own region, or, while that has none yet, the stubs its neighbours know.
 shape() depends on the place alone: blocks, fine units and their neighbours agree. The water of the generated ground is never filled: the road
-runs over it (a bridge) while the ground keeps the river.
+runs over it (a bridge) while the ground keeps the river. Large highways, interchanges and roundabouts: junctions.py.
 """
 from __future__ import annotations
 
@@ -15,12 +15,12 @@ from collections import namedtuple
 import numpy as np
 from scipy import ndimage
 
-from .. import drainage as D
+from .. import drainage as D, valleys
 from ..blocks import BLOCK as SIDE
 from ..fastnoise import njit
-from . import airfields, farms, villages
+from . import airfields, farms, junctions, sites, villages
 
-VERSION = 7  # goes up when a rule changes: the roads are laid again and only the ground under them changes
+VERSION = 8  # goes up when a rule changes: the roads are laid again and only the ground under them changes
 
 # half: of the pavement, m; grade: wanted at most; steep: where it saves deep cuts (more only where the two ends leave no choice); smooth: m,
 # of the curves; bend: radius at least, m
@@ -30,8 +30,18 @@ KINDS = (Kind("local", 2.5, 0.12, 0.16, 60.0, 45.0), Kind("main", 4.0, 0.08, 0.1
          Kind("avenue", 4.0, 0.12, 0.14, 60.0, 45.0),  # of a city (cityplan.py)
          Kind("farm", 2.2, 0.13, 0.18, 55.0, 40.0),  # a branch into the country (settle.branches)
          Kind("second", 3.0, 0.12, 0.16, 60.0, 45.0),  # a local road from a town to the main ones: asphalt too
-         Kind("track", 1.7, 0.14, 0.20, 45.0, 30.0))  # the last branches
-CODE = {"local": 0, "main": 1, "street": 2, "avenue": 3, "farm": 4, "second": 5, "track": 6}
+         Kind("track", 1.7, 0.14, 0.20, 45.0, 30.0),  # the last branches
+         Kind("motorway", 10.5, 0.08, 0.12, 80.0, 170.0),  # what a main road between two large cities is where nobody lives beside it: two and two lanes
+         Kind("ramp", 3.0, 0.08, 0.10, 60.0, 45.0),  # one lane of an interchange (junctions.py); it lies on the ground as it is there, or over it
+         Kind("ring", 4.5, 0.08, 0.10, 60.0, 15.0),  # a roundabout: it ends where it starts
+         Kind("pad", 0.0, 0.08, 0.10, 60.0, 45.0))  # no road: the level ground of an interchange, "half" wide
+CODE = {k.name: n for n, k in enumerate(KINDS)}
+SMALL = (CODE["farm"], CODE["track"])
+TUBE, SHUT = 16, (32, 64)  # flags of a kind in the files: in a tunnel; the bed goes on past the road's start, its end, in one: it stops there
+LEAD = 45.0  # m a tunnel's tube comes out of the hill at both ends: the ground's samples are 30 m apart
+COVER = 9.5  # m of ground over the road from which a tunnel starts
+CUTTING = 22.0  # m of a cut that is a tunnel instead
+TUNNEL = (1.6, 500.0, 250.0, 3600.0, 0.055)  # the way around: times as long, at least, and m longer; the straight line's length and grade at most
 STEP = 20.0  # m between a road's points
 STUB = 300.0  # m of straight road at each side of a border (longer in worlds of larger scale; so are the next ones)
 SMOOTH_Z = 80.0  # m, of the heights
@@ -54,6 +64,7 @@ LOWEST = 2.5  # m over the sea: low land behind the coast may lie under it
 NEXT = 3  # samples along a block's edge in which its water is looked for
 BESIDE, DRY = 3.0, 1.0  # m over the water: ground up to BESIDE is not filled within ROOM of it, and none is cut lower than DRY
 ROOM = 35.0  # m
+RIVERSIDE = 105.0  # m from water in which its level counts; farther off a cut may go below the level painted under dry ground (dry_out)
 FILL = 18.0  # m of fill at most; where twice as much would be needed there is none
 IN_RIVER, BY_RIVER = 5.0, 1.0  # times the cost of a way in a river's 240 m cell and in those around: it is crossed, not followed
 
@@ -248,12 +259,17 @@ class Laying:
         self.mult = np.ascontiguousarray(mult)
         self.n = n
         self.roads: list = []
+        self.held: tuple = [], np.empty((4096, 4)), [0]  # of _points()
+        self.tubes: list = []  # tunnels: nothing meets them
+        self.pads: list = []  # level ground of the interchanges
         self.seed, self.plan = layout.seed, plan
         self.vertical = layout.s.vertical_exaggeration
         self.info = {"straight": 0, "steep": 0, "km": 0.0, "cut": 0.0}
         self.cells: set = set()
         self.civil = civil
         self.waters = None  # villages.Waters
+        self.wet = None  # villages.water_of
+        self.flooded = np.zeros((n, n), dtype=bool)  # by the dams' lakes
 
     def _banks(self, plan, vertical):
         """Raises the survey (the ground before the rivers) where a river's plan stands over it: its hollow gets filled. How deep the blocks cut
@@ -297,18 +313,31 @@ class Laying:
             return far, (s, inwards), None
         p = self.middle(cell)
         if tuple(cell) in self.cells and self.roads:
-            best = None
-            for k, r in enumerate(self.roads):
-                q = r["p"]
-                d = np.hypot(q[:, 0] - p[0], q[:, 1] - p[1])
-                i, j = self.sample(q[:, 0], q[:, 1])
-                d = np.where(np.minimum(np.minimum(i, j), self.n - 1 - np.maximum(i, j)) * self.m < 1.3 * STUB * self.big, np.inf, d)
-                at = int(np.argmin(d))
-                if np.isfinite(d[at]) and (best is None or d[at] < best[0]):
-                    best = (d[at], k, at)
-            if best is not None and best[0] < 1500.0 * self.big:
-                return self.roads[best[1]]["p"][best[2], :2].copy(), None, best[1:]
+            q, first = self._points()
+            open_ = np.array([r["kind"] for r in self.roads]) < CODE["motorway"]
+            at, far = _closest(q, first, open_, float(p[0]), float(p[1]), 1.3 * STUB * self.big / self.m, float(self.n - 1))
+            if far < 1500.0 * self.big:
+                k = int(np.searchsorted(first, at, side="right")) - 1
+                return q[at, :2].copy(), None, (k, at - int(first[k]))
         return p, None, None
+
+    def _points(self):
+        """The points of all roads one after the other (x, z, their samples), and where each road's begin (and the end). Kept: roads come one by one."""
+        known, q, first = self.held
+        ways = [r["p"] for r in self.roads]
+        if len(known) > len(ways) or any(a is not b for a, b in zip(known, ways)):
+            known, first = [], [0]
+        more = ways[len(known):]
+        end = first[-1] + sum(len(p) for p in more)
+        if end > len(q):
+            q = np.concatenate([q[:first[-1]], np.empty((2 * end - first[-1], 4))])
+        for p in more:
+            a, b = first[-1], first[-1] + len(p)
+            q[a:b, :2] = p[:, :2]
+            q[a:b, 2], q[a:b, 3] = self.sample(p[:, 0], p[:, 1])
+            first.append(b)
+        self.held = ways, q, first
+        return q[:end], np.array(first)
 
     def _route(self, cells, a, b, meet, near, steep):
         """The way between two places near the cells, as places. meet: the road it ends at (anywhere near b), or None."""
@@ -327,11 +356,7 @@ class Laying:
         mult = np.where(away <= near, self.mult[box], 0.0)
         if self.roads:
             other = np.ones(hi - lo, dtype=bool)
-            for r in self.roads:
-                i, j = self.sample(r["p"][:, 0], r["p"][:, 1])
-                i, j = np.rint(i).astype(int) - lo[0], np.rint(j).astype(int) - lo[1]
-                ok = (i >= 0) & (j >= 0) & (i < other.shape[0]) & (j < other.shape[1])
-                other[i[ok], j[ok]] = False
+            _strike(other, self._points()[0], int(lo[0]), int(lo[1]))
             mult[ndimage.distance_transform_edt(other) * self.m < KEEP_OFF * self.big] *= OFF
         around = np.s_[self.around + lo[0]:self.around + hi[0], self.around + lo[1]:self.around + hi[1]]
         w = mult.shape[1]
@@ -374,11 +399,16 @@ class Laying:
             q = self.roads[meet]["p"]
             at = int(np.argmin(np.hypot(*(q[:, :2] - way[-1]).T)))
             last = int(TO_END * self.big / STEP)  # points: no stump of the other road beyond the meeting
-            b = q[0 if at <= last else -1 if at >= len(q) - 1 - last else at, :2]
+            tied = self.roads[meet].get("tied", (False, False))  # it goes on there as another kind of road
+            if at <= last:
+                at = min(last, len(q) // 2) if tied[0] else 0
+            elif at >= len(q) - 1 - last:
+                at = max(len(q) - 1 - last, len(q) // 2) if tied[1] else -1
+            b = q[at, :2]
         return np.concatenate([[a], way[1:-1], [b]])
 
-    def _heights(self, p, ends, kind):
-        """The road's height along its points."""
+    def _heights(self, p, ends, kind, tubes=()):
+        """The road's height along its points. tubes: (first point, last point, height at both) of each tunnel."""
         n = len(p)
         ds = float(np.hypot(*(p[1:] - p[:-1]).T).mean())
         s = np.arange(n) * ds
@@ -388,6 +418,9 @@ class Laying:
         ci, cj = np.clip((i / k).astype(int), 0, D.N - 1), np.clip((j / k).astype(int), 0, D.N - 1)
         floor = self.floor[ci, cj]
         g = np.maximum(np.maximum(g, floor), LOWEST)
+        for a, b, ya, yb in tubes:
+            floor[a:b + 1] = -np.inf
+            g[a:b + 1] = np.linspace(ya, yb, b - a + 1)
         g = _blur(g, 60.0 / ds, int(120.0 / ds) + 1)
         fixed = np.full(n, np.nan)
         joins = []
@@ -437,6 +470,11 @@ class Laying:
             for k in range(n - 2, -1, -1):
                 over[k] = max(over[k], over[k + 1] - steps[k])
             y = np.where(np.isfinite(fixed), y, np.maximum(y, over))
+        for a, b, ya, yb in tubes:  # as low as the tunnel needs it, with the slopes that takes on both sides
+            k = np.arange(n)
+            on = np.interp(k, (a, b), (ya, yb))
+            cone = np.maximum(np.maximum(a - k, k - b), 0) * most
+            y = np.where(np.isfinite(fixed), y, np.clip(y, on - cone, on + cone))
         y = _blur(y, SMOOTH_Z / ds, int(EXACT * self.big / ds))
         for order, d, level in joins:  # on the other road's bed exactly its height
             t = np.clip((d - 40.0 * self.big) / (80.0 * self.big), 0.0, 1.0)
@@ -460,8 +498,10 @@ class Laying:
         gates = {}
         r0, c0 = D.region_start(self.u), D.region_start(self.v)
         stubs = []
-        for axis, a, b, k, c in self.civil["gates"]:
+        dams_ = sites.dams_of(self)
+        for axis, a, b, k, c, *wide in self.civil["gates"]:
             s = self.stub((axis, a, b, k), c)
+            s["wide"] = bool(wide and wide[0])
             stubs.append(s)
             if axis == "h":
                 cell = (r0 + (0 if a == self.u else D.N - 1), c0 + c)
@@ -471,6 +511,7 @@ class Laying:
         for r in self.civil["roads"]:
             cells = [tuple(c) for c in r["cells"]]
             kind = CODE[r["kind"]]
+            curves = CODE["motorway"] if r.get("big") else kind
             self.grade = KINDS[kind].grade
             ends = [self._end(cells[0], gates), self._end(cells[-1], gates)]
             self.cells.update(cells)
@@ -489,7 +530,7 @@ class Laying:
                     way = np.concatenate([[ends[0][1][0]["at"]], way])
                 if ends[1][1] is not None:
                     way = np.concatenate([way, [ends[1][1][0]["at"]]])
-                p = self._curves(way, kind, smooth)
+                p = self._curves(way, curves, smooth)
                 if p is None:
                     continue
                 for e, back_ in ((0, False), (1, True)):
@@ -511,21 +552,153 @@ class Laying:
             self.info["straight"] += int(straight)
             self.info["steep"] += int(rise > 1.3 * KINDS[kind].steep)
             self.info["cut"] = max(self.info["cut"], round(deep, 1))
-            self.roads.append({"kind": kind, "p": np.column_stack([p, y]), "paved": bool(r.get("paved"))})
-            self.info["km"] += float(np.hypot(*np.diff(p, axis=0).T).sum()) / 1000.0
+            for part in self._tunnels(p, y, ends, kind, curves):
+                part["paved"], part["big"] = bool(r.get("paved")), bool(r.get("big"))
+                (self.tubes if part.get("tube") else self.roads).append(part)
+                self.info["km"] += float(np.hypot(*np.diff(part["p"][:, :2], axis=0).T).sum()) / 1000.0
         for f in self.fields:
             if not self._access(f):
                 self.info["cutOff"] = self.info.get("cutOff", 0) + 1
         built = villages.lay(self, self.plan, self.vertical, _nearest)
+        for r in self.roads:
+            if r["kind"] == CODE["local"] and r.get("paved"):
+                r["kind"] = CODE["second"]
+        self.wet = self.wet or villages.water_of(self.plan, self.vertical)
+        built += dams_
+        lived = [v for v in built if v["tier"] != sites.SITE]
+        built += sites.lay(self, built, _nearest)
+        junctions.widen(self, lived)
+        junctions.build(self, built)
         self._branches()
         estates = farms.lay(self, built)
-        for r in self.roads:
-            if r.pop("paved", False) and r["kind"] == CODE["local"]:
-                r["kind"] = CODE["second"]
-        return {"u": self.u, "v": self.v, "roads": self.roads, "villages": built, "farms": estates, "stubs": [stub_road(s, self.big) for s in stubs], "info": self.info}
+        return {"u": self.u, "v": self.v, "roads": self.roads + self.tubes + self.pads, "villages": built, "farms": estates,
+                "stubs": [stub_road(s, self.big) for s in stubs], "info": self.info}
+
+    def _tunnels(self, p, y, ends, kind, curves):
+        """The road as the parts it is laid in: straight through the hills it would go far around."""
+        ds = float(np.hypot(*np.diff(p, axis=0).T).mean())
+        lead = LEAD * self.big
+        tubes = []  # (first, last point under COVER, the height at both)
+        for _ in range(6):
+            found = self._shortcut(p, y, tubes, ds, 1.0 if kind != CODE["local"] else 1.35)
+            done = None
+            for _, a, b in found[:6]:
+                way = self._curves(np.concatenate([p[:a + 1], p[b:]]), curves, 1.0)
+                if way is None:
+                    continue
+                step = float(np.hypot(*np.diff(way, axis=0).T).mean())
+                near = lambda q: int(np.argmin(np.hypot(*(way - q).T)))
+                old = [(near(p[i]), near(p[j]), yi, yj) for i, j, yi, yj in tubes]
+                ground = self._carved(way, near(p[a]), near(p[b]))
+                high = _under(way, ground, near(p[a]), near(p[b]), y[a], y[b])
+                if high is None or any(i <= high[1] and j >= high[0] for i, j, *_ in old):
+                    continue
+                high = sorted(old + [high])
+                new = self._heights(way, ends, kind, high)
+                if any((ground - new)[i:j + 1].min() < 0.75 * COVER for i, j, *_ in high) or (np.abs(np.diff(new)) / step).max() > 1.3 * KINDS[kind].steep:
+                    continue
+                cuts = np.maximum(new - np.maximum(self.height(way), LOWEST), 0.0)
+                if cuts.max() > 1.5 * FILL and cuts.max() > 1.2 * (y - self.height(p)).max():
+                    continue
+                done = way, new, high, step
+                break
+            if done is None:
+                break
+            self.info["tunnels"] = self.info.get("tunnels", 0) + 1
+            self.info["saved"] = round(self.info.get("saved", 0.0) + (len(p) * ds - len(done[0]) * done[3]) / 1000.0, 1)
+            p, y, tubes, ds = done
+        # Where it lies deep in the ground as it is.
+        deep = self.height(p) - y
+        label, count = ndimage.label(deep > COVER)
+        room = int((lead + 60.0 * self.big) / ds) + 1
+        for k in range(1, count + 1):
+            w = np.nonzero(label == k)[0]
+            a, b = int(w[0]), int(w[-1])
+            if deep[w].max() < CUTTING or (b - a) * ds < 100.0 or a < room or b > len(p) - 1 - room or any(a <= t[1] + 2 * room and b >= t[0] - 2 * room for t in tubes):
+                continue
+            if (self._carved(p, a, b) - y)[a:b + 1].min() < 0.75 * COVER:
+                continue
+            tubes = sorted(tubes + [(a, b, float(y[a]), float(y[b]))])
+            self.info["tunnels"] = self.info.get("tunnels", 0) + 1
+        q = np.ascontiguousarray(np.column_stack([p, y]))
+        if not tubes:
+            return [{"kind": kind, "p": q}]
+        s = np.arange(len(p)) * ds
+        cut = lambda a, b: np.ascontiguousarray(np.column_stack([np.interp(t, s, q[:, k]) for t in (np.linspace(a, b, max(int(np.ceil((b - a) / STEP)), 1) + 1),) for k in range(3)]))
+        out, at, shut = [], 0.0, False
+        for i, j, *_ in tubes:
+            a, b = s[i] - lead, s[j] + lead
+            out.append({"kind": kind, "p": cut(at, a), "tied": (shut, True), "shut": (shut, True)})
+            tube = cut(a, b)
+            out.append({"kind": kind, "p": tube, "tube": True})
+            self.info["tubeKm"] = round(self.info.get("tubeKm", 0.0) + (b - a) / 1000.0, 2)
+            at, shut = b, True
+            self._close(tube, 60.0)  # nothing else starts or ends beside it
+        out.append({"kind": kind, "p": cut(at, s[-1]), "tied": (True, False), "shut": (True, False)})
+        return out
+
+    def _carved(self, p, a, b):
+        """The ground at the points of a line; from a to b with the valleys the blocks dig into it for their rivers."""
+        g = np.array(self.height(p))
+        if self.waters is not None:
+            g[a:b + 1] += np.minimum(self.waters.around(p[a:b + 1, 0], p[a:b + 1, 1])[1], 0.0)
+        return g
+
+    def _close(self, p, reach):
+        """No road from here on within reach (m) of these points."""
+        w = int(np.ceil(reach * self.big / self.m))
+        for r, c in zip(*(np.rint(k).astype(int) for k in self.sample(p[:, 0], p[:, 1]))):
+            self.mult[max(r - w, 0):r + w + 1, max(c - w, 0):c + w + 1] = 0.0
+
+    def _shortcut(self, p, y, tubes, ds, harder):
+        """Where a straight tunnel saves the most: [(m saved, first point, last point)], the best first."""
+        factor, least, short, long, grade = TUNNEL
+        n, big = len(p), self.big
+        room = int((LEAD * big + 160.0) / ds) + 1  # to the road's ends and to other tunnels
+        s = np.arange(n) * ds
+        free = np.ones(n, dtype=bool)
+        free[:room], free[n - room:] = False, False
+        for i, j, *_ in tubes:
+            free[max(i - room, 0):j + room + 1] = False
+        found = []
+        for a in np.nonzero(free)[0][::2]:
+            b = np.arange(a + 12, min(n, a + int(4.0 * long * big / ds)), 2)
+            b = b[free[b]]
+            stop = [t[0] for t in tubes if t[0] > a]
+            if stop:
+                b = b[b < min(stop)]
+            d = np.hypot(p[b, 0] - p[a, 0], p[b, 1] - p[a, 1])
+            save = s[b] - s[a] - factor * harder * d
+            ok = (d > short * big) & (d < long * big) & (save > least * harder * big) & (np.abs(y[b] - y[a]) < grade * d)
+            found += [(float(k), int(a), int(t)) for k, t in zip(save[ok], b[ok])]
+        found.sort(key=lambda t: (-t[0], t[1], t[2]))
+        out = []
+        for k, a, b in found[:4000]:
+            if any(abs(a - i) + abs(b - j) < 12 for _, i, j in out):
+                continue
+            d = float(np.hypot(*(p[b] - p[a])))
+            t = np.linspace(0.0, 1.0, int(d / 30.0) + 2)[:, None]
+            line = p[a] + t * (p[b] - p[a])
+            deep = self.height(line) - (y[a] + t[:, 0] * (y[b] - y[a])) > COVER
+            if deep.mean() < 0.55 or (self.height(line) - (y[a] + t[:, 0] * (y[b] - y[a]))).min() < -10.0:
+                continue
+            i = np.nonzero(deep)[0]
+            if not deep[i[0]:i[-1] + 1].all():
+                continue
+            r, c = (np.clip(np.rint(k).astype(int), 0, self.n - 1) for k in self.sample(line[:, 0], line[:, 1]))
+            e = self.n // D.N
+            if (self.mult[r, c] <= 0.0).any() or np.isfinite(self.floor[r // e, c // e][i[0]:i[-1] + 1]).any():
+                continue
+            out.append((k, a, b))
+            if len(out) >= 6:
+                break
+        return out
 
     def _branches(self):
-        """The small roads of settle.branches(): each ends at a road that is there already."""
+        """The small roads of settle.branches(): each ends at a road that is there already. None crosses a highway or its lanes."""
+        for r in self.roads:
+            if CODE["motorway"] <= r["kind"] <= CODE["ring"]:
+                self._close(r["p"], 95.0)
         km = {"farm": self._ruled([r["line"] for r in self.civil.get("branches") or () if "line" in r]), "track": 0.0}
         lost = 0
         for r in self.civil.get("branches") or ():
@@ -588,7 +761,7 @@ class Laying:
             if len(stops) > 2 and stops[-2][0] > long - 5.0:
                 stops = stops[:-1]
             for (s0, k0), (s1, k1) in zip(stops[:-1], stops[1:]):
-                if s1 - s0 < 260.0:
+                if s1 - s0 < 260.0 or any(k is not None and self.roads[k]["kind"] >= CODE["motorway"] for k in (k0, k1)):
                     continue
                 s = np.linspace(s0, s1, max(int(round((s1 - s0) / STEP)), 4) + 1)
                 p = a + s[:, None] * t
@@ -633,21 +806,25 @@ class Laying:
 
     def _access(self, f) -> bool:
         """The road from an airfield's apron to the nearest road that can be reached."""
-        kind = int(bool(f["paved"]))
-        self.grade = KINDS[kind].grade
         s, c = airfields._frame(f)
         outwards = np.array([c, -s]) * f["side"]
-        edge = f["half"] + f["apron"][1]
-        a = np.array([f["x"], f["z"]]) + (edge - 1.0) * outwards
-        gate = a + outwards * (airfields.GROW * self.spacing + AIRFIELD * self.big + 3.0 * self.m)
+        a = np.array([f["x"], f["z"]]) + (f["half"] + f["apron"][1] - 1.0) * outwards
+        return self.spur(a, outwards, float(f["height"]), int(bool(f["paved"])), AIRFIELD * self.big + 3.0 * self.m)
+
+    def spur(self, a, outwards, height: float, kind: int, free: float, reach: float = ACCESS, keep: float = APRON) -> bool:
+        """A road from the edge of level ground (place a, at `height`; closed to roads for `free` m beyond) to the nearest road that can be reached."""
+        self.grade = KINDS[kind].grade
+        gate = a + outwards * (airfields.GROW * self.spacing + free)
         near = []
         for k, r in enumerate(self.roads):
+            if r["kind"] >= CODE["ramp"]:
+                continue
             q = r["p"]
             i, j = self.sample(q[:, 0], q[:, 1])
             d = np.hypot(q[:, 0] - gate[0], q[:, 1] - gate[1])
             d = np.where(np.minimum(np.minimum(i, j), self.n - 1 - np.maximum(i, j)) * self.m < 1.4 * STUB * self.big, np.inf, d)
             at = int(np.argmin(d))
-            if d[at] < ACCESS * self.big:
+            if d[at] < reach * self.big:
                 near.append((float(d[at]), k, at))
         cell = lambda p: (int(np.floor(-p[1] / (D.CELL * self.spacing))), int(np.floor(p[0] / (D.CELL * self.spacing))))
         for far, k, at in sorted(near)[:4]:
@@ -658,12 +835,25 @@ class Laying:
             p = self._curves(np.concatenate([[a], way]), kind, 1.0)
             if p is None:
                 continue
-            line = {"height": float(f["height"]), "slope": 0.0, "in": outwards, "keep": APRON * self.big}
+            line = {"height": height, "slope": 0.0, "in": outwards, "keep": keep * self.big}
             y = self._heights(p, [(a, (line, outwards), None), (b, None, (k, at))], kind)
             self.roads.append({"kind": kind, "p": np.column_stack([p, y])})
             self.info["km"] += float(np.hypot(*np.diff(p, axis=0).T).sum()) / 1000.0
             return True
         return False
+
+
+def _under(p, g, a, b, ya, yb):
+    """The points of a road's line between a and b that lie COVER m under the ground g, on the straight slope from height ya to yb: (first, last,
+    their heights), or None where they are not all in one."""
+    if b - a < 6:
+        return None
+    deep = g[a:b + 1] - np.linspace(ya, yb, b - a + 1) > COVER
+    i = np.nonzero(deep)[0]
+    if len(i) < 6 or not deep[i[0]:i[-1] + 1].all():
+        return None
+    at = lambda k: float(ya + (yb - ya) * k / (b - a))
+    return a + int(i[0]), a + int(i[-1]), at(i[0]), at(i[-1])
 
 
 def crossing(key, c: int, spacing: float, height) -> dict:
@@ -684,7 +874,29 @@ def crossing(key, c: int, spacing: float, height) -> dict:
 
 def stub_road(s: dict, big: float) -> dict:
     t = np.array([-1.0, 0.0, 1.0]) * STUB * big
-    return {"kind": 1, "p": np.column_stack([s["at"] + t[:, None] * s["in"], s["height"] + s["slope"] * t])}
+    return {"kind": CODE["motorway" if s.get("wide") else "main"], "p": np.column_stack([s["at"] + t[:, None] * s["in"], s["height"] + s["slope"] * t])}
+
+
+@njit(cache=True, nogil=True)
+def _closest(q, first, open_, x, z, rim, last):
+    """The point of the open roads nearest to (x, z) and how far it is; none less than rim samples from the border."""
+    best, at = np.inf, 0
+    for r in range(len(open_)):
+        if open_[r]:
+            for k in range(first[r], first[r + 1]):
+                d = (q[k, 0] - x) ** 2 + (q[k, 1] - z) ** 2
+                if d < best and min(q[k, 2], q[k, 3], last - q[k, 2], last - q[k, 3]) >= rim:
+                    best, at = d, k
+    return at, np.sqrt(best)
+
+
+@njit(cache=True, nogil=True)
+def _strike(open_, q, i0, j0):
+    """Closes the samples the points lie on."""
+    for k in range(len(q)):
+        i, j = int(np.rint(q[k, 2])) - i0, int(np.rint(q[k, 3])) - j0
+        if 0 <= i < open_.shape[0] and 0 <= j < open_.shape[1]:
+            open_[i, j] = False
 
 
 @njit(cache=True, nogil=True)
@@ -707,7 +919,7 @@ def _nearest(x, z, p):
 
 
 def needed(civil: dict) -> bool:
-    return bool(civil["roads"] or civil["gates"] or civil.get("branches") or civil.get("farms") or any(p["tier"] in villages.TIERS for p in civil["settlements"]))
+    return bool(civil["roads"] or civil["gates"] or civil.get("branches") or civil.get("farms") or civil.get("sites") or any(p["tier"] in villages.TIERS for p in civil["settlements"]))
 
 
 def surveyed(plans, civil: dict, u: int, v: int) -> list:
@@ -739,7 +951,7 @@ def tiles(civil: dict, u: int, v: int) -> set:
         return set()
     n = D.N // D.GROUND
     out = {(a, b) for a in airfields.tiles(u) for b in airfields.tiles(v)}
-    for axis, a, b, _, c in civil["gates"]:
+    for axis, a, b, _, c, *_ in civil["gates"]:
         for k in {(c - 2) // D.GROUND, (c + 2) // D.GROUND}:
             k = min(max(k, 0), n - 1)
             for side in (-1, 0):
@@ -761,8 +973,9 @@ def plan(layout, plans, civil: dict, fields: list, u: int, v: int) -> dict:
 # --- the ground --------------------------------------------------------------------------------------------------------
 
 @njit(cache=True, nogil=True)
-def _near(p, half, i0, j0, step, spacing, reach, far, lev, turn):
-    """Where this road is nearer than those before: far (m from the edge of its bed), lev (its height there), turn (how a cell lies to it)."""
+def _near(p, half, i0, j0, step, spacing, reach, far, lev, turn, shut0, shut1):
+    """Where this road is nearer than those before: far (m from the edge of its bed), lev (its height there), turn (how a cell lies to it).
+    shut0, shut1: nothing past its start, its end."""
     n, w = far.shape
     m = step * spacing
     x0, z1 = j0 * spacing, -i0 * spacing
@@ -780,7 +993,10 @@ def _near(p, half, i0, j0, step, spacing, reach, far, lev, turn):
             z = -(i0 + i * step) * spacing
             for j in range(c, d + 1):
                 x = (j0 + j * step) * spacing
-                t = min(max(((x - ax) * ux + (z - az) * uz) / q, 0.0), 1.0)
+                t = ((x - ax) * ux + (z - az) * uz) / q
+                if (shut0 and k == 0 and t < 0.0) or (shut1 and k == len(p) - 2 and t > 1.0):
+                    continue
+                t = min(max(t, 0.0), 1.0)
                 ex, ez = x - ax - t * ux, z - az - t * uz
                 e = np.sqrt(ex * ex + ez * ez)
                 if e <= reach and e - half < far[i, j]:
@@ -791,7 +1007,7 @@ def _near(p, half, i0, j0, step, spacing, reach, far, lev, turn):
 
 
 @njit(cache=True, nogil=True)
-def _bed(h, level, far, lev, turn, m, banks, steeper, bank):
+def _bed(h, level, near, far, lev, turn, m, banks, steeper, bank):
     changed = False
     before = h.copy()
     room = max(int(ROOM / m + 0.5), 1)
@@ -802,6 +1018,8 @@ def _bed(h, level, far, lev, turn, m, banks, steeper, bank):
             old, water, painted = float(h[i, j]), max(float(level[i, j]), 0.0), level[i, j] > 0.0
             if old <= water:
                 continue
+            if not near[i, j]:
+                water, painted = 0.0, False
             out = far[i, j] - m * turn[i, j]  # every corner of a cell the pavement touches lies on the bed
             new = lev[i, j]
             if out > 0.0:
@@ -841,6 +1059,20 @@ def _bed(h, level, far, lev, turn, m, banks, steeper, bank):
     return changed
 
 
+def beds(roads: list, big: float):
+    """The roads that have a bed of their own, and of a tunnel the two ends outside the hill."""
+    for r in roads:
+        if r.get("tube"):
+            p = r["p"]
+            s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(p[:, :2], axis=0).T))]
+            at = lambda t: np.column_stack([np.interp(t, s, p[:, k]) for k in range(3)])
+            lead = min(LEAD * big, 0.4 * s[-1])
+            yield {"kind": r["kind"], "p": np.ascontiguousarray(at(np.linspace(0.0, lead, 4))), "shut": (True, True)}
+            yield {"kind": r["kind"], "p": np.ascontiguousarray(at(np.linspace(s[-1] - lead, s[-1], 4))), "shut": (True, True)}
+        elif r["kind"] != CODE["ramp"]:
+            yield r
+
+
 def shape(roads: list, h: np.ndarray, level: np.ndarray, i0: float, j0: float, step: float, spacing: float) -> np.ndarray:
     """h with the roads' beds: h[a, b] is the height (final m) at native px (i0 + a * step, j0 + b * step), each sample after the road nearest to
     it. level: of the water, which goes on under its banks (0: the sea). h itself when nothing changes."""
@@ -849,28 +1081,54 @@ def shape(roads: list, h: np.ndarray, level: np.ndarray, i0: float, j0: float, s
     size = (h.shape[0] - 1) * step * spacing
     x0, z1 = j0 * spacing, -i0 * spacing
     far = None
-    for r in roads:
+    for r in beds(roads, big):
         p = r["p"]
-        a, b = p.min(0) - reach, p.max(0) + reach
+        half = r.get("half") or KINDS[r["kind"]].half + SHOULDER
+        a, b = p.min(0) - reach - half, p.max(0) + reach + half
         if b[0] < x0 or a[0] > x0 + size or b[1] < z1 - size or a[1] > z1:
             continue
         if far is None:
             far, lev, turn = np.full(h.shape, np.inf), np.zeros(h.shape), np.zeros(h.shape)
-        _near(p, KINDS[r["kind"]].half + SHOULDER, float(i0), float(j0), step, spacing, reach, far, lev, turn)
+        _near(p, half, float(i0), float(j0), step, spacing, reach + r.get("half", 0.0), far, lev, turn, *r.get("shut", (False, False)))
     if far is None or not np.isfinite(far).any():
         return h
     out = np.array(h, dtype=np.float32)
-    return out if _bed(out, level, far, lev - DEEP, turn, step * spacing, BANKS * big, STEEPER * big, BANK) else h
+    near = riverside(h, level, step * spacing, big)
+    return out if _bed(out, level, near, far, lev - DEEP, turn, step * spacing, BANKS * big, STEEPER * big, BANK) else h
+
+
+def riverside(h: np.ndarray, level: np.ndarray, m: float, big: float) -> np.ndarray:
+    """The samples (m apart) near enough to water for its level to count."""
+    r = int(np.ceil(RIVERSIDE * big / m))
+    near = ndimage.maximum_filter1d(ndimage.maximum_filter1d((h < level).astype(np.uint8), 2 * r + 1, axis=0), 2 * r + 1, axis=1) > 0
+    # There may be water across the edge: a level that is a river's, not only the one under all dry ground.
+    rim = np.ones(h.shape, dtype=bool)
+    rim[r:-r, r:-r] = False
+    return near | (rim & (level > 0.0) & (level < h - valleys.LAND_MARGIN - 0.2))
+
+
+def dry_out(before: np.ndarray, after: np.ndarray, levels: np.ndarray | None, low: np.ndarray | None = None) -> np.ndarray | None:
+    """The water's levels under ground that was dry and is now cut below them, or nearly: they go down with it. low: the lowest of the new ground
+    around each sample. `levels` itself when nothing changes."""
+    if levels is None or after is before:
+        return levels
+    low = after if low is None else low
+    cut = (low < levels + 0.9) & (before > levels) & (after < before) & (levels > 0.0)
+    if not cut.any():
+        return levels
+    out = np.array(levels, dtype=np.float32)
+    out[cut] = np.maximum(low[cut] - valleys.LAND_MARGIN, 0.0)
+    return out
 
 
 def places(roads: list, spacing: float) -> set:
     """The blocks whose ground the roads may change."""
     out = set()
-    reach = REACH * larger(spacing)
     for r in roads:
         p = np.concatenate([r["p"][:, :2], 0.5 * (r["p"][1:, :2] + r["p"][:-1, :2])])
-        for dx in (-reach, reach):
-            for dz in (-reach, reach):
+        reach = REACH * larger(spacing) + r.get("half", 0.0)
+        for dx in (-reach, 0.0, reach):
+            for dz in (-reach, 0.0, reach):
                 bi, bj = np.floor(((-p[:, 1] - dz) / spacing + SIDE // 2) / SIDE), np.floor(((p[:, 0] + dx) / spacing + SIDE // 2) / SIDE)
                 out.update(zip(bi.astype(int).tolist(), bj.astype(int).tolist()))
     return out
@@ -882,12 +1140,14 @@ MAGIC = b"SP2R"
 
 
 def pack(plan_: dict) -> bytes:
-    """MAGIC, int32 version, u, v, roads, stubs; per road int32 kind, points and float64 x, z of the first; then float32 x, z (from the first
-    point) and height of each."""
+    """MAGIC, int32 version, u, v, roads, stubs; per road int32 kind (with TUBE and SHUT), points, float64 x, z of the first and half the width of a pad;
+    then float32 x, z (from the first point) and height of each."""
     out = [MAGIC, struct.pack("<5i", VERSION, plan_["u"], plan_["v"], len(plan_["roads"]), len(plan_["stubs"]))]
     for r in plan_["roads"] + plan_["stubs"]:
         p = r["p"]
-        out.append(struct.pack("<2i2d", r["kind"], len(p), p[0, 0], p[0, 1]))
+        shut = r.get("shut", (False, False))
+        flags = (TUBE if r.get("tube") else 0) + sum(f for f, on in zip(SHUT, shut) if on)
+        out.append(struct.pack("<2i3d", r["kind"] + flags, len(p), p[0, 0], p[0, 1], r.get("half", 0.0)))
         out.append((p - (p[0, 0], p[0, 1], 0.0)).astype("<f4").tobytes())
     return b"".join(out)
 
@@ -898,11 +1158,18 @@ def unpack(data: bytes) -> dict:
         raise ValueError("not a file of roads")
     at, roads = 24, []
     for _ in range(n + stubs):
-        kind, points, x, z = struct.unpack_from("<2i2d", data, at)
-        at += 24
+        kind, points, x, z, half = struct.unpack_from("<2i3d", data, at)
+        at += 32
         p = np.frombuffer(data, "<f4", 3 * points, at).reshape(-1, 3).astype(np.float64) + (x, z, 0.0)
         at += 12 * points
-        roads.append({"kind": kind, "p": np.ascontiguousarray(p)})
+        r = {"kind": kind % TUBE, "p": np.ascontiguousarray(p)}
+        if kind & TUBE:
+            r["tube"] = True
+        if kind >= SHUT[0]:
+            r["shut"] = tuple(bool(kind & f) for f in SHUT)
+        if half:
+            r["half"] = half
+        roads.append(r)
     for r in roads[n:]:
         r["stub"] = True  # part of a road that is in the list too
     return {"u": u, "v": v, "roads": roads[:n], "stubs": roads[n:]}

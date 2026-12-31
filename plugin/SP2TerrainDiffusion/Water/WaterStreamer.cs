@@ -217,6 +217,19 @@ namespace SP2TerrainDiffusion.Water
             return mask.Overlaps(x0 - margin, z0 - margin, size + 2f * margin);
         }
 
+        // Their files on the disk are others now.
+        public void Again(IEnumerable<Vector2Int> blocks, IEnumerable<Vector2Int> fine)
+        {
+            foreach (Vector2Int k in blocks)
+                if (entries.ContainsKey(Key(k.x, k.y))) Remove(Key(k.x, k.y));
+            foreach (Vector2Int k in fine)
+                if (units.TryGetValue(Key(k.x, k.y), out Unit u))
+                {
+                    FreeQuad(u.Water);
+                    units.Remove(Key(k.x, k.y));
+                }
+        }
+
         private void Select(Vector2 camera, float now)
         {
             float radius = TdConfig.WaterRadiusKm.Value * 1000f;

@@ -15,8 +15,9 @@ import numpy as np
 from .. import drainage as D, maptiles
 from . import cities, links, settle
 
-VERSION = 4  # goes up when a rule changes: the plans are made again, the ground stays
+VERSION = 5  # goes up when a rule changes: the plans are made again, the ground stays
 FIRST = D.region_start(0) // links.SQUARE  # first square of region 0
+LARGE = 45000.0  # people of two cities (geometric mean) whose road has two lanes each way
 UNIT = 48  # squares in a unit of the coarse map
 FAR = 2 * links.LONGEST + links.DETOUR + cities.PAD  # squares around a region that its city roads depend on
 
@@ -28,6 +29,7 @@ class Options:
     roads: float = 1.0
     villages: float = 1.0
     farms: float = 1.0
+    industry: float = 1.0
 
     @staticmethod
     def from_json(o) -> "Options":
@@ -39,7 +41,7 @@ class Options:
             except (TypeError, ValueError):
                 return 1.0
             return min(max(x, 0.0), 2.0) if x == x else 1.0
-        return Options(f("airports"), f("roads"), f("villages"), f("farms"))
+        return Options(f("airports"), f("roads"), f("villages"), f("farms"), f("industry"))
 
 
 class Store:
@@ -47,7 +49,7 @@ class Store:
 
     def __init__(self, world_folder: Path, digest: str, options: Options):
         self.options = options
-        text = f"{VERSION}|{digest}|{options.airports:g}|{options.roads:g}|{options.villages:g}|{options.farms:g}"
+        text = f"{VERSION}|{digest}|{options.airports:g}|{options.roads:g}|{options.villages:g}|{options.farms:g}|{options.industry:g}"
         root = Path(world_folder) / "civ"
         self.folder = root / hashlib.sha1(text.encode()).hexdigest()[:16]
         if root.exists():
@@ -159,9 +161,11 @@ class Store:
             home = lambda s: ((s[0] - FIRST) // links.PER_REGION, (s[1] - FIRST) // links.PER_REGION) == (u, v)
             near = lambda a, b: all(min(a[k], b[k]) - links.DETOUR < f + links.PER_REGION and max(a[k], b[k]) + links.DETOUR >= f
                                     for k, f in enumerate((FIRST + u * links.PER_REGION, FIRST + v * links.PER_REGION)))
-            passages = []
+            passages, large = [], set()
+            people = {(si, sj): settle.city_people(w.layout.seed, si, sj, score) for si, sj, score in found}
             for way in self._routes(w, coarse, i0, j0, found, near):
                 last = None  # the end of the stretch inside this region
+                before = len(passages)
                 for k, s in enumerate(way):
                     if not home(s):
                         continue
@@ -173,13 +177,15 @@ class Store:
                         passages.append((last, ("city", *s)))
                     elif not home(way[k + 1]):
                         passages.append((last, ("gate", links.crossing(s, way[k + 1], FIRST))))
+                if (people.get(tuple(way[0]), 0) * people.get(tuple(way[-1]), 0)) ** 0.5 >= LARGE:
+                    large.update(passages[before:])
             passages = [p for p in dict.fromkeys(passages) if p[0] != p[1]]
             keys = {e[1] for p in passages for e in p if e[0] == "gate"}
             gates, country = links.gates_of(w.plans, w.hydro, w.layout, u, v, keys) if min(self.options.roads, self.options.villages) > 0.0 else ({}, [])
             at = np.arange(D.N) * D.CELL + 4.0
             fi, fj = ((D.region_start(k) * D.CELL + at) / 256.0 - 0.5 for k in (u, v))
             climate = maptiles.climate_at(w, *np.meshgrid(fi, fj, indexing="ij"))
-            p = settle.Region(w.layout, self.options, u, v, plan, climate, found, passages, gates, country).make()
+            p = settle.Region(w.layout, self.options, u, v, plan, climate, found, passages, gates, country, large).make()
             p["info"]["seconds"] = round(time.perf_counter() - t, 2)
             tmp = self.path(u, v).with_suffix(".tmp")
             tmp.write_text(json.dumps(p, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
