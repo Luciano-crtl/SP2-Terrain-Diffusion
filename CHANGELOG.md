@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.10.0
+
+New
+- Villages and cities: houses, blocks, towers up to 26 floors, factories, squares, parks and yards, with pavements, street lamps, power lines and chimney smoke. Styles follow the climate. At night windows go dark one by one.
+- Farmland: 17 crops, pastures with cattle, farms and dirt roads, placed by soil, climate and water.
+- Places outside the towns: nuclear, coal, solar, wind and hydroelectric power stations (dams with a flooded valley), refineries, container ports, open-pit mines, oil fields, observatories, lighthouses, lookout towers, masts, petrol stations and power lines.
+- Motorways with interchanges, roundabouts and tunnels.
+- Freight railways from mines, plants and farming villages to the ports, with bridges, tunnels, level crossings and yards.
+- World settings: Villages, Farms and Railways sliders (0 = none). The flight panel has switches for buildings, lights, smoke and farms.
+
+Fixed
+- Water no longer shows on fields beside rivers or as blue patches on distant mountains.
+- Waves are calm in rivers and shallow water, and shallow sea has its lighter colour.
+
+Your worlds stay: the terrain is not generated again. Roads, towns and the ground under them are planned anew in the background, about 2 minutes for each region (123 km), the first time you fly there.
+
+Known limits
+- No people, cars, trains or other traffic yet.
+- With TerrainSR on, towns and ports cost more frames. The Low and Medium presets help.
+- Some roads and railways run on long viaducts.
+
 ## 0.9.2.1
 
 - Airports: trees no longer hide the runway. Every tree stays under the surfaces real airports keep free (approach, take-off and sides), by its own height, the ground under it and the kind of airport, with a safety margin.
