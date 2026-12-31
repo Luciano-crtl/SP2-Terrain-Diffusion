@@ -147,6 +147,7 @@ namespace SP2TerrainDiffusion.Ground
                 streamer.Tick(camera, CameraHeight(), AircraftPosition());
                 Civil.Airports.Tick(streamer, camera);
                 Civil.Roads.Tick(streamer, camera, AircraftPosition());
+                Civil.Houses.Tick(streamer, camera, AircraftPosition());
             }
             if (water != null && haveCamera)
             {
@@ -594,6 +595,7 @@ namespace SP2TerrainDiffusion.Ground
                 testLake = false;
             }
             if (streamer != null) n += streamer.Dispose();
+            Civil.Houses.Clear();
             Civil.Roads.Clear();
             Civil.Airports.Clear();
             Civil.Airfields.Clear();

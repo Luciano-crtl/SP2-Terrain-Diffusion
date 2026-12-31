@@ -374,6 +374,8 @@ namespace SP2TerrainDiffusion.Ui
             Live("Airports", () => Civil.Airports.Status);
             builder.Toggle("Roads", "Roads between towns and villages, on the ground levelled for them.", TdConfig.RoadsEnabled.Value, x => TdConfig.RoadsEnabled.Value = x);
             Live("Roads", () => Civil.Roads.Status);
+            builder.Toggle("Buildings", "Houses and other buildings of the villages and cities.", TdConfig.BuildingsEnabled.Value, x => TdConfig.BuildingsEnabled.Value = x);
+            Live("Buildings", () => Civil.Houses.Status);
         }
 
         private void BuildPieces()

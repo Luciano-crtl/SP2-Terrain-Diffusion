@@ -90,6 +90,7 @@ namespace SP2TerrainDiffusion.WorldMap
                 status = "Over the game's own islands only \"in the air\" works";
                 return;
             }
+            if (how == Kind.Ground) Civil.Houses.StepOut(ref toX, ref toZ);
             x = toX;
             z = toZ;
             kind = how;

@@ -40,12 +40,22 @@ namespace SP2TerrainDiffusion.Civil
             public House[] Houses;
         }
 
+        // The buildings of one square of the world: what Houses shows and drops together.
+        public sealed class Square
+        {
+            public const float Size = 240f;
+            public float X, Y, Z;        // its middle, the mean of the planned floors
+            public House[] Houses;
+            public Place[] Places;       // of each
+        }
+
         private static readonly string[] Functions = { "farming", "logging", "fishing", "mining", "quarrying", "trade", "roadside" };
         private const int Version = 4, Columns = 12;
         private const float Cell = 64f, Margin = 40f;    // m: Distance() looks that far
         public const float Far = Margin;
 
         public readonly List<Place> Places;
+        public readonly List<Square> Squares = new List<Square>();
         public readonly int Count;
         private readonly House[] all;
         private readonly Dictionary<long, List<int>> cells = new Dictionary<long, List<int>>();
@@ -66,6 +76,25 @@ namespace SP2TerrainDiffusion.Civil
                     if (!cells.TryGetValue(Key(a, b), out List<int> here)) cells[Key(a, b)] = here = new List<int>(8);
                     here.Add(k);
                 }
+            }
+            Dictionary<long, List<KeyValuePair<House, Place>>> squares = new Dictionary<long, List<KeyValuePair<House, Place>>>();
+            foreach (Place p in places)
+                foreach (House h in p.Houses)
+                {
+                    long key = Key((int)Math.Floor(h.X / Square.Size), (int)Math.Floor(h.Z / Square.Size));
+                    if (!squares.TryGetValue(key, out List<KeyValuePair<House, Place>> here)) squares[key] = here = new List<KeyValuePair<House, Place>>();
+                    here.Add(new KeyValuePair<House, Place>(h, p));
+                }
+            foreach (KeyValuePair<long, List<KeyValuePair<House, Place>>> s in squares)
+            {
+                Square q = new Square { X = ((int)(s.Key >> 32) + 0.5f) * Square.Size, Z = ((int)s.Key + 0.5f) * Square.Size, Houses = new House[s.Value.Count], Places = new Place[s.Value.Count] };
+                for (int k = 0; k < q.Houses.Length; k++)
+                {
+                    q.Houses[k] = s.Value[k].Key;
+                    q.Places[k] = s.Value[k].Value;
+                    q.Y += q.Houses[k].Floor / q.Houses.Length;
+                }
+                Squares.Add(q);
             }
         }
 
