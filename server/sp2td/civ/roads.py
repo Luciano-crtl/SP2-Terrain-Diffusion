@@ -18,17 +18,20 @@ from scipy import ndimage
 from .. import drainage as D
 from ..blocks import BLOCK as SIDE
 from ..fastnoise import njit
-from . import airfields, villages
+from . import airfields, farms, villages
 
-VERSION = 6  # goes up when a rule changes: the roads are laid again and only the ground under them changes
+VERSION = 7  # goes up when a rule changes: the roads are laid again and only the ground under them changes
 
 # half: of the pavement, m; grade: wanted at most; steep: where it saves deep cuts (more only where the two ends leave no choice); smooth: m,
 # of the curves; bend: radius at least, m
 Kind = namedtuple("Kind", "name half grade steep smooth bend")
 KINDS = (Kind("local", 2.5, 0.12, 0.16, 60.0, 45.0), Kind("main", 4.0, 0.08, 0.12, 90.0, 80.0),
          Kind("street", 2.5, 0.12, 0.16, 60.0, 45.0),  # of a village (villages.py)
-         Kind("avenue", 4.0, 0.12, 0.14, 60.0, 45.0))  # of a city (cityplan.py)
-CODE = {"local": 0, "main": 1, "street": 2, "avenue": 3}
+         Kind("avenue", 4.0, 0.12, 0.14, 60.0, 45.0),  # of a city (cityplan.py)
+         Kind("farm", 2.2, 0.13, 0.18, 55.0, 40.0),  # a branch into the country (settle.branches)
+         Kind("second", 3.0, 0.12, 0.16, 60.0, 45.0),  # a local road from a town to the main ones: asphalt too
+         Kind("track", 1.7, 0.14, 0.20, 45.0, 30.0))  # the last branches
+CODE = {"local": 0, "main": 1, "street": 2, "avenue": 3, "farm": 4, "second": 5, "track": 6}
 STEP = 20.0  # m between a road's points
 STUB = 300.0  # m of straight road at each side of a border (longer in worlds of larger scale; so are the next ones)
 SMOOTH_Z = 80.0  # m, of the heights
@@ -508,14 +511,112 @@ class Laying:
             self.info["straight"] += int(straight)
             self.info["steep"] += int(rise > 1.3 * KINDS[kind].steep)
             self.info["cut"] = max(self.info["cut"], round(deep, 1))
-            self.roads.append({"kind": kind, "p": np.column_stack([p, y])})
+            self.roads.append({"kind": kind, "p": np.column_stack([p, y]), "paved": bool(r.get("paved"))})
             self.info["km"] += float(np.hypot(*np.diff(p, axis=0).T).sum()) / 1000.0
         for f in self.fields:
             if not self._access(f):
                 self.info["cutOff"] = self.info.get("cutOff", 0) + 1
         built = villages.lay(self, self.plan, self.vertical, _nearest)
-        return {"u": self.u, "v": self.v, "roads": self.roads, "villages": built, "stubs": [stub_road(s, self.big) for s in stubs], "info": self.info}
+        self._branches()
+        estates = farms.lay(self, built)
+        for r in self.roads:
+            if r.pop("paved", False) and r["kind"] == CODE["local"]:
+                r["kind"] = CODE["second"]
+        return {"u": self.u, "v": self.v, "roads": self.roads, "villages": built, "farms": estates, "stubs": [stub_road(s, self.big) for s in stubs], "info": self.info}
 
+    def _branches(self):
+        """The small roads of settle.branches(): each ends at a road that is there already."""
+        km = {"farm": self._ruled([r["line"] for r in self.civil.get("branches") or () if "line" in r]), "track": 0.0}
+        lost = 0
+        for r in self.civil.get("branches") or ():
+            if "line" in r:
+                continue
+            cells, kind = [tuple(c) for c in r["cells"]], CODE[r["kind"]]
+            a = self.middle(cells[0])
+            end, _, meet = self._end(cells[-1], {})
+            p = None
+            if meet is not None:
+                self.grade = KINDS[kind].grade
+                for near, steep, smooth in TRIES[:2]:
+                    way = self._route(cells, a, end, meet[0], min(near, 700.0), steep)
+                    p = None if way is None else self._curves(way, kind, smooth)
+                    if p is not None:
+                        break
+            if p is None:
+                lost += 1
+                continue
+            p = self._beside(p, self.roads[meet[0]]["p"], True)
+            y = self._heights(p, [(p[0], None, None), (p[-1], None, meet)], kind)
+            self.roads.append({"kind": kind, "p": np.ascontiguousarray(np.column_stack([p, y]))})
+            self.cells.update(cells)
+            km[r["kind"]] += float(np.hypot(*np.diff(p, axis=0).T).sum()) / 1000.0
+        self.info["branchKm"], self.info["trackKm"], self.info["branchesLost"] = round(km["farm"], 1), round(km["track"], 1), lost
+
+    def _ruled(self, lines) -> float:
+        """The straight roads of the plains (x, z of both ends): each goes from one road it crosses to the next, and what cannot be reached is left out. Returns km."""
+        if not lines:
+            return 0.0
+        kind, first = CODE["farm"], len(self.roads)
+        self.grade = KINDS[kind].grade
+        streets = [r["p"][:, :2] for r in self.roads if r["kind"] in (CODE["street"], CODE["avenue"])]
+        streets = np.concatenate(streets) if streets else np.zeros((0, 2))
+        joined = []  # the roads each of them meets
+        for x0, z0, x1, z1 in lines:
+            a, b = np.array([x0, z0]), np.array([x1, z1])
+            long = float(np.hypot(*(b - a)))
+            t = (b - a) / long
+            side = np.array([t[1], -t[0]])
+            cuts, close = [], np.zeros(int(long / STEP) + 1, dtype=bool)
+            for k, r in enumerate(self.roads):
+                q = r["p"][:, :2] - a
+                u, v = q @ t, q @ side
+                near = (np.abs(v) < 60.0) & (u > -60.0) & (u < long + 60.0)
+                if not near.any():
+                    continue
+                if k < first:
+                    close[np.clip((u[near] / STEP).astype(int), 0, len(close) - 1)] = True
+                w = np.nonzero((v[:-1] <= 0.0) != (v[1:] <= 0.0))[0]
+                at = u[w] + (u[w + 1] - u[w]) * v[w] / (v[w] - v[w + 1])
+                cuts += [(float(s), k) for s in at if -1.0 <= s <= long + 1.0]
+                for e in (0, -1):  # it ends on this one
+                    if abs(v[e]) < 1.0 and -1.0 <= u[e] <= long + 1.0:
+                        cuts.append((float(u[e]), k))
+            cuts.sort()
+            stops = [(0.0, None)] + [c for n, c in enumerate(cuts) if not n or c[0] - cuts[n - 1][0] > 5.0] + [(long, None)]
+            if len(stops) > 2 and stops[1][0] < 5.0:
+                stops = stops[1:]
+            if len(stops) > 2 and stops[-2][0] > long - 5.0:
+                stops = stops[:-1]
+            for (s0, k0), (s1, k1) in zip(stops[:-1], stops[1:]):
+                if s1 - s0 < 260.0:
+                    continue
+                s = np.linspace(s0, s1, max(int(round((s1 - s0) / STEP)), 4) + 1)
+                p = a + s[:, None] * t
+                inner = (s > s0 + 160.0) & (s < s1 - 160.0)
+                i, j = (np.clip(np.rint(q).astype(int), 0, self.n - 1) for q in self.sample(p[:, 0], p[:, 1]))
+                if (self.mult[i, j][inner] <= 0.0).any() or close[np.clip((s[inner] / STEP).astype(int), 0, len(close) - 1)].any():
+                    continue
+                if len(streets) and np.hypot(streets[:, 0, None] - p[None, ::3, 0], streets[:, 1, None] - p[None, ::3, 1]).min() < 110.0:
+                    continue
+                p = np.ascontiguousarray(p)
+                y = self._heights(p, [(p[0], None, None if k0 is None else (k0, 0)), (p[-1], None, None if k1 is None else (k1, 0))], kind)
+                if np.abs(np.diff(y)).max() / (s[1] - s[0]) > 1.3 * KINDS[kind].steep or np.abs(y - np.maximum(self.height(p), LOWEST)).max() > 14.0:
+                    continue
+                self.roads.append({"kind": kind, "p": np.ascontiguousarray(np.column_stack([p, y])), "ruled": True})
+                joined.append([k for k in (k0, k1) if k is not None])
+        # Which of them lead to the rest of the roads.
+        reached = set(range(first))
+        while True:
+            more = {first + n for n, ks in enumerate(joined) if first + n not in reached and any(k in reached for k in ks)}
+            more |= {k for n, ks in enumerate(joined) if first + n in reached for k in ks if k not in reached}
+            if not more:
+                break
+            reached |= more
+        self.roads[first:] = [r for n, r in enumerate(self.roads[first:]) if first + n in reached]
+        for r in self.roads[first:]:
+            p = r["p"][::3]
+            self.cells.update(zip(np.floor(-p[:, 1] / (D.CELL * self.spacing)).astype(int).tolist(), np.floor(p[:, 0] / (D.CELL * self.spacing)).astype(int).tolist()))
+        return float(sum(np.hypot(*np.diff(r["p"][:, :2], axis=0).T).sum() for r in self.roads[first:])) / 1000.0
 
     def _beside(self, p, other, back):
         """p without the part before its end (back: its last point, else the first) that runs along the road it meets: it ends where the two part."""
@@ -606,7 +707,7 @@ def _nearest(x, z, p):
 
 
 def needed(civil: dict) -> bool:
-    return bool(civil["roads"] or civil["gates"] or any(p["tier"] in villages.TIERS for p in civil["settlements"]))
+    return bool(civil["roads"] or civil["gates"] or civil.get("branches") or civil.get("farms") or any(p["tier"] in villages.TIERS for p in civil["settlements"]))
 
 
 def surveyed(plans, civil: dict, u: int, v: int) -> list:
@@ -648,7 +749,7 @@ def tiles(civil: dict, u: int, v: int) -> set:
 
 def plan(layout, plans, civil: dict, fields: list, u: int, v: int) -> dict:
     if not needed(civil):
-        return {"u": u, "v": v, "roads": [], "stubs": [], "villages": [], "info": {"straight": 0, "steep": 0, "km": 0.0, "cut": 0.0}}
+        return {"u": u, "v": v, "roads": [], "stubs": [], "villages": [], "farms": [], "info": {"straight": 0, "steep": 0, "km": 0.0, "cut": 0.0}}
     ground, around = survey(plans, u, v, layout.s.vertical_exaggeration, tiles(civil, u, v))
     if ground is None:
         raise RuntimeError(f"roads of region ({u},{v}): its survey is missing")

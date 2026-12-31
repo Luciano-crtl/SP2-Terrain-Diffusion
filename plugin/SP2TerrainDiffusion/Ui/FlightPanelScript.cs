@@ -376,6 +376,8 @@ namespace SP2TerrainDiffusion.Ui
             Live("Roads", () => Civil.Roads.Status);
             builder.Toggle("Buildings", "Houses and other buildings of the villages and cities.", TdConfig.BuildingsEnabled.Value, x => TdConfig.BuildingsEnabled.Value = x);
             Live("Buildings", () => Civil.Houses.Status);
+            builder.Toggle("Farms", "Fields, vineyards, orchards and pastures. Their dirt roads and farmhouses are among the roads and buildings.", TdConfig.FarmsEnabled.Value, x => TdConfig.FarmsEnabled.Value = x);
+            Live("Farms", () => Civil.Fields.Status);
         }
 
         private void BuildPieces()

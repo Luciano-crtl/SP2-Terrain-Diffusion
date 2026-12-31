@@ -289,7 +289,21 @@ namespace SP2TerrainDiffusion.Ground
             return float.NaN;
         }
 
-        // Tiles with an airfield or a road are drawn closer to their heights, or the ground would stand through the pavement far away.
+        public const int NotDrawn = int.MaxValue;
+
+        // The level of the tile on screen at (x, z), NotDrawn where it is coarser than 30 m.
+        public int DrawnLevel(float x, float z)
+        {
+            float q = Q / BlockTerrain.Spacing;
+            for (int l = finest; l <= 0; l++)
+            {
+                int nq = new Node(l, 0, 0).NQ;
+                if (shown.ContainsKey(new Node(l, Mathf.FloorToInt((-z * q + HalfQ) / nq), Mathf.FloorToInt((x * q + HalfQ) / nq)))) return l;
+            }
+            return NotDrawn;
+        }
+
+        // Tiles with an airfield, a road or a field are drawn closer to their heights, or the ground would stand through the pavement far away.
         public void Sharpen()
         {
             foreach (Tile t in shown.Values) Sharpen(t);
@@ -300,6 +314,7 @@ namespace SP2TerrainDiffusion.Ground
             if (t.Key.L > 0) return;
             float error = t.PixelError;
             if (TdConfig.RoadsEnabled.Value && Civil.Roads.Touches(t.Key.XMin, t.Key.ZMin, t.Key.Size)) error = Mathf.Min(TdConfig.RoadPixelError.Value, error);
+            else if (Civil.Farms.Shown.Touches(t.Key.XMin, t.Key.ZMin, t.Key.Size)) error = Mathf.Min(TdConfig.RoadPixelError.Value, error);
             if (Civil.Airfields.Touches(t.Key.XMin, t.Key.ZMin, t.Key.Size)) error = Mathf.Min(TdConfig.AirportPixelError.Value, error);
             if (t.Terrain.heightmapPixelError != error) t.Terrain.heightmapPixelError = error;
         }
@@ -625,7 +640,7 @@ namespace SP2TerrainDiffusion.Ground
             int row0 = u * FineStore.Unit * Q - HalfQ, col0 = v * FineStore.Unit * Q - HalfQ;
             double m = BlockTerrain.Spacing / (double)Q;
             r = RiverDetail.Make(unit, FineStore.Samples, rivers, (n.Row0Q - row0) / FineQ, (n.Col0Q - col0) / FineQ, FineQ / n.StepQ,
-                                 BlockTerrain.Spacing / FineStore.Sub, col0 * m, -row0 * m, Civil.Roads.Net);
+                                 BlockTerrain.Spacing / FineStore.Sub, col0 * m, -row0 * m, Civil.Roads.Net, Civil.Farms.Shown);
             details[n] = r;
             return r;
         }
@@ -701,7 +716,6 @@ namespace SP2TerrainDiffusion.Ground
             }
         }
 
-        // Roads came: the finest river ground made without them is rough where they lie.
         // The ground's colours where other airfields hold the woods low now.
         public void Repaint(Civil.Airfields.Field[] fields)
         {
@@ -712,9 +726,21 @@ namespace SP2TerrainDiffusion.Ground
             }));
         }
 
-        public void RoadsChanged()
+        // Fields came or went: their colours, and the finest ground around rivers, level under them.
+        public void FarmsChanged(Civil.Farms old, Civil.Farms now)
         {
-            List<Node> old = details.Keys.Where(n => Civil.Roads.Touches(n.XMin, n.ZMin, n.Size)).ToList();
+            Func<Node, bool> on = n => old.Touches(n.XMin, n.ZMin, n.Size) != now.Touches(n.XMin, n.ZMin, n.Size) || old.Count != now.Count && now.Touches(n.XMin, n.ZMin, n.Size);
+            Flatten(n => on(n));
+            Redraw(n => n.L <= 2 && on(n));
+            Sharpen();
+        }
+
+        // Roads came: the finest river ground made without them is rough where they lie.
+        public void RoadsChanged() => Flatten(n => Civil.Roads.Touches(n.XMin, n.ZMin, n.Size));
+
+        private void Flatten(Func<Node, bool> where)
+        {
+            List<Node> old = details.Keys.Where(where).ToList();
             if (old.Count == 0) return;
             foreach (Node n in old) details.TryRemove(n, out _);   // not recycled: a worker may read it
             HashSet<Node> which = new HashSet<Node>(old);

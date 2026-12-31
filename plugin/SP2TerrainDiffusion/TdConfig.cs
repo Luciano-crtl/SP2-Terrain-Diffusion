@@ -104,6 +104,10 @@ namespace SP2TerrainDiffusion
         public static ConfigEntry<bool> BuildingsEnabled;
         public static ConfigEntry<float> BuildingsKm, BuildingsNearKm;
 
+        // ---- Farms ----
+        public static ConfigEntry<bool> FarmsEnabled;
+        public static ConfigEntry<float> FarmsKm;
+
         public static ConfigEntry<bool> Biomes;
         public static ConfigEntry<bool> TreesEnabled;
         public static ConfigEntry<float> TreeDistanceKm, TreesPerHectare, TreeUpdateSeconds;
@@ -442,6 +446,11 @@ namespace SP2TerrainDiffusion
                     "they are plain shapes without windows, and nothing collides with them.", new AcceptableValueRange<float>(1f, 15f)));
             BuildingsNearKm = config.Bind("Buildings", "NearKm", 1.5f,
                 new ConfigDescription("Buildings closer than this (km) have windows, doors, shadows and collision.", new AcceptableValueRange<float>(0.5f, 6f)));
+            FarmsEnabled = config.Bind("Farms", "Enabled", true,
+                "Fields, vineyards, orchards and pastures along the roads. How much of the land is farmed is set in the world itself.");
+            FarmsKm = config.Bind("Farms", "RadiusKm", 6f,
+                new ConfigDescription("Fields are drawn sharply when you are this close (km), and only where the ground is drawn at 30 m or finer; farther away they are " +
+                    "only colours of the ground.", new AcceptableValueRange<float>(1f, 15f)));
             AirportStartLocations = config.Bind("Airports", "StartLocations", 12,
                 new ConfigDescription("Procedural-only worlds: this many airports nearest to the start are in the game's list of locations.", new AcceptableValueRange<int>(0, 60)));
 

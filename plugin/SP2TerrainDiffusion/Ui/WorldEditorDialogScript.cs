@@ -23,7 +23,7 @@ namespace SP2TerrainDiffusion.Ui
         private string originalKey = "";
         private bool originalFine;
         private bool originalGullies;
-        private Vector3 originalCivil;
+        private Vector4 originalCivil;
         private bool rebuildRequested;
 
         public override void OnWidgetInitialized(Widget widget)
@@ -225,13 +225,15 @@ namespace SP2TerrainDiffusion.Ui
         private void BuildCivilization()
         {
             builder.Header("Civilization");
-            builder.Note("", "Airports and roads stand in the world; towns and villages are only names on the map so far (key M, Civilization). Changing these does not generate the terrain again: the ground under runways and roads is levelled again.");
+            builder.Note("", "Airports, roads, towns, villages and farmland (key M, Civilization). Changing these does not generate the terrain again: the ground under runways, roads and houses is levelled again.");
             Slide("Airports", "How many places ask for an airport: regional and local ones for cities and towns, dirt and mountain strips for villages. 0 = none.",
                 WorldLimits.AirportDensity, draft.AirportDensity, DensityText, x => draft.AirportDensity = x);
             Slide("Roads", "Roads between the cities and to the villages. Less = remote villages stay without one. 0 = none.",
                 WorldLimits.RoadDensity, draft.RoadDensity, DensityText, x => draft.RoadDensity = x);
             Slide("Villages", "How many cities, towns and villages there are. 0 = nobody lives here.",
                 WorldLimits.VillageDensity, draft.VillageDensity, DensityText, x => draft.VillageDensity = x);
+            Slide("Farms", "How much of the good land is farmed: fields, orchards and pastures along the roads. 0 = none.",
+                WorldLimits.FarmDensity, draft.FarmDensity, DensityText, x => draft.FarmDensity = x);
         }
 
         private void BuildFooter()
@@ -272,9 +274,9 @@ namespace SP2TerrainDiffusion.Ui
             Close();
         }
 
-        private Vector3 Civil()
+        private Vector4 Civil()
         {
-            return new Vector3(draft.AirportDensity, draft.RoadDensity, draft.VillageDensity);
+            return new Vector4(draft.AirportDensity, draft.RoadDensity, draft.VillageDensity, draft.FarmDensity);
         }
 
         // Back to the default sliders (name, seed, mode and add-ons stay).
@@ -303,6 +305,7 @@ namespace SP2TerrainDiffusion.Ui
             draft.AirportDensity = d.AirportDensity;
             draft.RoadDensity = d.RoadDensity;
             draft.VillageDensity = d.VillageDensity;
+            draft.FarmDensity = d.FarmDensity;
             rebuildRequested = true;
         }
 

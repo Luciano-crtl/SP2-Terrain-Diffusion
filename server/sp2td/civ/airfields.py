@@ -20,7 +20,7 @@ from scipy import ndimage
 from .. import drainage as D
 from ..blocks import BLOCK as SIDE
 from ..fastnoise import njit
-from . import roads as roads_, villages as villages_
+from . import farms as farms_, roads as roads_, villages as villages_
 
 VERSION = 1  # goes up when a rule changes: the airfields are chosen again and only their blocks change
 
@@ -393,6 +393,7 @@ class Store:
         self.plans: dict = {}  # region -> choose()'s result
         self.roads: dict = {}  # region -> its roads and the stubs at its borders; before plans has the region
         self.villages: dict = {}  # region -> its villages; before plans has the region
+        self.farms: dict = {}  # region -> its estates; before plans has the region. They change no ground, only their roads do
         self.sites: dict = {}  # region -> choose()'s result, without roads yet
         self.wanted: set = set()  # regions the airfields' thread still has work in
         self.failed: dict = {}
@@ -400,7 +401,7 @@ class Store:
         self.lost: dict = {}  # ground tile -> surveys that failed
         self.changes: list = []  # ("block" or "fine", a, b), in order
         self.run = uuid.uuid4().hex[:8]  # versions count from the opening of the world
-        self.returned = blocks.keep_airfields(f"{digest}|{VERSION}|{roads_.VERSION}|{villages_.VERSION}" if on else "none")
+        self.returned = blocks.keep_airfields(f"{digest}|{VERSION}|{roads_.VERSION}|{villages_.VERSION}|{farms_.VERSION}" if on else "none")
         if on:
             for p in self.folder.glob(f"a_{VERSION}_*.json"):
                 try:
@@ -413,6 +414,7 @@ class Store:
                 try:
                     laid = roads_.unpack(self.roads_path(*k).read_bytes())
                     self.villages[k] = villages_.unpack(self.villages_path(*k).read_bytes())
+                    self.farms[k] = farms_.unpack(self.farms_path(*k).read_bytes())
                     self.roads[k] = laid["roads"] + laid["stubs"]
                     self.plans[k] = q
                 except (OSError, ValueError, struct.error):
@@ -438,6 +440,9 @@ class Store:
     def villages_path(self, u: int, v: int) -> Path:
         return self.folder / f"v_{villages_.VERSION}_{u}_{v}.bin"
 
+    def farms_path(self, u: int, v: int) -> Path:
+        return self.folder / f"f_{farms_.VERSION}_{u}_{v}.bin"
+
     def known(self, bi: int, bj: int) -> tuple[list, list, list]:
         """The airfields, the villages and the roads of the region block (bi, bj) is in: no other's touch it, but where a road crosses its border, and there
         both regions have the same stub."""
@@ -453,6 +458,7 @@ class Store:
             tmp.replace(path)
         write(self.roads_path(plan["u"], plan["v"]), roads_.pack(laid or {"u": plan["u"], "v": plan["v"], "roads": [], "stubs": []}))
         write(self.villages_path(plan["u"], plan["v"]), villages_.pack(plan["u"], plan["v"], laid["villages"] if laid else []))
+        write(self.farms_path(plan["u"], plan["v"]), farms_.pack(plan["u"], plan["v"], laid["farms"] if laid else []))
         write(self.folder / f"a_{VERSION}_{plan['u']}_{plan['v']}.json", json.dumps(plan, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
 
     def publish(self, plan: dict, laid: dict | None = None) -> None:
@@ -463,6 +469,7 @@ class Store:
         if laid:
             self.roads[k] = self.roads[k]["roads"] + self.roads[k]["stubs"]
         self.villages[k] = villages_.unpack(self.villages_path(*k).read_bytes())
+        self.farms[k] = farms_.unpack(self.farms_path(*k).read_bytes())
         self.plans[k] = plan
         self.sites.pop(k, None)
 
@@ -537,4 +544,5 @@ class Store:
         return {"run": self.run, "version": n, "regions": len(plans), "blocks": sorted({k[1:] for k in new if k[0] == "block"}),
                 "fine": sorted({k[1:] for k in new if k[0] == "fine"}), "fields": [f for _, p in plans for f in p["fields"]],
                 "folder": self.folder.name, "roads": [[*k, self.roads_path(*k).name] for k, _ in plans if self.roads.get(k)],
-                "villages": [[*k, self.villages_path(*k).name] for k, _ in plans if self.villages.get(k)]}
+                "villages": [[*k, self.villages_path(*k).name] for k, _ in plans if self.villages.get(k)],
+                "farms": [[*k, self.farms_path(*k).name] for k, _ in plans if self.farms.get(k)]}

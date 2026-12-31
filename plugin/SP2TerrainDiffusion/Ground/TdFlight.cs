@@ -105,7 +105,7 @@ namespace SP2TerrainDiffusion.Ground
             kind = Kind.Hybrid;
             BlockTerrain.UseScale(world.HorizontalScale);
             string source;
-            mask = HybridMask.Load(out source);
+            mask = HybridMask.Load(world.LakeSizeKm, out source);
             Log.Info("[STREAM] '" + hybridWorld.Name + "' vanilla + procedural: " + mask.Text + " (" + source + "); lake " +
                      hybridWorld.LakeSizeKm.ToString("0.#") + " km made by the generator");
         }
@@ -148,6 +148,7 @@ namespace SP2TerrainDiffusion.Ground
                 Civil.Airports.Tick(streamer, camera);
                 Civil.Roads.Tick(streamer, camera, AircraftPosition());
                 Civil.Houses.Tick(streamer, camera, AircraftPosition());
+                Civil.Fields.Tick(streamer, camera);
             }
             if (water != null && haveCamera)
             {
@@ -276,7 +277,7 @@ namespace SP2TerrainDiffusion.Ground
 
         private static float CameraHeight()
         {
-            return Camera.main.transform.position.y + GameWorld.Instance.FloatingOriginOffset.y;
+            return Eye.HasValue ? Eye.Value.y : Camera.main.transform.position.y + GameWorld.Instance.FloatingOriginOffset.y;
         }
 
         private static Vector3? AircraftPosition()
@@ -285,13 +286,16 @@ namespace SP2TerrainDiffusion.Ground
             return scene != null && scene.LocalPlayer != null ? scene.LocalPlayer.GlobalPosition : (Vector3?)null;
         }
 
+        // Where the self-test takes its pictures from (absolute): everything is built around it instead of the camera. Null otherwise.
+        public static Vector3? Eye;
+
         // Absolute x/z of the camera (the aircraft in normal flight).
         public static bool CameraPosition(out Vector2 xz)
         {
             xz = Vector2.zero;
             Camera camera = Camera.main;
             if (camera == null || GameWorld.Instance == null) return false;
-            Vector3 p = camera.transform.position + GameWorld.Instance.FloatingOriginOffset;
+            Vector3 p = Eye ?? camera.transform.position + GameWorld.Instance.FloatingOriginOffset;
             xz = new Vector2(p.x, p.z);
             return true;
         }
@@ -595,6 +599,7 @@ namespace SP2TerrainDiffusion.Ground
                 testLake = false;
             }
             if (streamer != null) n += streamer.Dispose();
+            Civil.Fields.Clear();
             Civil.Houses.Clear();
             Civil.Roads.Clear();
             Civil.Airports.Clear();

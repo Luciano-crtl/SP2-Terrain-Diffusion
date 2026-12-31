@@ -12,10 +12,10 @@ namespace SP2TerrainDiffusion.Civil
         // Lines of points every 20 m or so: x, z (m), and the height of the surface.
         public sealed class Way
         {
-            public bool Main;
+            public bool Main;         // asphalt with lines; the rest is dirt
             public double[] X, Z;
             public float[] Y, S;      // S: m from its start
-            public float Half => Main ? 4f : 2.5f;
+            public float Half = 2.5f;
             public float Length => S[S.Length - 1];
             public Joint Start, End;                              // null: the road just ends there
             public readonly List<Mouth> Mouths = new List<Mouth>();
@@ -244,6 +244,26 @@ namespace SP2TerrainDiffusion.Civil
             return false;
         }
 
+        public const float Sees = 25f;
+
+        // m from the place to the nearest road's edge (0: on it), Sees at most.
+        public float Distance(float x, float z)
+        {
+            float best = Sees;
+            if (cells.Count == 0 || !cells.TryGetValue(Key(Of(x), Of(z)), out List<int> list)) return best;
+            for (int i = 0; i < list.Count; i += 2)
+            {
+                Way w = Ways[list[i]];
+                int k = list[i + 1];
+                double ax = x - w.X[k], az = z - w.Z[k], ux = w.X[k + 1] - w.X[k], uz = w.Z[k + 1] - w.Z[k];
+                double t = Math.Max(0.0, Math.Min(1.0, (ax * ux + az * uz) / Math.Max(ux * ux + uz * uz, 1e-6)));
+                ax -= t * ux;
+                az -= t * uz;
+                best = Math.Min(best, Math.Max((float)Math.Sqrt(ax * ax + az * az) - w.Half, 0f));
+            }
+            return best;
+        }
+
         // Whether one may lie in the square (cells of 128 m are looked at).
         public bool Touches(float xMin, float zMin, float size)
         {
@@ -266,7 +286,8 @@ namespace SP2TerrainDiffusion.Civil
                 double x0 = BitConverter.ToDouble(data, at + 8), z0 = BitConverter.ToDouble(data, at + 16);
                 at += 24;
                 if (points < 2 || points > 1000000 || at + 12L * points > data.Length) throw new FormatException("a damaged file of roads");
-                Way w = new Way { Main = kind == 1 || kind == 3,   // main roads and the streets of cities
+                Way w = new Way { Main = kind == 1 || kind == 3 || kind == 5,   // main roads, the streets of cities, the roads to the towns
+                    Half = kind == 1 || kind == 3 ? 4f : kind == 5 ? 3f : kind == 4 ? 2.2f : kind == 6 ? 1.7f : 2.5f,   // roads.py, KINDS
                     X = new double[points], Z = new double[points], Y = new float[points], S = new float[points] };
                 double s = 0.0;
                 for (int k = 0; k < points; k++, at += 12)

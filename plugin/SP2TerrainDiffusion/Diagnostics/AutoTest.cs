@@ -28,6 +28,7 @@ namespace SP2TerrainDiffusion.Diagnostics
         private static readonly bool wanted = Environment.GetCommandLineArgs().Contains("-td-autotest");
         private static readonly bool airportsOnly = Environment.GetCommandLineArgs().Contains("-td-airports");   // without the show of the pieces
         private static readonly bool villagesOnly = Environment.GetCommandLineArgs().Contains("-td-villages");
+        private static readonly bool farmsOnly = Environment.GetCommandLineArgs().Contains("-td-farms");
         private static readonly bool roadsOnly = Environment.GetCommandLineArgs().Contains("-td-roads");
         private static readonly bool coarse = Environment.GetCommandLineArgs().Contains("-td-coarse");      // roads: on coarser ground too
         private static readonly bool cost = Environment.GetCommandLineArgs().Contains("-td-cost");   // villages: the frame time without boxes, roads and trees too
@@ -110,7 +111,7 @@ namespace SP2TerrainDiffusion.Diagnostics
             float since = -1f;
             return For(45f, () =>
             {
-                if (TdFlight.Ground == null || !TdFlight.Ground.Settled || Roads.Busy || Houses.Busy) since = -1f;
+                if (TdFlight.Ground == null || !TdFlight.Ground.Settled || Roads.Busy || Houses.Busy || Fields.Busy) since = -1f;
                 else if (since < 0f) since = Time.unscaledTime;
                 return since >= 0f && Time.unscaledTime - since >= still;
             }, "the ground to settle");
@@ -184,6 +185,11 @@ namespace SP2TerrainDiffusion.Diagnostics
             if (villagesOnly)
             {
                 foreach (object o in VillageSteps()) yield return o;
+                yield break;
+            }
+            if (farmsOnly)
+            {
+                foreach (object o in FarmSteps()) yield return o;
                 yield break;
             }
             if (roadsOnly)
@@ -500,7 +506,7 @@ namespace SP2TerrainDiffusion.Diagnostics
         // looks by day and by night.
         private static IEnumerable<object> VillageSteps()
         {
-            yield return For(240f, () => Villages.Known.Places.Count > 0);
+            yield return For(240f, () => Villages.Known.Places.Any(v => !v.Farm));
             if (timedOut)
             {
                 Log.Warn("[AUTO] NO VILLAGES arrived: " + Roads.Status);
@@ -514,11 +520,171 @@ namespace SP2TerrainDiffusion.Diagnostics
                 BlockTerrain.BlockOf((float)v.X, (float)v.Z, out int bi, out int bj);
                 return System.IO.File.Exists(System.IO.Path.Combine(blocks, "b_" + bi + "_" + bj + ".f32"));
             };
-            List<Villages.Place> near = Villages.Known.Places.Where(disk).OrderBy(v => (v.X - here.x) * (v.X - here.x) + (v.Z - here.z) * (v.Z - here.z)).ToList();
+            List<Villages.Place> near = Villages.Known.Places.Where(v => !v.Farm).Where(disk).OrderBy(v => (v.X - here.x) * (v.X - here.x) + (v.Z - here.z) * (v.Z - here.z)).ToList();
             Log.Info("[AUTO] villages: " + Roads.Status + ", " + Villages.Known.Count + " buildings; " + near.Count + " with their ground on the disk");
             int visit = 0;
             foreach (Villages.Place v in near.GroupBy(v => v.City ? "city" : v.Function).Select(g => g.OrderByDescending(v => v.Houses.Length).First()).OrderByDescending(v => v.Houses.Length).Take(5).ToList())
                 foreach (object o in Stroll(v, ++visit)) yield return o;
+        }
+
+        // Fields with their ground on the disk, one of each crop as long as there is time: their sheets against the ground drawn, and pictures by the game's own camera (the plants
+        // are drawn for no other).
+        private static IEnumerable<object> FarmSteps()
+        {
+            yield return For(240f, () => Farms.Known.Count > 0 && Farms.Shown == Farms.Known);
+            if (timedOut)
+            {
+                Log.Warn("[AUTO] NO FARMS arrived: " + Roads.Status);
+                yield break;
+            }
+            yield return Settled(6f);
+            Vector3 here = Player.GlobalPosition;
+            string blocks = System.IO.Path.Combine(WorldStore.FolderOf(TdFlight.World.Id), "blocks");
+            Func<Farms.Field, bool> disk = f =>
+            {
+                BlockTerrain.BlockOf(f.X, f.Z, out int bi, out int bj);
+                return System.IO.File.Exists(System.IO.Path.Combine(blocks, "b_" + bi + "_" + bj + ".f32"));
+            };
+            List<Farms.Field> all = Farms.Shown.Estates.SelectMany(e => e.Fields).Where(f => f.Area > 25000f).Where(disk).ToList();
+            Log.Info("[AUTO] farms: " + Fields.Status + "; " + all.Count + " larger fields with their ground on the disk: " + string.Join(", ", all.GroupBy(f => f.Crop).OrderBy(g => g.Key).Select(g => g.Key + " " + g.Count())));
+            HashSet<Crop> seen = new HashSet<Crop>();
+            int visit = 0;
+            while (visit < 9 && Time.realtimeSinceStartup < GiveUpAfter - 170f)
+            {
+                // The place with the most crops not seen yet around it.
+                Farms.Field best = null;
+                float most = 0f;
+                foreach (Farms.Field f in all.Where(f => !seen.Contains(f.Crop)))
+                {
+                    float d = Mathf.Abs(f.X - here.x) + Mathf.Abs(f.Z - here.z), score = all.Where(o => Mathf.Abs(o.X - f.X) + Mathf.Abs(o.Z - f.Z) < 700f && !seen.Contains(o.Crop)).Select(o => o.Crop).Distinct().Count() - d / 40000f + Mathf.Min(f.Area, 200000f) / 500000f;
+                    if (best != null && score <= most) continue;
+                    best = f;
+                    most = score;
+                }
+                if (best == null) break;
+                visit++;
+                foreach (object o in Field(best, visit, all, seen)) yield return o;
+            }
+            // The crops of warmer places than this world has near: the fields around the first visit bear them for the pictures.
+            Crop[] others = Enum.GetValues(typeof(Crop)).Cast<Crop>().Where(c => all.All(f => f.Crop != c)).ToArray();
+            if (others.Length > 0 && all.Count > 0)
+            {
+                Farms.Field mid = all.OrderBy(f => Mathf.Abs(f.X - 15366f) + Mathf.Abs(f.Z - 18261f)).First();
+                int n = 0;
+                foreach (Farms.Field f in all.OrderBy(f => (f.X - mid.X) * (f.X - mid.X) + (f.Z - mid.Z) * (f.Z - mid.Z)).Take(3 * others.Length)) f.Crop = others[n++ % others.Length];
+                Farms.Known = new Farms(Farms.Known.Estates);
+                Log.Info("[AUTO] trial: fields planted with " + string.Join(", ", others));
+                yield return 3f;
+                foreach (object o in Field(mid, visit + 1, all, seen)) yield return o;
+            }
+            Log.Info("[AUTO] farms: crops seen " + string.Join(", ", seen) + (all.All(f => seen.Contains(f.Crop)) ? "" : "; NOT SEEN: " + string.Join(", ", all.Select(f => f.Crop).Distinct().Where(c => !seen.Contains(c)))));
+        }
+
+        private static IEnumerable<object> Field(Farms.Field f, int visit, List<Farms.Field> all, HashSet<Crop> seen)
+        {
+            string tag = "f" + visit + "-";
+            part = "field " + visit + ", " + f.Crop;
+            Teleport.Request(f.X, f.Z, Teleport.Kind.Ground);
+            yield return For(300f, () => !Teleport.Pending, "the teleport");
+            yield return For(60f, Ready, "the player");
+            yield return For(60f, () => Fields.All().Count > 0 && !Fields.Busy, "the fields");
+            string slow = timedOut ? "; NO FIELDS STAND" : "";
+            yield return Settled(3f);
+            FlightSceneScript.Instance.Environment.TimeOfDay = 10.5f;
+            yield return For(45f, () => TdFlight.Trees != null && TdFlight.Trees.Near(f.X, f.Z), "the plants near");
+            yield return 2f;
+            // The sheets against the ground on screen.
+            int points = 0, under = 0, squares = 0;
+            float worst = 0f, highest = 0f;
+            string where = "";
+            List<Fields.Shown> shown = Fields.All();
+            foreach (Fields.Shown s in shown.Take(14))
+            {
+                FieldMesh m = Fields.Again(TdFlight.Ground, s);
+                if (m == null) continue;
+                squares++;
+                float lift = s.Sheet != null ? s.Sheet.transform.localPosition.y : 0f;
+                for (int c = 0; c < Farms.Crops; c++)
+                {
+                    List<float> d = m.Sheets[c].Data;
+                    for (int k = 0; k < d.Count; k += FieldMesh.Width * 3)
+                    {
+                        if (d[k + 1] + m.Y - TdFlight.Field.Height(d[k] + s.Square.X, d[k + 2] + s.Square.Z) < -0.3f) continue;     // the foot of the sides, meant to be under it
+                        float x = d[k] + s.Square.X, z = d[k + 2] + s.Square.Z, g = TdFlight.Ground.DrawnHeight(x, z), over = d[k + 1] + m.Y + lift - g;
+                        if (float.IsNaN(g) || Mathf.Max(Mathf.Abs(d[k]), Mathf.Abs(d[k + 2])) > 0.4999f * s.Square.Size) continue;     // on the line to the next tile
+                        points++;
+                        highest = Mathf.Max(highest, over);
+                        if (over >= 0f || over > -0.44f && over < -0.36f) continue;     // and those of its feet that were not told by the height
+                        under++;
+                        if (-over <= worst) continue;
+                        worst = -over;
+                        where = " at " + N(x) + ", " + N(z) + " (" + (Crop)c + ", level " + s.Level + ")";
+                    }
+                }
+                m.Recycle();
+                yield return null;
+            }
+            Log.Info("[AUTO] field " + visit + ": " + f.Crop + ", " + N(f.Area / 10000f) + " ha at " + N(f.X) + ", " + N(f.Z) + ": " + Teleport.Status + "; " + Fields.Status + ", " + shown.Sum(s => s.Triangles) + " triangles, levels " +
+                     string.Join(" ", shown.GroupBy(s => s.Level).OrderBy(g => g.Key).Select(g => g.Key + ":" + g.Count())) + slow);
+            Log.Info("[AUTO] sheets: " + points + " points of " + squares + " squares, " + under + " under the ground by up to " + N2(worst) + " m" + where + ", highest " + N2(highest) + " m" + (points == 0 || under > points / 100 ? "; PROBLEM" : ""));
+
+            // Each crop not seen yet, near by: from a man's height, from a roof's, and low over it.
+            foreach (Farms.Field g in new[] { f }.Concat(all.Where(o => Mathf.Abs(o.X - f.X) + Mathf.Abs(o.Z - f.Z) < 700f && o != f).OrderByDescending(o => o.Area)))
+            {
+                if (!seen.Add(g.Crop)) continue;
+                string name = tag + g.Crop.ToString().ToLowerInvariant();
+                Vector3 mid = new Vector3(g.X, TdFlight.Field.Height(g.X, g.Z), g.Z), along = new Vector3(g.SinH, 0f, g.CosH), side = new Vector3(g.CosH, 0f, -g.SinH);
+                foreach (object o in Screen(name + "-1", On(mid - 30f * along + 12f * side, 3.4f), On(mid + 25f * along, 0.8f), 3f)) yield return o;
+                foreach (object o in Screen(name + "-2", On(mid - 0.9f * g.Radius * along + 40f * side, 45f), mid)) yield return o;
+            }
+            foreach (KeyValuePair<TreeKind, float> k in new Dictionary<TreeKind, float> { { TreeKind.Cow, 9f }, { TreeKind.Trough, 8f }, { TreeKind.Bale, 9f } })
+            {
+                if (looked.Contains(k.Key) || !TdFlight.Trees.Nearest(k.Key, f.X, f.Z, out Vector3 thing)) continue;
+                looked.Add(k.Key);
+                foreach (object o in Screen(tag + "near-" + k.Key.ToString().ToLowerInvariant(), On(thing + new Vector3(k.Value, 0f, -0.7f * k.Value), 2.2f), thing + Vector3.up)) yield return o;
+            }
+            Vector3 centre = new Vector3(f.X, TdFlight.Field.Height(f.X, f.Z), f.Z);
+            foreach (object o in Screen(tag + "8-300m", centre + new Vector3(-700f, 300f, -500f), centre)) yield return o;
+            foreach (object o in Screen(tag + "9-1500m", centre + new Vector3(-2600f, 1500f, -1900f), centre)) yield return o;
+            if (visit == 1 || visit == 3)
+            {
+                foreach (object o in FrameTime("among the fields")) yield return o;
+                TdConfig.FarmsEnabled.Value = false;
+                yield return 3f;
+                yield return For(45f, () => TdFlight.Trees.Near(f.X, f.Z), "the plants near");
+                foreach (object o in Screen(tag + "8-300m-without", centre + new Vector3(-700f, 300f, -500f), centre)) yield return o;
+                foreach (object o in FrameTime("without the farms")) yield return o;
+                TdConfig.FarmsEnabled.Value = true;
+                yield return For(60f, () => Fields.All().Count > 0 && !Fields.Busy, "the fields");
+                Log.Info("[AUTO] farms on again: " + Fields.Status);
+            }
+        }
+
+        private static readonly HashSet<TreeKind> looked = new HashSet<TreeKind>();
+
+        private static Vector3 On(Vector3 at, float over) => new Vector3(at.x, TdFlight.Field.Height(at.x, at.z) + over, at.z);
+
+        // A picture by the game's camera held at a place (absolute m).
+        private static IEnumerable<object> Screen(string name, Vector3 from, Vector3 to, float wait = 1.2f)
+        {
+            UnityEngine.Events.UnityAction hold = () =>
+            {
+                Camera main = Camera.main;
+                if (main == null || TdFlight.Root == null) return;
+                Vector3 a = TdFlight.Root.transform.TransformPoint(from), b = TdFlight.Root.transform.TransformPoint(to);
+                main.transform.SetPositionAndRotation(a, Quaternion.LookRotation(b - a));
+            };
+            Pose rest = Resting();
+            Application.onBeforeRender += hold;
+            TdFlight.Eye = from;
+            yield return wait;
+            if (TdFlight.World.UsesFineGround) yield return Settled(1f);
+            yield return For(20f, () => !Fields.Busy && TdFlight.Trees.Near(from.x, from.z), "what is seen from there");
+            ScreenCapture.CaptureScreenshot(System.IO.Path.Combine(folder, name + ".png"));
+            yield return 0.4f;
+            Application.onBeforeRender -= hold;
+            TdFlight.Eye = null;
+            Rest(rest);
         }
 
         private static IEnumerable<object> Stroll(Villages.Place v, int visit)

@@ -140,21 +140,22 @@ namespace SP2TerrainDiffusion.Ground
         public readonly float MinX, MinZ, MaxX, MaxZ;
         private readonly float falloff, deep;
 
-        private HybridMask(float minX, float minZ, float maxX, float maxZ)
+        // lakeKm: the generator keeps water at least half that far around the area; a wider slope would sink dry land with its roads and fields into the sea.
+        private HybridMask(float minX, float minZ, float maxX, float maxZ, float lakeKm)
         {
             MinX = minX;
             MinZ = minZ;
             MaxX = maxX;
             MaxZ = maxZ;
-            falloff = Mathf.Max(100f, TdConfig.HybridFalloffKm.Value * 1000f);
+            falloff = Mathf.Max(100f, Mathf.Min(TdConfig.HybridFalloffKm.Value, Mathf.Max(0.5f * lakeKm, 1f)) * 1000f);
             deep = TdConfig.HybridReservedDepth.Value;
         }
 
-        public static HybridMask Load(out string source)
+        public static HybridMask Load(float lakeKm, out string source)
         {
             float minX, minZ, maxX, maxZ;
             Addons.VanillaFootprint.ReservedArea(out minX, out minZ, out maxX, out maxZ, out source);
-            return new HybridMask(minX, minZ, maxX, maxZ);
+            return new HybridMask(minX, minZ, maxX, maxZ, lakeKm);
         }
 
         // Distance from (x, z) to the vanilla area (0 inside).
@@ -216,6 +217,16 @@ namespace SP2TerrainDiffusion.Ground
             if (float.IsNaN(h) || (higher ? f > h : f < h)) h = f;
             return mask != null ? mask.Apply(x, z, h) : h;
         }
+
+        // The ground in memory as a tile of this level draws it (0: every 30 m, -1: 15 m, finer: 7.5 m, which the ones around rivers keep on farmland).
+        public float AtLevel(double x, double z, int level)
+        {
+            float px = (float)x, pz = (float)z, h = level >= 0 || fine == null ? full.HeightInMemory(px, pz, true) : level == -1 ? fine.HeightHalf(px, pz) : fine.Height(px, pz, true);
+            return mask != null ? mask.Apply(px, pz, h) : h;
+        }
+
+        // The water of the fine ground, which goes on under the banks; NaN where that is not in memory. Workers only: it may read a file.
+        public float FineWater(float x, float z) => fine != null ? fine.Water(x, z) : float.NaN;
 
         public float Height(float x, float z)
         {

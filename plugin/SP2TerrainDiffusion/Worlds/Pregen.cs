@@ -67,7 +67,7 @@ namespace SP2TerrainDiffusion.Worlds
             List<ReservedZones.Zone> targetZones = ReservedZones.For(target);
             string targetKey = ReservedZones.GenerationKey(target, targetZones);
             if (world != null && target.Id == WorldId && targetKey == genKey && (!target.FineGround || (world.FineGround && world.Gullies == target.Gullies)) &&
-                world.AirportDensity == target.AirportDensity && world.RoadDensity == target.RoadDensity && world.VillageDensity == target.VillageDensity &&
+                world.AirportDensity == target.AirportDensity && world.RoadDensity == target.RoadDensity && world.VillageDensity == target.VillageDensity && world.FarmDensity == target.FarmDensity &&
                 (State == PregenState.Starting || State == PregenState.Running || State == PregenState.Done))
                 return;
 
@@ -207,7 +207,7 @@ namespace SP2TerrainDiffusion.Worlds
                         { "gullies", world.Gullies },
                         { "civ", new Dictionary<string, object>
                             {
-                                { "airports", world.AirportDensity }, { "roads", world.RoadDensity }, { "villages", world.VillageDensity },
+                                { "airports", world.AirportDensity }, { "roads", world.RoadDensity }, { "villages", world.VillageDensity }, { "farms", world.FarmDensity },
                             }
                         },
                     }, 10f);

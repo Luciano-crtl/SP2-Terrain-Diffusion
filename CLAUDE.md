@@ -59,7 +59,7 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   `GroundData` (`LowGridStore` 65²/bloco, `HybridMask`, `StreamField`), `Splat` (altura/declive -> layers), `BlockTerrain`
   (blocos 513² float32) + `SpawnInfo`, `TestTerrain`, `TerrainLook` (MicroSplat do `SPNIsland`), `GameTerrainRegistry`
   (`ProximityLoader.Terrains` + eventos Loaded/Unloaded por reflection), `SpawnGuard`.
-- `Civil/` `GamePieces`, `HangarDoor`, `RunwayMesh`, `PieceShow` (mostruário), `Airfields` (aeroportos do servidor, C3), `AirportPlan`, `PavementMesh`, `Airports` (C4), `RoadNet`, `RoadMesh`, `Roads` (C5), `Villages` (C6a), `HouseMesh`, `Houses` (C6b).
+- `Civil/` `GamePieces`, `HangarDoor`, `RunwayMesh`, `PieceShow` (mostruário), `Airfields` (aeroportos do servidor, C3), `AirportPlan`, `PavementMesh`, `Airports` (C4), `RoadNet`, `RoadMesh`, `Roads` (C5), `Villages` (C6a), `HouseMesh`, `Houses` (C6b), `Farms`, `FieldMesh`, `Fields`, `CropArt`, `FarmThings`, `RoadWater` (C6c).
 - `Ground/` (P15) `Biomes`, `TreeModels`, `TreePlanter`, `TreeStreamer`; `Buffers` (vetores reaproveitados), `DetailDistances`, `TilePicture`.
 - `Wind/` `WindHeightmapFeeder` (janela móvel do slope wind, troca por reflection, libera 3 frames depois; `OursInstalled`),
   `ThermalSpawner`, `WindProbe`.
@@ -71,7 +71,7 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   avião = `LocalPlayer.GlobalPosition` + `Aircraft.OrientedCenterOfMassRigidBodies.forward`; config `[Map]`).
 - `server/` (Python): `run_server.py` (entrada; com `--log` manda stdout/stderr para `server.stderr.txt`),
   `sp2td/server.py` (ThreadingHTTPServer + 1 worker de GPU com fila de prioridade; `/health`, `/world/open|close`, `/pregen`,
-  `/spawn`, `/block`, `/lowres`, `/fine`, `/water`, `/rivers`, `/map/tile`, `/map/info`, `/map/probe`, `/airfields`, `/shutdown`; API 16), `sp2td/blocks.py` (formato, cache em disco, busca do spawn). Bloco (bi,bj): pixel inicial
+  `/spawn`, `/block`, `/lowres`, `/fine`, `/water`, `/rivers`, `/map/tile`, `/map/info`, `/map/probe`, `/airfields`, `/shutdown`; API 20), `sp2td/blocks.py` (formato, cache em disco, busca do spawn). Bloco (bi,bj): pixel inicial
   (bi*512-256, bj*512-256), X = j*s, Z = -i*s (s = 30 m × escala horizontal), linha 0 = norte, bordas compartilhadas. Grade baixa = amostras a cada 8 px
   (do bloco, ou do canal 4 dos latentes: pixel latente p centrado no nativo 8p+3,5; RMS 30–46 m contra o bloco).
   Layout (P6): `settings.py`, `noise.py`, `tectonics.py`, `lake.py`, `pipeline.py`; célula grossa = 256 px nativos.
@@ -869,6 +869,22 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
   - Sobra: o quadrado inteiro fica sem colisão enquanto o avião está encostado num prédio dele; o teleporte não olha a inclinação do lugar (avião escorrega em rua inclinada); casas simples ficam escuras à noite (C6d).
   - Logs: `[HOUSES] materials of the buildings: ...`, `[HOUSES] n square(s) built ...`. Autoteste: `Houses.Swap` compara perto e longe; as fotos com `hold` tinham deixado a câmera do jogo 1,5 km deslocada (agora `Resting`/`Rest`).
     As medidas de FPS das vilas na C6a foram feitas com esse defeito.
+- C6c fazendas (30/12/2026): **testado no jogo pelo autoteste, sem e com TerrainSR** (os 17 cultivos vistos; arroz, cana, banana e dendê só plantados à força numa região temperada). Servidor 0.30.0, API 20, `GENERATOR` igual; `roads.VERSION` 7, `farms.VERSION` 2
+  (= `Farms.cs` `Version`: mudar juntos). Fazendas não mudam o chão; as estradas novas têm leito, então os blocos com estrada são refeitos a partir do original. Testes: `tests/test_farms.py` (13).
+  - `sp2td/civ/farms.py`: `choose` (na escolha da região: solo, clima, rios, costa, cidades, estradas; pequenas e variadas só perto de vilas, o resto gigantes de uma cultura ou gado) e `lay` (depois das estradas e vilas:
+    cada propriedade cresce da sua frente na estrada e disputa as células com as vizinhas; em planície seca e aberta, malha para norte e leste e círculos de irrigação). Arquivo `civ/<digest>/f_<versão>_<u>_<v>.bin`.
+    Estradas novas: tipo 4 = ramal de terra, 5 = segunda ordem, 6 = trilha; muitas não acabam em cidade.
+  - 17 cultivos (ordem de `CROPS` = `Crop`). Controle do mundo "Farms" (`FarmDensity` 0–2), config `[Farms]` Enabled e RadiusKm, painel de voo e presets.
+  - Plugin: `Farms` (arquivo e busca: `At`, `Touches`), `FieldMesh` (só números: folha de cada cultivo sobre o chão desenhado, recortada por estradas, casas, água e encostas; cercas, parreiras, irrigação à parte), `CropArt`
+    (texturas por código), `Fields` (quadrados de 960 m, worker), `FarmThings` (gado, fardos, cochos). Plantas, árvores de pomar e gado saem do `TreePlanter`. Longe, a cor vem do `Splat`.
+  - `RoadWater.FromRivers` = metros até a margem do rio estreito pela linha do `r_`; o nível do `w_` a cada 30 m dava bordas em losango.
+  - **Defeito antigo corrigido** (`HybridMask`): com `FalloffKm` 10 no cfg o voo afundava terra seca a até 10 km das ilhas vanilla, com as estradas em cima; agora a rampa é no máximo metade do lago do mundo.
+  - Encosta: `Farms.Steep` = limite de cada cultivo no chão real (o plano só conhece 240 e 60 m); acima disso a mata continua dentro do campo. `FieldMesh`, `TreePlanter.Wild` e `Splat` usam o mesmo limite.
+  - Medido (New World 1, região (0,0)): 1275 fazendas, 13752 campos, 2089 km² (52 % pasto, 16 % milho, 13 % colza); fora do jogo, 240 quadrados: nada na estrada, em casas ou sob o chão; 0 de 3477 construções na pista.
+    No jogo: até 3,5 ms na thread principal por quadrado, 0,3–0,8 milhão de triângulos sem TerrainSR e 0,8–2,4 com; 0–5 FPS a menos sem TerrainSR, 5–11 com (4 rodadas).
+  - A 14 FPS num ponto novo com TerrainSR: o gerador trabalhava e a memória da placa encheu (`[GPU] the card's memory is full`), igual sem as fazendas.
+  - Sobra: 0,3–0,7 % dos pontos das folhas ficam até 0,3 m sob o chão (0,75 m com TerrainSR); o número de km² do plano inclui o que rio, estrada e encosta tiram depois.
+  - Logs: `[FARMS] n pictures of crops drawn ...`, `[FARMS] n square(s) of fields built ...`. Autoteste: `-td-farms` (~5 min; com TerrainSR 7–14); no fim ele planta à força os cultivos que o mundo não tem.
 - Autoteste no jogo (`Diagnostics/AutoTest`, só com `-td-autotest`; desligado de outro modo): `tools/autotest.sh [mundo]` abre o SP2_ALT, voa, teleporta ao início do mundo, monta o mostruário,
   fotografa, mede (`[AUTO]`) e fecha o jogo em ~3 min; liga `LoadOnStart` do ScriptEngine só durante o teste e devolve tudo. Usa o mundo `c2-test` (cópia do New World 1). Abre na tela do usuário:
   pedir antes. Etapas novas: acrescentar passos em `Steps`.

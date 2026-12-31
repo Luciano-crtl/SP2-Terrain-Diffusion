@@ -257,7 +257,8 @@ namespace SP2TerrainDiffusion.Civil
             List<object> files = MiniJson.Arr(json, "roads");
             List<object> villages = MiniJson.Arr(json, "villages");
             if (files != null && villages != null)
-                Roads.Offer(world, MiniJson.Str(json, "folder"), files.Select(f => (string)((List<object>)f)[2]).ToList(), villages.Select(f => (string)((List<object>)f)[2]).ToList());
+                Roads.Offer(world, MiniJson.Str(json, "folder"), files.Select(f => (string)((List<object>)f)[2]).ToList(), villages.Select(f => (string)((List<object>)f)[2]).ToList(),
+                            (MiniJson.Arr(json, "farms") ?? new List<object>()).Select(f => (string)((List<object>)f)[2]).ToList());
             List<object> list = MiniJson.Arr(json, "fields");
             if (list == null) return;
             // One that did not change stays the same object: what is built on it stands.

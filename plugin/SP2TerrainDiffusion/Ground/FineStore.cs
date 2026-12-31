@@ -153,6 +153,26 @@ namespace SP2TerrainDiffusion.Ground
             }
         }
 
+        // The level of the water at the place (worker threads: may read the unit's rivers); NaN where its ground is not in memory.
+        public float Water(float x, float z)
+        {
+            const int side = Half - 1;
+            double fi = (-z / (double)BlockTerrain.Spacing + BlockTerrain.Block / 2) * Sub / 2, fj = (x / (double)BlockTerrain.Spacing + BlockTerrain.Block / 2) * Sub / 2;
+            int i = (int)Math.Floor(fi), j = (int)Math.Floor(fj), u = LowGridStore.FloorDiv(i, side), v = LowGridStore.FloorDiv(j, side);
+            if (!Has(u, v)) return float.NaN;
+            RiverDetail.Rivers r = PeekRivers(u, v);
+            if (r == null)
+            {
+                LoadRivers(u, v);
+                r = PeekRivers(u, v);
+            }
+            if (r == null || r.Levels == null) return 0f;
+            float[] w = r.Levels;
+            int k = (i - u * side) * Half + (j - v * side);
+            float ti = (float)(fi - i), tj = (float)(fj - j), top = w[k] + (w[k + 1] - w[k]) * tj, low = w[k + Half] + (w[k + Half + 1] - w[k + Half]) * tj;
+            return top + (low - top) * ti;
+        }
+
         // Of the ground every 15 m as Unity draws it; NaN where there is none.
         public float HeightHalf(float x, float z)
         {

@@ -122,7 +122,8 @@ namespace SP2TerrainDiffusion.Ground
 
         // The tile whose first (north-west) sample is sample (oi, oj) of the unit's 513² and which has `sub` samples for each of the unit's (2 or 4).
         // (east0, north0): the unit's first sample in the world (m).
-        public static Result Make(float[] unit, int samples, Rivers rivers, int oi, int oj, int sub, float spacing, double east0, double north0, Civil.RoadNet roads = null)
+        public static Result Make(float[] unit, int samples, Rivers rivers, int oi, int oj, int sub, float spacing, double east0, double north0, Civil.RoadNet roads = null,
+                                  Civil.Farms farms = null)
         {
             float step = spacing / sub;                // m between samples; spacing: the unit's
             Result r = new Result { Heights = Buffers.Rent<float>(N * N) };
@@ -146,6 +147,7 @@ namespace SP2TerrainDiffusion.Ground
 
             bool water = false, gravel = false, white = false;
             bool road = roads != null && roads.Touches((float)(east0 + x0), (float)(north0 - y0 - size), size);
+            bool field = farms != null && farms.Touches((float)(east0 + x0) - 8f, (float)(north0 - y0 - size) - 8f, size + 16f);
             float[] bed = Buffers.Rent<float>(N * N, true), foam = Buffers.Rent<float>(N * N, true);
             float[] levels = Buffers.Rent<float>(N * N);
             float min = float.MaxValue, max = float.MinValue;
@@ -161,6 +163,13 @@ namespace SP2TerrainDiffusion.Ground
                     float flat = Flat(unit, samples, oi, oj, sub, row, col);
                     g = roads.Near((float)wx, (float)wy, 8f) ? flat : 0.5f * (g + flat);
                 }
+                // So is a field: what grows there is drawn over the same samples. The smooth surface comes back within 8 m of its edge.
+                float tilled = 0f;
+                if (field && farms.At((float)wx, (float)wy, out float inside) != null && inside > -8f)
+                {
+                    tilled = Math.Min(1f, 1f + (inside + 1f) / 7f);
+                    g += (Flat(unit, samples, oi, oj, sub, row, col) - g) * tilled;
+                }
                 float uneven = 0f;   // how much the 15 m levels around differ: hardly on a lake, much along a steep stream
                 float wide = rivers != null && rivers.Levels != null
                     ? Bilinear(rivers.Levels, (oi + row / (float)sub) / 2f, (oj + col / (float)sub) / 2f, out uneven) : Math.Min(g - 2f, 0f);
@@ -173,6 +182,7 @@ namespace SP2TerrainDiffusion.Ground
                 float fade = g > wide + 0.4f ? Smooth((g - wide - 0.4f) / 1.2f) : 0f;
                 if (e < float.MaxValue) fade *= Smooth((e - 2f) / 6f);
                 if (fade > 0f && road && roads.Near((float)wx, (float)wy, 4f)) fade = 0f;   // the bed of a road stays level
+                fade *= 1f - tilled;
                 g += rough * fade * (0.35f + 0.9f * steep);
 
                 float narrow = e < float.MaxValue ? 1f - Smooth((half[k] - NarrowFull) / (NarrowEnd - NarrowFull)) : 0f;

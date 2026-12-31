@@ -39,13 +39,13 @@ namespace SP2TerrainDiffusion.WorldMap
         private static readonly string[] CivilNames =
         {
             "City (square), its colour = its trade", "Farming", "Logging", "Fishing", "Mining", "Quarrying", "Trade", "Roadside stop, or a city not planned yet",
-            "Road between cities", "Country road", "Airport (short = dirt strip); below a place: asks for one",
+            "Road between cities", "Country road", "Dirt road or track", "Fields: wheat, hay, maize, vines and so on, each its colour", "Pasture", "Airport (short = dirt strip); below a place: asks for one",
         };
         private static readonly Color32[] CivilColours =
         {
             new Color32(20, 20, 24, 255), new Color32(240, 208, 72, 255), new Color32(60, 160, 72, 255), new Color32(64, 170, 226, 255),
             new Color32(214, 92, 60, 255), new Color32(178, 170, 160, 255), new Color32(196, 104, 208, 255), new Color32(250, 250, 250, 255),
-            new Color32(255, 170, 60, 255), new Color32(246, 236, 208, 255), new Color32(24, 26, 34, 255),
+            new Color32(255, 170, 60, 255), new Color32(246, 236, 208, 255), new Color32(232, 214, 176, 255), new Color32(226, 196, 96, 255), new Color32(150, 176, 112, 255), new Color32(24, 26, 34, 255),
         };
 
         // The "biomes" layer: the names and colours of biomes.NAMES / COLOURS on the server.
@@ -675,8 +675,11 @@ namespace SP2TerrainDiffusion.WorldMap
                        Math.Abs(MiniJson.Num(field, "grade") * 100.0).ToString("0.#", iv) + " %" +
                        (free == 3 ? "" : ", one way: land on " + (free == 1 ? other : number).ToString("00"));
             }
+            Dictionary<string, object> farm = MiniJson.Obj(c, "farm");
+            if (farm != null)
+                return "   " + MiniJson.Str(farm, "crop", "?") + ", on " + (MiniJson.Bool(farm, "giant") ? "an estate" : "a farm") + " with " + MiniJson.Num(farm, "km2").ToString("0.#", CultureInfo.InvariantCulture) + " km² of fields";
             string road = MiniJson.Str(c, "roadHere", "");
-            if (road.Length > 0) return road == "main" ? "   road between cities" : road == "street" ? "   street" : "   country road";
+            if (road.Length > 0) return road == "main" ? "   road between cities" : road == "street" ? "   street" : road == "dirt" ? "   dirt road" : road == "track" ? "   track" : "   country road";
             string name = MiniJson.Str(c, "name", "");
             if (name.Length == 0) return "   nobody lives here";
             CultureInfo inv = CultureInfo.InvariantCulture;
@@ -897,7 +900,7 @@ namespace SP2TerrainDiffusion.WorldMap
             BuildGeologyLegend(ui);
             biomeLegend = ClassLegend(ui, "biome legend", "Biomes: what grows by the temperature (which falls with the height), the seasons and the rain. " +
                                       "Point at a place to read its climate.", BiomeNames, BiomeColours);
-            civilLegend = ClassLegend(ui, "civilization legend", "Civilization: where people settled and what they live on. Airports, roads and the streets of villages are built; the houses are only laid out yet, and cities are a plan. Right-click an airport to go there. " +
+            civilLegend = ClassLegend(ui, "civilization legend", "Civilization: where people settled and what they live on. Airports, roads, towns, villages and farmland. Right-click an airport to go there. " +
                                       "Point at a place to read about it.", CivilNames, CivilColours);
             BuildWaterLegend(ui);
             BuildBasinLegend(ui);

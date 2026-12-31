@@ -209,7 +209,11 @@ Pista, prédios, luzes, locais de decolagem, mapa e teleporte.
 - **C6b, casas e prédios no jogo:** malhas próprias com as texturas de prédio do jogo, juntas por quadrado de 240 m. Até 1,5 km têm janelas, portas, degraus, sombra e colisão; até 6 km são formas simples
   da mesma cor. O estilo segue o clima e a função da vila. O piso fica 20 cm acima do chão mais alto sob a casa, com uma base até o mais baixo; onde o desnível é grande demais ou há água, a casa não
   aparece. A colisão de um prédio espera o avião sair de cima dele.
-- **C6c:** campos em volta das vilas. **C6d:** luzes à noite, peças de cada função, controle "Villages" liberado, predefinições.
+- **C6c, fazendas:** onde o solo, o clima e o acesso são bons, não só em volta das vilas. Perto delas, sítios pequenos de várias culturas; o resto são propriedades gigantes de uma só cultura ou de gado,
+  em faixas ao longo das estradas. Das estradas saem ramais de terra em espinha de peixe e, deles, trilhas; várias não levam a cidade nenhuma. Cada propriedade cresce a partir da sua frente na estrada e
+  disputa o terreno com as vizinhas, daí campos irregulares; em planícies secas e abertas a divisão é por régua (quadrados de 800 m para norte e leste, com círculos de irrigação). 16 culturas e pastagens
+  escolhidas por temperatura, chuva e inclinação. No mapa: camada Civilization. No mundo: controle "Farms".
+- **C6d:** luzes à noite, peças de cada função, controle "Villages" liberado, predefinições.
 - Limites da primeira versão: sem carros nem pessoas, sem interiores, cidades menores que a população delas.
 
 ### C7. Portos

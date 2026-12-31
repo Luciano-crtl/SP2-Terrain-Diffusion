@@ -30,6 +30,7 @@ namespace SP2TerrainDiffusion.Ground
         private readonly Biomes biomes;
         private readonly IHeightField ground;
         private readonly string blocks;
+        private readonly Civil.RoadWater rivers;
         private readonly Func<Tree, float> tall;    // m of a tree over the ground, as it is drawn
         private readonly ConcurrentDictionary<long, float[]> levels = new ConcurrentDictionary<long, float[]>();   // water of the blocks; empty: only the sea
 
@@ -39,6 +40,7 @@ namespace SP2TerrainDiffusion.Ground
             this.biomes = biomes;
             this.ground = ground;
             blocks = Path.Combine(worldFolder, "blocks");
+            rivers = new Civil.RoadWater(blocks);
         }
 
         // Square (a, b): x from a * CellSize, z from b * CellSize. perHectare: trees in a closed wood.
@@ -53,6 +55,9 @@ namespace SP2TerrainDiffusion.Ground
             float strict = Mathf.Clamp(TdConfig.TreeClearance.Value, 0f, 3f);
             if (strict <= 0f) fields = null;
             Civil.Villages villages = Civil.Villages.Known;
+            Civil.Farms farms = Civil.Farms.Shown;
+            bool farmed = farms.Touches(a * CellSize - 2f, b * CellSize - 2f, CellSize + 4f);
+            if (farmed) Farmland(farms, a, b, perHectare, fields, strict, trees);
             for (int i = 0; i < n; i++)
             for (int j = 0; j < n; j++)
             {
@@ -64,6 +69,14 @@ namespace SP2TerrainDiffusion.Ground
                 // Some trees in the gardens, the wood around them.
                 float house = villages.Distance(x, z);
                 if (house < 5f || house < Civil.Villages.Far && RiverCurrent.Hash(gx, gz, 106) > 0.12f + 0.88f * Biomes.Smooth(18f, Civil.Villages.Far, house)) continue;
+                // Nothing wild in the fields; between them hedges of what grows there.
+                float inside = -Civil.Farms.Beyond;
+                Civil.Farms.Field sown = farmed ? farms.At(x, z, out inside) : null;
+                if (sown != null && inside > -1.5f)
+                {
+                    if (!Wild(sown, x, z, h)) continue;
+                    inside = -20f;
+                }
                 float sx = (ground.Height(x + 6f, z) - ground.Height(x - 6f, z)) / 12f, sz = (ground.Height(x, z + 6f) - ground.Height(x, z - 6f)) / 12f;
                 float slope = Mathf.Sqrt(sx * sx + sz * sz);
                 Biomes.Climate c;
@@ -99,6 +112,7 @@ namespace SP2TerrainDiffusion.Ground
                     continue;
                 }
                 float chance = Mathf.Max(Biomes.Wooded(x, z, g.Trees) * (0.3f + 0.7f * Mathf.Min(g.Trees * 1.5f, 1f)), 0.035f * Mathf.Min(g.Trees * 4f, 1f));
+                if (inside > -14f) chance = Mathf.Max(chance, 0.3f * Mathf.Min(1f, 1.5f * g.Trees) * (Biomes.Wooded(x + 900f, z, 0.5f) > 0.5f ? 1f : 0.25f));
                 // Bushes between the trees, down to the semi-desert.
                 bool shrub = luck >= chance;
                 float bushes = chance + 0.07f * g.Grass * Biomes.Smooth(0.7f, 1.6f, g.Dry);
@@ -120,6 +134,148 @@ namespace SP2TerrainDiffusion.Ground
             }
             cell.Trees = trees.ToArray();
             return cell;
+        }
+
+        // ---- farmland --------------------------------------------------------------------------------------------------------------------------------
+
+        // What stands in the fields of the square: trees in rows, cattle and their troughs, bales.
+        private void Farmland(Civil.Farms farms, int a, int b, float perHectare, Civil.Airfields.Field[] fields, float strict, List<Tree> trees)
+        {
+            float x0 = a * CellSize, z0 = b * CellSize;
+            List<Civil.Farms.Field> all = farms.In(x0, z0, CellSize);
+            if (all == null) return;
+            foreach (Civil.Farms.Field f in all)
+                switch (f.Crop)
+                {
+                    case Civil.Crop.Orchard: case Civil.Crop.Olives: case Civil.Crop.Palms:
+                        Orchard(farms, f, x0, z0, perHectare, fields, strict, trees);
+                        break;
+                    case Civil.Crop.Pasture:
+                        Cattle(farms, f, x0, z0, trees);
+                        break;
+                    case Civil.Crop.Hay:
+                        Bales(farms, f, x0, z0, trees);
+                        break;
+                }
+        }
+
+        private static int Seed(Civil.Farms.Field f) => (int)(f.Luck * 1e6f);
+
+        // Its row and place in the row, from the field's middle: the same whichever square asks.
+        private void Orchard(Civil.Farms farms, Civil.Farms.Field f, float x0, float z0, float perHectare, Civil.Airfields.Field[] fields, float strict, List<Tree> trees)
+        {
+            const float rows = Civil.Farms.Trees;
+            float along = perHectare >= 90f ? 8f : perHectare >= 45f ? 11f : 16f;
+            int every = perHectare >= 45f ? 1 : 2, seed = Seed(f);
+            TreeKind kind = f.Crop == Civil.Crop.Orchard ? TreeKind.Fruit : f.Crop == Civil.Crop.Olives ? TreeKind.Olive : TreeKind.Palm;
+            f.Row(x0 + 0.5f * CellSize, z0 + 0.5f * CellSize, out float ca, out float cr);
+            float reach = 0.71f * CellSize;
+            for (int r = Mathf.CeilToInt(Mathf.Max(cr - reach, -f.Radius) / rows - 0.5f); r <= Mathf.Min(cr + reach, f.Radius) / rows - 0.5f; r++)
+            {
+                if (every > 1 && (r & 1) != 0) continue;
+                for (int k = Mathf.CeilToInt(Mathf.Max(ca - reach, -f.Radius) / along); k <= Mathf.Min(ca + reach, f.Radius) / along; k++)
+                {
+                    f.Place((k + 0.5f * ((r / every) & 1)) * along, (r + 0.5f) * rows, out float x, out float z);
+                    if (x < x0 || z < z0 || x >= x0 + CellSize || z >= z0 + CellSize || f.Depth(x, z) < 3f) continue;
+                    long kr = r + 100000L * seed;
+                    if (RiverCurrent.Hash(k, kr, 151) > 0.95f || !Open(f, x, z, 4f, out float h)) continue;
+                    Tree t = new Tree { X = x + RiverCurrent.Hash(k, kr, 152) - 0.5f, Y = h - 0.05f, Z = z + RiverCurrent.Hash(k, kr, 153) - 0.5f, Turn = RiverCurrent.Hash(k, kr, 154) * 6.2831853f,
+                                        Size = 0.25f + 0.5f * f.Luck + 0.25f * RiverCurrent.Hash(k, kr, 155), Kind = (byte)kind, Pick = (byte)(RiverCurrent.Hash(k, kr, 156) * 255.99f) };
+                    if (kind == TreeKind.Palm) t.Pick = 0;       // single ones
+                    if (fields != null && !Fits(ref t, Civil.Clearance.Room(fields, x, z, h), strict, RiverCurrent.Hash(k, kr, 157), RiverCurrent.Hash(k, kr, 158))) continue;
+                    trees.Add(t);
+                }
+            }
+        }
+
+        // Dry, without road or house, and nearly level.
+        private bool Open(Civil.Farms.Field f, float x, float z, float room, out float h)
+        {
+            h = ground.Height(x, z);
+            return h > 1f && !Civil.Roads.On(x, z, room) && Civil.Villages.Known.Distance(x, z) > room + 2f && !Civil.Airfields.Level(x, z) && h - WaterAt(x, z) > 0.6f && !Wild(f, x, z, h);
+        }
+
+        // Ground in a field that is not farmed: beside a river, or too steep for what grows there (as in FieldMesh).
+        private bool Wild(Civil.Farms.Field f, float x, float z, float h)
+        {
+            if (Bank(x, z, h)) return true;
+            float sx = (ground.Height(x + 15f, z) - ground.Height(x - 15f, z)) / 30f, sz = (ground.Height(x, z + 15f) - ground.Height(x, z - 15f)) / 30f, most = Civil.Farms.Steep[(int)f.Crop];
+            return sx * sx + sz * sz > most * most;
+        }
+
+        // The strip along a river that no field takes: wild plants stand there.
+        private bool Bank(float x, float z, float h)
+        {
+            float w = ground is StreamField f ? f.FineWater(x, z) : float.NaN;
+            return float.IsNaN(w) ? rivers.FromRivers(x, z) < Civil.Fields.BankRoom : h - w < 0.4f;
+        }
+
+        // A herd or two, most of it grazing the same way.
+        private void Cattle(Civil.Farms farms, Civil.Farms.Field f, float x0, float z0, List<Tree> trees)
+        {
+            int seed = Seed(f);
+            float H(int k, int salt) => RiverCurrent.Hash(k, seed, salt);
+            bool Mine(float x, float z) => x >= x0 && z >= z0 && x < x0 + CellSize && z < z0 + CellSize;
+            int count = Mathf.Clamp(Mathf.RoundToInt(f.Area / 10000f * (0.4f + 0.6f * H(0, 161))), 4, 60);
+            if (H(1, 161) > 0.9f) count = 0;            // empty now
+            int herds = 1 + count / 25;
+            int hide = Mathf.Min((int)(H(2, 161) * Civil.FarmThings.Hides), Civil.FarmThings.Hides - 1);
+            const int models = Civil.FarmThings.Hides * Civil.FarmThings.Poses;
+            for (int k = 0; k < count; k++)
+            {
+                int herd = k % herds;
+                float ang = 6.2831853f * H(herd, 162), far = 0.55f * f.Radius * H(herd, 163), wide = Mathf.Min(0.3f * f.Radius, 14f + 3.5f * Mathf.Sqrt(count / (float)herds));
+                float u = 6.2831853f * H(k, 164), d = wide * Mathf.Sqrt(H(k, 165)) * (H(k, 166) > 0.85f ? 2f : 1f);
+                float x = f.X + far * Mathf.Cos(ang) + d * Mathf.Cos(u), z = f.Z + far * Mathf.Sin(ang) + d * Mathf.Sin(u);
+                if (!Mine(x, z) || f.Depth(x, z) < 4f || !Open(f, x, z, 3f, out float h)) continue;
+                int pose = H(k, 167) < 0.65f ? 1 : 0, own = H(k, 168) < 0.12f ? (hide + 1) % Civil.FarmThings.Hides : hide;
+                trees.Add(new Tree { X = x, Y = h - 0.03f, Z = z, Turn = 6.2831853f * H(herd, 169) + 2.6f * (H(k, 170) - 0.5f), Size = H(k, 171), Kind = (byte)TreeKind.Cow,
+                                     Pick = (byte)((own * Civil.FarmThings.Poses + pose + 0.5f) * 256f / models) });
+            }
+            // The trough beside the fence.
+            if (f.Px == null) return;
+            int side = Mathf.Min((int)(H(3, 161) * f.Px.Length), f.Px.Length - 1), next = (side + 1) % f.Px.Length;
+            float ux = f.Px[next] - f.Px[side], uz = f.Pz[next] - f.Pz[side], l = Mathf.Sqrt(ux * ux + uz * uz), tx = f.X + 0.5f * (f.Px[side] + f.Px[next]) - uz / l * 3f, tz = f.Z + 0.5f * (f.Pz[side] + f.Pz[next]) + ux / l * 3f;
+            if (Mine(tx, tz) && f.Depth(tx, tz) > 1f && Open(f, tx, tz, 2f, out float y)) trees.Add(new Tree { X = tx, Y = y - 0.05f, Z = tz, Turn = Mathf.Atan2(ux, uz), Kind = (byte)TreeKind.Trough });
+        }
+
+        // Round bales left in lines on most mown fields.
+        private void Bales(Civil.Farms farms, Civil.Farms.Field f, float x0, float z0, List<Tree> trees)
+        {
+            int seed = Seed(f);
+            if (f.Luck < 0.3f) return;
+            const float rows = 24f, along = 38f;
+            f.Row(x0 + 0.5f * CellSize, z0 + 0.5f * CellSize, out float ca, out float cr);
+            float reach = 0.71f * CellSize;
+            for (int r = Mathf.CeilToInt(Mathf.Max(cr - reach, -f.Radius) / rows); r <= Mathf.Min(cr + reach, f.Radius) / rows; r++)
+            for (int k = Mathf.CeilToInt(Mathf.Max(ca - reach, -f.Radius) / along); k <= Mathf.Min(ca + reach, f.Radius) / along; k++)
+            {
+                long kr = r + 100000L * seed;
+                f.Place((k + 0.8f * (RiverCurrent.Hash(k, kr, 172) - 0.5f)) * along, r * rows + 1.5f, out float x, out float z);
+                if (x < x0 || z < z0 || x >= x0 + CellSize || z >= z0 + CellSize || f.Depth(x, z) < 5f || !Open(f, x, z, 3f, out float h)) continue;
+                trees.Add(new Tree { X = x, Y = h - 0.03f, Z = z, Turn = Mathf.Atan2(f.SinH, f.CosH) + 0.5f * (RiverCurrent.Hash(k, kr, 173) - 0.5f), Size = RiverCurrent.Hash(k, kr, 174), Kind = (byte)TreeKind.Bale });
+            }
+        }
+
+        // The plants of a crop near the camera, and how far apart its rows are (0: sown without rows to be seen). False: nothing of its own stands there.
+        private static bool Standing(Civil.Crop crop, out TreeKind kind, out float rows)
+        {
+            rows = 0f;
+            kind = TreeKind.Tuft;
+            switch (crop)
+            {
+                case Civil.Crop.Wheat: kind = TreeKind.WheatPlant; return true;
+                case Civil.Crop.Rice: kind = TreeKind.RicePlant; return true;
+                case Civil.Crop.Rapeseed: kind = TreeKind.RapePlant; return true;
+                case Civil.Crop.Maize: kind = TreeKind.MaizePlant; rows = 24f / 32f; return true;
+                case Civil.Crop.Sunflowers: kind = TreeKind.SunflowerPlant; rows = 24f / 32f; return true;
+                case Civil.Crop.Soy: kind = TreeKind.SoyPlant; rows = 0.5f; return true;
+                case Civil.Crop.Cotton: kind = TreeKind.CottonPlant; rows = 24f / 26f; return true;
+                case Civil.Crop.Vegetables: kind = TreeKind.VegetablePlant; rows = 1.5f; return true;
+                case Civil.Crop.Cane: kind = TreeKind.CanePlant; rows = 1.5f; return true;
+                case Civil.Crop.Bananas: kind = TreeKind.BananaRow; rows = 3f; return true;
+                default: return false;
+            }
         }
 
         // Under the surfaces an airfield keeps free: the tree as it is, a young one, or a bush in its place. False: nothing.
@@ -156,6 +312,8 @@ namespace SP2TerrainDiffusion.Ground
             Civil.Airfields.Field[] fields = Civil.Airfields.Near(a * CoverSize, b * CoverSize, CoverSize);
             if (TdConfig.TreeClearance.Value <= 0f) fields = null;
             Civil.Villages villages = Civil.Villages.Known;
+            Civil.Farms farms = Civil.Farms.Shown;
+            bool farmed = farms.Touches(a * CoverSize - 2f, b * CoverSize - 2f, CoverSize + 4f);
             for (int i = 0; i < n; i++)
             for (int j = 0; j < n; j++)
             {
@@ -163,6 +321,24 @@ namespace SP2TerrainDiffusion.Ground
                 float x = a * CoverSize + (i + RiverCurrent.Hash(gx, gz, 93)) * step, z = b * CoverSize + (j + RiverCurrent.Hash(gx, gz, 94)) * step;
                 float h = ground.Height(x, z);
                 if (!(h > 0.6f) || Civil.Roads.On(x, z, 0.8f) || villages.Distance(x, z) < 0.4f) continue;
+                float shorter = 1f;
+                bool bare = false, picked = false;     // picked: the farmer took the stones away
+                if (farmed)
+                {
+                    Civil.Farms.Field f = farms.At(x, z, out float inside);
+                    if (f != null && inside > -0.3f && !Wild(f, x, z, h))
+                    {
+                        if (Standing(f.Crop, out TreeKind plant, out float rows))
+                        {
+                            Sown(f, plant, rows, x, z, gx, gz, perSquareMetre, cover);
+                            continue;
+                        }
+                        if (f.Crop == Civil.Crop.Ploughed || f.Crop == Civil.Crop.Vines) continue;
+                        shorter = f.Crop == Civil.Crop.Hay ? 0f : 0.35f;       // mown or grazed
+                        bare = true;
+                        picked = f.Crop != Civil.Crop.Pasture;
+                    }
+                }
                 Civil.Airfields.Field field = Civil.Airfields.At(x, z);   // mown grass there, up to the pavement
                 if (field != null && field.Built(x, z, 0.7f)) continue;
                 float sx = (ground.Height(x + 3f, z) - ground.Height(x - 3f, z)) / 6f, sz = (ground.Height(x, z + 3f) - ground.Height(x, z - 3f)) / 6f;
@@ -177,7 +353,7 @@ namespace SP2TerrainDiffusion.Ground
                 float above = h - WaterAt(x, z), luck = RiverCurrent.Hash(gx, gz, 95), kind = RiverCurrent.Hash(gx, gz, 96);
                 if (above < 0.15f) continue;
                 // Small stones, more of them on bare and steep ground.
-                if (RiverCurrent.Hash(gx, gz, 105) < 0.012f + 0.03f * (1f - g.Grass) + 0.03f * Biomes.Smooth(0.3f, 0.9f, Mathf.Sqrt(sx * sx + sz * sz)))
+                if (!picked && RiverCurrent.Hash(gx, gz, 105) < 0.012f + 0.03f * (1f - g.Grass) + 0.03f * Biomes.Smooth(0.3f, 0.9f, Mathf.Sqrt(sx * sx + sz * sz)))
                 {
                     if (field == null || !field.Built(x, z, 8f))
                         cover.Add(new Tree { X = x, Y = h, Z = z, Turn = RiverCurrent.Hash(gx, gz, 99) * 6.2831853f, Size = Mathf.Pow(RiverCurrent.Hash(gx, gz, 100), 2f), Kind = (byte)TreeKind.Pebble });
@@ -192,15 +368,32 @@ namespace SP2TerrainDiffusion.Ground
                 if (luck >= chance) continue;
                 TreeKind what = shore ? TreeKind.Reed
                     : g.Temp > 4f && g.Temp < 24f && g.Dry < 1.5f && kind < 0.14f * RiverCurrent.Noise(x / 40.0, z / 40.0, 98) * 2f ? TreeKind.Flower
-                    : kind > 0.96f && field == null ? TreeKind.Shrub : TreeKind.Tuft;
+                    : kind > 0.96f && field == null && !bare ? TreeKind.Shrub : TreeKind.Tuft;
                 cover.Add(new Tree
                 {
-                    X = x, Y = h - (field == null ? 0.05f : 0.3f), Z = z, Turn = RiverCurrent.Hash(gx, gz, 99) * 6.2831853f, Size = RiverCurrent.Hash(gx, gz, 100) * (0.4f + 0.6f * Mathf.Min(g.Grass * 1.3f, 1f)),
+                    X = x, Y = h - (field == null && shorter == 1f ? 0.05f : 0.3f), Z = z, Turn = RiverCurrent.Hash(gx, gz, 99) * 6.2831853f, Size = RiverCurrent.Hash(gx, gz, 100) * (0.4f + 0.6f * Mathf.Min(g.Grass * 1.3f, 1f)) * shorter,
                     Kind = (byte)what, Pick = (byte)(RiverCurrent.Hash(gx, gz, 101) * 255.99f),
                 });
             }
             cell.Trees = cover.ToArray();
             return cell;
+        }
+
+        // Two plants (or bunches of them) for a tuft of grass, in the rows of the picture on the ground.
+        private void Sown(Civil.Farms.Field f, TreeKind plant, float rows, float x, float z, long gx, long gz, float perSquareMetre, List<Tree> cover)
+        {
+            bool banana = plant == TreeKind.BananaRow;
+            for (int n = 0; n < 2; n++)
+            {
+                if (banana && (n > 0 || RiverCurrent.Hash(gx, gz, 181) * perSquareMetre > 0.08f)) return;
+                f.Row(x + 1.4f * n * (RiverCurrent.Hash(gx, gz, 182) - 0.5f), z + 1.4f * n * (RiverCurrent.Hash(gx, gz, 183) - 0.5f), out float along, out float across);
+                if (rows > 0f) across = (Mathf.Floor(across / rows) + 0.5f) * rows + 0.08f * (RiverCurrent.Hash(gx, gz, 184 + n) - 0.5f);
+                f.Place(along, across, out float px, out float pz);
+                if (f.Depth(px, pz) < (banana ? 1.5f : 0.35f) || Civil.Roads.On(px, pz, 3.4f) || Civil.Villages.Known.Distance(px, pz) < 7.4f || Civil.Airfields.Level(px, pz)) continue;
+                float h = ground.Height(px, pz);
+                if (h - WaterAt(px, pz) < 0.6f || Bank(px, pz, h)) continue;
+                cover.Add(new Tree { X = px, Y = h - 0.05f, Z = pz, Turn = RiverCurrent.Hash(gx, gz, 186 + n) * 6.2831853f, Size = 0.35f * f.Luck + 0.65f * RiverCurrent.Hash(gx, gz, 188 + n), Kind = (byte)plant });
+            }
         }
 
         private static TreeKind KindAt(Growth g, Biomes.Climate c, float luck, float h)

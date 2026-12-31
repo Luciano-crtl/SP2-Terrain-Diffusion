@@ -27,6 +27,34 @@ namespace SP2TerrainDiffusion.Ground
         }
 
         // Trees in squares of 480 m, or grass and flowers in squares of 96 m near the camera: each with its own squares and its own models.
+        // For the self-test: everything around the place is planted; the nearest one of a kind there.
+        public bool Near(float x, float z)
+        {
+            foreach (Layer l in cover != null ? new[] { trees, cover } : new[] { trees })
+                for (int a = -1; a <= 1; a++)
+                for (int b = -1; b <= 1; b++)
+                {
+                    long key = Key(Mathf.FloorToInt(x / l.Size) + a, Mathf.FloorToInt(z / l.Size) + b);
+                    if (!l.Cells.TryGetValue(key, out TreePlanter.Cell c) || !c.Climate || l.Planting.ContainsKey(key)) return false;
+                }
+            return true;
+        }
+
+        public bool Nearest(TreeKind kind, float x, float z, out Vector3 at)
+        {
+            at = default(Vector3);
+            float best = 1200f * 1200f;
+            foreach (TreePlanter.Cell c in trees.Cells.Values)
+                foreach (TreePlanter.Tree t in c.Trees)
+                {
+                    float d = (t.X - x) * (t.X - x) + (t.Z - z) * (t.Z - z);
+                    if (t.Kind != (byte)kind || d >= best) continue;
+                    best = d;
+                    at = new Vector3(t.X, t.Y, t.Z);
+                }
+            return best < 1200f * 1200f;
+        }
+
         private sealed class Layer
         {
             public bool Cover;
@@ -66,7 +94,7 @@ namespace SP2TerrainDiffusion.Ground
         private Vector3 origin;
         private bool told;
         private float nextSelect, nextLog, distance, density, perSquareMetre;
-        private int uploads, airfields = -1, fieldsSeen = -1, groundSeen = -1;
+        private int uploads, airfields = -1, fieldsSeen = -1, farmsSeen = -1, groundSeen = -1;
         private double uploadMs, uploadMax, plantMs;
         private int plantCount;
 
@@ -164,13 +192,15 @@ namespace SP2TerrainDiffusion.Ground
                 nextSelect = 0f;
             }
             bool others = Civil.Airfields.Version != fieldsSeen;
-            if (others || Civil.Airfields.Version + Civil.Roads.Version != airfields || ground.GroundVersion != groundSeen)
+            if (others || Civil.Airfields.Version + Civil.Roads.Version + Civil.Fields.Version != airfields || ground.GroundVersion != groundSeen)
             {
-                airfields = Civil.Airfields.Version + Civil.Roads.Version;
+                airfields = Civil.Airfields.Version + Civil.Roads.Version + Civil.Fields.Version;
                 groundSeen = ground.GroundVersion;
                 fieldsSeen = Civil.Airfields.Version;
-                PlantAgain(trees, others);
-                if (cover != null) PlantAgain(cover, others);
+                bool farms = Civil.Fields.Version != farmsSeen;
+                farmsSeen = Civil.Fields.Version;
+                PlantAgain(trees, others, farms);
+                if (cover != null) PlantAgain(cover, others, farms);
                 nextSelect = 0f;
             }
             Collect(trees, now);
@@ -187,12 +217,13 @@ namespace SP2TerrainDiffusion.Ground
         }
 
         // The squares an airfield or a road lies in: planted before it was there, or on the ground from before.
-        private static void PlantAgain(Layer l, bool airfields)
+        private static void PlantAgain(Layer l, bool airfields, bool fields)
         {
             foreach (KeyValuePair<long, TreePlanter.Cell> kv in l.Cells)
                 if (airfields && Civil.Airfields.Near((int)(kv.Key >> 32) * l.Size, (int)(uint)kv.Key * l.Size, l.Size) != null ||
                     Civil.Airfields.Touches((int)(kv.Key >> 32) * l.Size - 300f, (int)(uint)kv.Key * l.Size - 300f, l.Size + 600f) ||
-                    Civil.Roads.Touches((int)(kv.Key >> 32) * l.Size - 60f, (int)(uint)kv.Key * l.Size - 60f, l.Size + 120f)) kv.Value.Climate = false;
+                    Civil.Roads.Touches((int)(kv.Key >> 32) * l.Size - 60f, (int)(uint)kv.Key * l.Size - 60f, l.Size + 120f) ||
+                    fields && Civil.Farms.Known.Touches((int)(kv.Key >> 32) * l.Size - 30f, (int)(uint)kv.Key * l.Size - 30f, l.Size + 60f)) kv.Value.Climate = false;
             foreach (long key in l.Planting.Keys) l.Outdated.Add(key);
         }
 
@@ -415,6 +446,7 @@ namespace SP2TerrainDiffusion.Ground
                 if (k == TreeKind.Cypress) of = byKind[(int)TreeKind.Conifer];
                 else if (k == TreeKind.Gnarled) of = byKind[(int)TreeKind.Umbrella];
                 else if (k == TreeKind.Banana || k == TreeKind.Fern || k == TreeKind.DesertPlant) of = byKind[(int)TreeKind.Bush];
+                else if (k == TreeKind.Olive || k == TreeKind.Fruit) of = byKind[(int)TreeKind.Bush];
                 else if (k != TreeKind.Broadleaf && k != TreeKind.Conifer && k != TreeKind.Palm && k != TreeKind.Umbrella && k != TreeKind.Jungle) return -1;
                 if (of.Count == 0) of = byKind[(int)TreeKind.Broadleaf];
                 if (of.Count == 0) of = byKind[(int)TreeKind.Conifer];

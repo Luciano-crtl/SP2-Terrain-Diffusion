@@ -71,6 +71,9 @@ namespace SP2TerrainDiffusion.Ground
             float spacing = size / (res - 1);
             float[,,] a = Buffers.RentLayers(alphaRes, Layers);
             Civil.Airfields.Field[] fields = Civil.Airfields.Near(x0, z0, size);
+            Civil.Farms farms = Civil.Farms.Shown;
+            bool farmed = farms.Touches(x0, z0, size);
+            float edge = 0.5f * size / alphaRes;
             float[] w = new float[Layers], soil = new float[Layers];
             for (int ay = 0; ay < alphaRes; ay++)
             for (int ax = 0; ax < alphaRes; ax++)
@@ -93,7 +96,12 @@ namespace SP2TerrainDiffusion.Ground
                 {
                     Growth g = Biomes.Grow(c, h);
                     float wooded = fields == null ? 1f : Civil.Clearance.Wood(Civil.Clearance.Room(fields, px, pz, h), px, pz);
-                    Weights(h, slope, g, px, pz, wooded, w, soil);
+                    float inside = 0f;
+                    Civil.Farms.Field tilled = farmed ? farms.At(px, pz, out inside) : null;
+                    int crop = tilled != null ? (int)tilled.Crop : -1;
+                    float farm = crop >= 0 ? 1f - Smooth(0.85f * Civil.Farms.Steep[crop], 1.15f * Civil.Farms.Steep[crop], slope) : 0f;      // too steep: left to the wood
+                    if (crop >= 0) wooded *= 1f - farm * (1f - Smooth(2f, 8f, -inside));
+                    Weights(h, slope, g, px, pz, wooded, w, soil, crop, farm * Smooth(-edge - 1f, edge, inside));
                     if (g.Snow < 0.97f && slope < 0.87f) free.Add(h);
                     if (g.Snow > 0.5f) snowyTexels++;
                     middle += Biomes.SnowHeight(c);
@@ -149,7 +157,7 @@ namespace SP2TerrainDiffusion.Ground
 
         // The layers by what grows there: forest floor under the woods, green or dry grass, bare earth, sand in the deserts, snow where it
         // never melts; rock and cliff by the slope. wooded: of the woods left beside an airfield. soil: scratch, as long as w.
-        private void Weights(float h, float slope, Growth g, float x, float z, float wooded, float[] w, float[] soil)
+        private void Weights(float h, float slope, Growth g, float x, float z, float wooded, float[] w, float[] soil, int crop, float tilled)
         {
             if (h < 0f)
             {
@@ -195,9 +203,28 @@ namespace SP2TerrainDiffusion.Ground
                 soil[l] = v * v;
                 sum += soil[l];
             }
+            if (crop >= 0 && tilled > 0f)
+            {
+                // In a field: the layer nearest to what stands in it.
+                for (int l = 0; l < soil.Length; l++) soil[l] *= sum > 0f ? (1f - tilled) / sum : 0f;
+                soil[Under((Civil.Crop)crop, g)] += tilled;
+                sum = 1f;
+            }
             if (sum <= 0f) return;
             float land = flat * (1f - coast) / sum;
             for (int l = 0; l < soil.Length; l++) w[l] += soil[l] * land;
+        }
+
+        private int Under(Civil.Crop crop, Growth g)
+        {
+            switch (crop)
+            {
+                case Civil.Crop.Ploughed: case Civil.Crop.Cotton: case Civil.Crop.Olives: return earth;
+                case Civil.Crop.Wheat: case Civil.Crop.Hay: case Civil.Crop.Rapeseed: case Civil.Crop.Sunflowers: return grass;
+                case Civil.Crop.Pasture: return g.Dry < 1.1f ? moss : grass;
+                case Civil.Crop.Palms: case Civil.Crop.Bananas: return litter;
+                default: return moss;
+            }
         }
 
         private static bool Bright(float dry) => dry > 2f;

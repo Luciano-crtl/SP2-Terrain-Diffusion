@@ -2,14 +2,17 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Threading.Tasks;
 using Assets.Scripts.Environment.Vegetation;
 using GPUInstancerPro;
 using GPUInstancerPro.TerrainModule;
+using SP2TerrainDiffusion.Vegetation;
 using UnityEngine;
 
 namespace SP2TerrainDiffusion.Ground
 {
-    internal enum TreeKind { Broadleaf, Conifer, Palm, Bush, Dead, Umbrella, Cactus, Jungle, Cypress, DesertPlant, Gnarled, Banana, Fern, Rock, Tuft, Reed, Flower, Shrub, Pebble }
+    internal enum TreeKind { Broadleaf, Conifer, Palm, Bush, Dead, Umbrella, Cactus, Jungle, Cypress, DesertPlant, Gnarled, Banana, Fern, Rock, Tuft, Reed, Flower, Shrub, Pebble,
+                               Fruit, Olive, Cow, Bale, Trough, WheatPlant, RicePlant, MaizePlant, CanePlant, RapePlant, SunflowerPlant, SoyPlant, CottonPlant, VegetablePlant, BananaRow }
 
     // The game's own trees, from the island prefab TerrainLook also uses: each model with the settings its GPU Instancer manager draws it with
     // (distant billboards included) and the sizes it is planted in there. Kept for the whole session.
@@ -76,6 +79,7 @@ namespace SP2TerrainDiffusion.Ground
         // Models in the game's files that its islands don't plant with the instancer (seen working in the game with TreeShow).
         private static void AddSpare()
         {
+            Task<TreeTextures.Picture>[] crops = Crops();
             // Small trees with a flat crown on a thin trunk (6 to 10 m), and one of 20 m.
             for (int k = 1; k <= 3; k++) Spare("prefabs/tree" + k, TreeKind.Umbrella, 0.7f, 1.3f);
             Spare("prefabs/tree4", TreeKind.Umbrella, 0.6f, 1.1f);
@@ -88,6 +92,9 @@ namespace SP2TerrainDiffusion.Ground
             Spare("palm/palm", TreeKind.Palm, 0.6f, 1.1f);
             Spare("palm/palm (group)", TreeKind.Palm, 0.6f, 1.1f);
             Spare("prefabs/tree5", TreeKind.Cypress, 0.7f, 1.1f);
+            // Orchards: small ones with their trunks partly in the ground.
+            Spare("prefabs/tree2", TreeKind.Fruit, 0.5f, 0.65f, 1.4f);
+            Spare("prefabs/tree1", TreeKind.Olive, 0.55f, 0.7f, 1.4f);
             // Plants other islands' terrains are planted with: one mesh each, no distant picture, so only drawn near.
             Dictionary<string, GameObject> planted = new Dictionary<string, GameObject>();
             Dictionary<string, Texture2D> small = new Dictionary<string, Texture2D>();
@@ -140,6 +147,7 @@ namespace SP2TerrainDiffusion.Ground
             Texture2D daisy = Resources.Load<Texture2D>("Environment/Trees/textures/br_flower_daisy_001");
             if (daisy != null) small["daisy"] = daisy;
             Cards(small, "daisy", TreeKind.Flower, 0.45f, grass);
+            Farmland(crops, planted, grass);
             // The other islands' terrains and pictures we did not keep.
             Resources.UnloadUnusedAssets();
         }
@@ -199,6 +207,92 @@ namespace SP2TerrainDiffusion.Ground
             return c;
         }
 
+        // ---- farmland --------------------------------------------------------------------------------------------------------------------------
+
+        private const float CropCutoff = 0.4f;
+
+        // The plants seen from the side: which crop, as what, how tall (m).
+        private static readonly KeyValuePair<Civil.Crop, KeyValuePair<TreeKind, float>>[] Standing =
+        {
+            Stands(Civil.Crop.Wheat, TreeKind.WheatPlant, 0.95f), Stands(Civil.Crop.Rice, TreeKind.RicePlant, 0.8f), Stands(Civil.Crop.Maize, TreeKind.MaizePlant, 2.4f),
+            Stands(Civil.Crop.Cane, TreeKind.CanePlant, 3.2f), Stands(Civil.Crop.Rapeseed, TreeKind.RapePlant, 1.35f), Stands(Civil.Crop.Sunflowers, TreeKind.SunflowerPlant, 1.75f),
+            Stands(Civil.Crop.Soy, TreeKind.SoyPlant, 0.75f), Stands(Civil.Crop.Cotton, TreeKind.CottonPlant, 1.1f), Stands(Civil.Crop.Vegetables, TreeKind.VegetablePlant, 0.45f),
+        };
+
+        private static KeyValuePair<Civil.Crop, KeyValuePair<TreeKind, float>> Stands(Civil.Crop crop, TreeKind kind, float height) =>
+            new KeyValuePair<Civil.Crop, KeyValuePair<TreeKind, float>>(crop, new KeyValuePair<TreeKind, float>(kind, height));
+
+        // Drawn by workers while the models are loaded; the last is the colours of the cattle.
+        private static Task<TreeTextures.Picture>[] Crops() =>
+            Standing.Select(s => Task.Run(() => Civil.CropArt.Beside(s.Key, 256, CropCutoff))).Concat(new[] { Task.Run(() => Civil.CropArt.Animals()) }).ToArray();
+
+        private static void Farmland(Task<TreeTextures.Picture>[] pictures, Dictionary<string, GameObject> planted, float near)
+        {
+            for (int k = 0; k < Standing.Length; k++)
+            {
+                KeyValuePair<TreeKind, float> s = Standing[k].Value;
+                string name = Standing[k].Key.ToString().ToLowerInvariant();
+                Cards(new Dictionary<string, Texture2D> { { name, Texture(pictures[k].Result, name, TextureWrapMode.Clamp) } }, name, s.Key, s.Value, near);
+                Model m = Models[Models.Count - 1];
+                if (m.Kind != s.Key) continue;
+                m.Width0 = m.Height0 = 0.88f;
+                m.Width1 = m.Height1 = 1.08f;
+            }
+            Planted(planted, "BananaPlant", TreeKind.BananaRow, 1.9f, 2.4f, 0f, near);
+            if (Models[Models.Count - 1].Kind == TreeKind.BananaRow) Models[Models.Count - 1].Cover = true;
+            // Cattle, bales and troughs: a plain material with one small picture of their colours.
+            Material skin = new Material(Shader.Find("Universal Render Pipeline/Lit")) { name = "SP2TD cattle" };
+            skin.SetTexture("_BaseMap", Texture(pictures[Standing.Length].Result, "cattle", TextureWrapMode.Clamp));
+            skin.SetFloat("_Smoothness", 0f);
+            skin.SetFloat("_Metallic", 0f);
+            for (int hide = 0; hide < Civil.FarmThings.Hides; hide++)
+                for (int pose = 0; pose < Civil.FarmThings.Poses; pose++) Thing("cow " + hide + "/" + pose, TreeKind.Cow, Civil.FarmThings.Cow(hide, pose), skin, 0.92f, 1.08f, 1200f);
+            Thing("bale", TreeKind.Bale, Civil.FarmThings.Bale(), skin, 0.95f, 1.05f, 1200f);
+            Thing("trough", TreeKind.Trough, Civil.FarmThings.Trough(), skin, 1f, 1f, 700f);
+        }
+
+        private static Texture2D Texture(TreeTextures.Picture p, string name, TextureWrapMode wrap)
+        {
+            Texture2D t = new Texture2D(p.Width, p.Height, TextureFormat.RGBA32, p.Mips.Length, false) { name = "SP2TD " + name, wrapMode = wrap, filterMode = FilterMode.Trilinear, anisoLevel = 4 };
+            for (int m = 0; m < p.Mips.Length && m < t.mipmapCount; m++) t.SetPixelData(p.Mips[m], m);
+            t.Apply(false, true);
+            return t;
+        }
+
+        private static void Thing(string name, TreeKind kind, Civil.FarmThings.Shape s, Material skin, float least, float most, float distance)
+        {
+            Mesh mesh = new Mesh { name = "SP2TD " + name };
+            Vector3[] p = new Vector3[s.Points], n = new Vector3[s.Points];
+            Vector2[] uv = new Vector2[s.Points];
+            for (int k = 0; k < s.Points; k++)
+            {
+                p[k] = new Vector3(s.Data[8 * k], s.Data[8 * k + 1], s.Data[8 * k + 2]);
+                n[k] = new Vector3(s.Data[8 * k + 3], s.Data[8 * k + 4], s.Data[8 * k + 5]);
+                uv[k] = new Vector2(s.Data[8 * k + 6], s.Data[8 * k + 7]);
+            }
+            mesh.vertices = p;
+            mesh.normals = n;
+            mesh.uv = uv;
+            mesh.SetTriangles(s.Indices, 0);
+            mesh.RecalculateBounds();
+            GameObject g = new GameObject(name);
+            g.transform.SetParent(Store().transform, false);
+            g.AddComponent<MeshFilter>().sharedMesh = mesh;
+            g.AddComponent<MeshRenderer>().sharedMaterial = skin;
+            Models.Add(new Model { Name = name, Kind = kind, Source = new GPUIPrototype(g, null), Height = mesh.bounds.max.y, Width0 = least, Height0 = least, Width1 = most, Height1 = most, Distance = distance });
+        }
+
+        private static GameObject Store()
+        {
+            if (store == null)
+            {
+                store = new GameObject("SP2TD tree models");
+                store.SetActive(false);
+                UnityEngine.Object.DontDestroyOnLoad(store);
+            }
+            return store;
+        }
+
         private static void Planted(Dictionary<string, GameObject> planted, string name, TreeKind kind, float least, float most, float sink, float distance)
         {
             GameObject g;
@@ -250,14 +344,8 @@ namespace SP2TerrainDiffusion.Ground
                 Log.Warn("[TREES] no cut-out material to draw " + name + " with");
                 return;
             }
-            if (store == null)
-            {
-                store = new GameObject("SP2TD tree models");
-                store.SetActive(false);
-                UnityEngine.Object.DontDestroyOnLoad(store);
-            }
             GameObject g = new GameObject(name + " cards");
-            g.transform.SetParent(store.transform, false);
+            g.transform.SetParent(Store().transform, false);
             g.AddComponent<MeshFilter>().sharedMesh = mesh;
             MeshRenderer r = g.AddComponent<MeshRenderer>();
             r.sharedMaterial = m;

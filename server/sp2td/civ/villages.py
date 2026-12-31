@@ -23,7 +23,7 @@ HOUSE, BARN, HALL, WORK, BLOCK, DEPOT = range(6)  # kinds of buildings; HALL: ch
 # on; BLOCK, DEPOT: flats, offices and warehouses of cities
 FUNCTIONS = (*settle.FUNCTIONS, settle.STOP)
 TIERS = (settle.VILLAGE, settle.TOWN, settle.CITY)
-STREET, HALF = 2, (2.5, 4.0, 2.5, 4.0)  # as roads.KINDS
+STREET, HALF = 2, (2.5, 4.0, 2.5, 4.0, 2.2, 3.0, 1.7)  # as roads.KINDS
 # Of the ordinary lots, m: width along the street, the house's own width and depth, from the street's edge to the house, room behind it; share of
 # houses with a second floor; metres of a lane at most.
 FORM = {

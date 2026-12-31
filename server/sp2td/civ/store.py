@@ -15,7 +15,7 @@ import numpy as np
 from .. import drainage as D, maptiles
 from . import cities, links, settle
 
-VERSION = 3  # goes up when a rule changes: the plans are made again, the ground stays
+VERSION = 4  # goes up when a rule changes: the plans are made again, the ground stays
 FIRST = D.region_start(0) // links.SQUARE  # first square of region 0
 UNIT = 48  # squares in a unit of the coarse map
 FAR = 2 * links.LONGEST + links.DETOUR + cities.PAD  # squares around a region that its city roads depend on
@@ -27,6 +27,7 @@ class Options:
     airports: float = 1.0
     roads: float = 1.0
     villages: float = 1.0
+    farms: float = 1.0
 
     @staticmethod
     def from_json(o) -> "Options":
@@ -38,7 +39,7 @@ class Options:
             except (TypeError, ValueError):
                 return 1.0
             return min(max(x, 0.0), 2.0) if x == x else 1.0
-        return Options(f("airports"), f("roads"), f("villages"))
+        return Options(f("airports"), f("roads"), f("villages"), f("farms"))
 
 
 class Store:
@@ -46,7 +47,7 @@ class Store:
 
     def __init__(self, world_folder: Path, digest: str, options: Options):
         self.options = options
-        text = f"{VERSION}|{digest}|{options.airports:g}|{options.roads:g}|{options.villages:g}"
+        text = f"{VERSION}|{digest}|{options.airports:g}|{options.roads:g}|{options.villages:g}|{options.farms:g}"
         root = Path(world_folder) / "civ"
         self.folder = root / hashlib.sha1(text.encode()).hexdigest()[:16]
         if root.exists():

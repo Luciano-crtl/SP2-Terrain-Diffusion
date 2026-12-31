@@ -7,7 +7,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from .. import drainage as D
-from . import airfields, links, names, roads, settle, store
+from . import airfields, farms, links, names, roads, settle, store
 
 TILE = 256
 PLAN_LEVELS = 3  # regions are planned for the map up to this level (as its rivers are)
@@ -18,7 +18,13 @@ ROOM = 110  # map px around a tile whose places can reach into it with their nam
 # The plugin's legend lists the same (MapOverlay.CivNames / CivColours).
 COLOURS = {"farming": (240, 208, 72), "logging": (60, 160, 72), "fishing": (64, 170, 226), "mining": (214, 92, 60),
            "quarrying": (178, 170, 160), "trade": (196, 104, 208), settle.STOP: (250, 250, 250)}
-ROAD = {"main": (255, 170, 60), "local": (246, 236, 208), "street": (246, 236, 208)}
+ROAD = {"main": (255, 170, 60), "local": (246, 236, 208), "street": (246, 236, 208), "branch": (232, 214, 176)}
+ROADS = {"main": (1,), "local": (0, 5), "branch": (4, 6), "street": (2, 3)}  # their kinds in roads.KINDS
+BRANCH_LEVELS = 3
+FARM_LEVELS = 5  # estates as they are laid out; farther than FIELD_LEVELS as one patch each
+FIELD_LEVELS = 3
+CROPS = ((150, 104, 66), (226, 196, 96), (104, 158, 54), (134, 178, 84), (244, 226, 60), (240, 186, 44), (84, 146, 70), (120, 206, 150), (232, 228, 216),
+         (150, 196, 92), (200, 206, 120), (150, 176, 112), (134, 100, 148), (70, 128, 60), (136, 142, 98), (92, 184, 72), (44, 110, 54))  # farms.CROPS
 BUILDINGS = ((206, 92, 74), (164, 124, 84), (250, 250, 255), (112, 128, 214), (232, 176, 84), (120, 196, 216))  # kinds of villages.py
 STREET_LEVELS = 1
 AIRPORT = {"regional": 11, "local": 9, "dirt": 7, "mountain": 7}  # half the length of the sign, px
@@ -83,6 +89,62 @@ def _place(d, x, y, tier, function):
             d.ellipse((x - r - 1, y - r - 1, x + r + 1, y + r + 1), outline=(255, 255, 255))
 
 
+def _reach(e) -> float:
+    """m from an estate's middle to the farthest of its fields' corners."""
+    if "reach" not in e:
+        f = e["fields"]
+        p = np.abs(f[:, 4:])
+        e["reach"] = float(np.where(f[:, 1] == 1.0, p[:, :2].max(1) + p[:, 2], p.max(1)).max()) if len(f) else 0.0
+    return e["reach"]
+
+
+def _farm(d, at, e, m, level):
+    f = e["fields"]
+    if not len(f):
+        return
+    size = _reach(e)
+    (x0, y0), (x1, y1) = at(-(e["z"] + size) / m - 0.5, (e["x"] - size) / m - 0.5), at(-(e["z"] - size) / m - 0.5, (e["x"] + size) / m - 0.5)
+    if x1 < 0 or y1 < 0 or x0 > TILE or y0 > TILE:
+        return
+    if level > FIELD_LEVELS:
+        most = np.bincount(f[:, 0].astype(int)).argmax()
+        cx, cz = e["x"] + float(f[:, 4].mean()), e["z"] + float(f[:, 5].mean())
+        x, y = at(-cz / m - 0.5, cx / m - 0.5)
+        r = max(500.0 * np.sqrt(e["km2"]) / m * D.CELL / 2 ** level, 1.0)
+        d.rectangle((x - r, y - r, x + r, y + r), fill=CROPS[most])
+        return
+    for r in f:
+        rgb = CROPS[int(r[0])]
+        if r[1] == 1.0:
+            x, y = at(-(e["z"] + r[5]) / m - 0.5, (e["x"] + r[4]) / m - 0.5)
+            s = float(r[6]) / m * D.CELL / 2 ** level
+            d.ellipse((x - s, y - s, x + s, y + s), fill=rgb)
+        else:
+            d.polygon([at(-(e["z"] + r[5 + 2 * k]) / m - 0.5, (e["x"] + r[4 + 2 * k]) / m - 0.5) for k in range(int(r[1]))], fill=rgb)
+
+
+def _crop_at(air, x, z, around) -> dict | None:
+    """The estate whose field lies at (x, z)."""
+    for k, estates in list(air.farms.items()):
+        if not around(k):
+            continue
+        for e in estates:
+            if max(abs(e["x"] - x), abs(e["z"] - z)) > _reach(e):
+                continue
+            for r in e["fields"]:
+                px, pz = x - e["x"], z - e["z"]
+                if r[1] == 1.0:
+                    inside = np.hypot(px - r[4], pz - r[5]) <= r[6]
+                else:
+                    p = r[4:4 + 2 * int(r[1])].reshape(-1, 2)
+                    s = np.roll(p, -1, 0) - p
+                    side = s[:, 0] * (pz - p[:, 1]) - s[:, 1] * (px - p[:, 0])
+                    inside = (side >= 0.0).all() or (side <= 0.0).all()
+                if inside:
+                    return {"crop": farms.NAMES[int(r[0])], "km2": round(e["km2"], 1), "giant": e["giant"]}
+    return None
+
+
 def layer(server, w, level: int, tx: int, ty: int, img: np.ndarray) -> tuple[np.ndarray, int, bool]:
     """The roads, places and airports over a tile (rows north to south). Returns (image, jobs queued,
     whether later plans leave the tile as it is)."""
@@ -145,6 +207,10 @@ def layer(server, w, level: int, tx: int, ty: int, img: np.ndarray) -> tuple[np.
                 places.append({"tier": settle.CITY, "function": settle.STOP, "px": (x, y), "airport": None,
                                "name": names.name(w.layout.seed, si, sj)})
 
+    if air is not None and level <= FARM_LEVELS:
+        for k in plans:
+            for e in air.farms.get(k, ()) if k in air.plans else ():
+                _farm(d, at, e, m, level)
     if level <= STREET_LEVELS:
         for q in built.values():
             x, y = at(-(q["houses"][:, 1] + q["z"]) / m - 0.5, (q["houses"][:, 0] + q["x"]) / m - 0.5)
@@ -152,16 +218,16 @@ def layer(server, w, level: int, tx: int, ty: int, img: np.ndarray) -> tuple[np.
                 if -4 < a < TILE + 4 and -4 < b < TILE + 4:
                     s = 0.5 if level or h[8] < 2 else 1.0
                     d.rectangle((a - s, b - s, a + s, b + s), fill=BUILDINGS[int(h[8])])
-    for kind in ("street", "local", "main"):
-        if level > {"street": STREET_LEVELS, "local": VILLAGE_LEVELS, "main": COARSE_LEVELS}[kind]:
+    for kind in ("street", "branch", "local", "main"):
+        if level > {"street": STREET_LEVELS, "branch": BRANCH_LEVELS, "local": VILLAGE_LEVELS, "main": COARSE_LEVELS}[kind]:
             continue
-        width = {"main": 3 if level <= 3 else 2, "local": 2 if level <= 2 else 1, "street": 1}[kind]
+        width = {"main": 3 if level <= 3 else 2, "local": 2 if level <= 2 else 1, "branch": 1, "street": 1}[kind]
         for k, q in plans.items():
             laid = air.roads.get(k) if air is not None and k in air.plans else None
-            for r in laid or q["roads"]:
+            for r in laid or q["roads"] + q.get("branches", []):
                 if "stub" in r:
                     continue
-                if r["kind"] in (kind, roads.CODE[kind]) or kind == "street" and r["kind"] == roads.CODE["avenue"]:
+                if (r["kind"] if laid else roads.CODE[r["kind"]]) in ROADS[kind]:
                     if laid:  # as it is on the ground
                         s = r["p"][::max(1, int(p * 3 // 4))]
                         s = np.concatenate([s, r["p"][-1:]])
@@ -171,7 +237,7 @@ def layer(server, w, level: int, tx: int, ty: int, img: np.ndarray) -> tuple[np.
                         line = list(zip(x.tolist(), y.tolist()))
                     else:
                         line = [at(*c) for c in r["cells"]]
-                    if level <= 3 and kind != "street":
+                    if level <= 3 and kind in ("main", "local") or level <= 1 and kind == "branch":
                         d.line([z for c in line for z in c], fill=(40, 34, 30), width=width + 2, joint="curve")
                     d.line([z for c in line for z in c], fill=ROAD[kind], width=width, joint="curve")
 
@@ -228,11 +294,13 @@ def probe(w, x: float, z: float, reach: float) -> dict | None:
         return {k: q[k] for k in ("name", "tier", "function", "also", "people", "airport", "road", "heightM", "x", "z", "houses") if k in q}
     if here is None:
         return None
+    if air is not None and (farm := _crop_at(air, x, z, lambda k: k == (u, v))) is not None:
+        return {"farm": farm}
     near = max(reach / m, 1.5)
     laid = air.roads.get((u, v)) if air is not None and (u, v) in air.plans else None
     if laid:
         best = min(((float(np.hypot(r["p"][:, 0] - x, r["p"][:, 1] - z).min()), -(r["kind"] == 1), r["kind"]) for r in laid if "stub" not in r), default=(np.inf, 0, 0))
-        return {"roadHere": roads.KINDS[best[2]].name.replace("avenue", "street")} if best[0] <= max(reach, 100.0) else {}
+        return {"roadHere": roads.KINDS[best[2]].name.replace("avenue", "street").replace("farm", "dirt").replace("second", "local")} if best[0] <= max(reach, 100.0) else {}
     for kind in ("main", "local"):
         for road in here["roads"]:
             if road["kind"] == kind and (np.hypot(*(np.array(road["cells"], dtype=np.float64) - (r, c)).T) <= near).any():

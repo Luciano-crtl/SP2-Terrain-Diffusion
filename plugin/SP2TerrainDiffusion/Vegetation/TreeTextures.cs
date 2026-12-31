@@ -24,10 +24,10 @@ namespace SP2TerrainDiffusion.Vegetation
             return h ^ (h >> 16);
         }
 
-        private static float Rand(int x, int y, int seed) => (Hash(x, y, seed) & 0xFFFFFF) / 16777216f;
+        internal static float Rand(int x, int y, int seed) => (Hash(x, y, seed) & 0xFFFFFF) / 16777216f;
 
         // value noise with periods px, py (cells)
-        private static float Value(float x, float y, int px, int py, int seed)
+        internal static float Value(float x, float y, int px, int py, int seed)
         {
             int x0 = (int)Math.Floor(x), y0 = (int)Math.Floor(y);
             float fx = x - x0, fy = y - y0;
@@ -38,7 +38,7 @@ namespace SP2TerrainDiffusion.Vegetation
             return Lerp(Lerp(v00, v10, fx), Lerp(v01, v11, fx), fy);
         }
 
-        private static float Fbm(float u, float v, int px, int py, int octaves, int seed)
+        internal static float Fbm(float u, float v, int px, int py, int octaves, int seed)
         {
             float sum = 0f, amp = 0.5f, norm = 0f;
             for (int o = 0; o < octaves; o++)
@@ -280,7 +280,7 @@ namespace SP2TerrainDiffusion.Vegetation
             a[k] = Math.Max(a[k], cover);
         }
 
-        private static void Bleed(float[] r, float[] g, float[] b, float[] a, int size)
+        internal static void Bleed(float[] r, float[] g, float[] b, float[] a, int size)
         {
             bool[] known = new bool[size * size];
             for (int i = 0; i < known.Length; i++) known[i] = a[i] > 0.02f;
@@ -312,7 +312,7 @@ namespace SP2TerrainDiffusion.Vegetation
 
         // ---- mips ----
 
-        private static byte[][] Mips(byte[] first, int w, int h, bool coverage, float cutoff)
+        internal static byte[][] Mips(byte[] first, int w, int h, bool coverage, float cutoff)
         {
             int levels = 1;
             for (int s = Math.Max(w, h); s > 1; s >>= 1) levels++;

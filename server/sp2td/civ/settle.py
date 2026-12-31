@@ -7,7 +7,7 @@ from scipy import ndimage
 from .. import biomes, drainage as D, geology, hydrology as H
 from ..fastnoise import fbm
 from ..noise import smoothstep, u01
-from . import links, names
+from . import farms, links, names
 
 FUNCTIONS = ("farming", "logging", "fishing", "mining", "quarrying", "trade")
 SHARE = (0.34, 0.16, 0.15, 0.12, 0.09, 0.14)  # of the towns and villages, where the region has the places
@@ -22,6 +22,12 @@ LEAST = 0.10  # site x resource a village needs
 ROAD_MOST = 60.0  # km of level road a village gets, at density 1; further from everything it stays without one
 STOP_KM = 40.0  # of a main road without a settlement before it gets a stop
 AIRPORTS = 10.0  # in a region of land only, at density 1 (Brazil: one for 1600 km2)
+# The smaller roads into the country, each growing out of those before it, until nothing worth reaching is far from one: the kind; km from a road that a
+# place must be; km between two of them (cells: a power of two); how many of the places worth it get one.
+RIBS_KM = 3.0, 6.5  # km between the side roads of a main or local one, which leave it square, one beside the other, where the land is flat and good
+RIB_KM = 2.0, 24.0  # how long they are
+GRID_KM = 3.2  # km between the roads of the open plains that were divided by the ruler, straight north and south, east and west
+BRANCHES = (("farm", 5.0, 32, 1.5), ("farm", 2.4, 16, 1.1), ("track", 1.1, 8, 0.75))
 METAL = [geology.CLASSES.index(c) for c in ("va", "vi", "vb", "pa", "pi", "pb", "mt")]
 STONE = [geology.CLASSES.index(c) for c in ("ss", "sm", "sc", "ev", "pa")]
 
@@ -120,7 +126,7 @@ def fields(plan: dict, climate, layout, u: int, v: int) -> dict:
     trade = np.maximum.reduce([near(mouth), 0.9 * near(meet), 0.55 * near(main)])
     return {"site": site, "land": land, "sea": sea, "lake": lake, "river": river, "q": q, "g": g, "slope": slope, "dry": dry,
             "value": np.stack([farming, logging, fishing, mining, quarrying, trade]), "mouth": near(mouth), "main": near(main | meet),
-            "cell": cell, "temp": temp, "arid": grow["dry"]}
+            "cell": cell, "temp": temp, "arid": grow["dry"], "season": grow["season"], "to_fresh": to_fresh}
 
 
 def _squares(a: np.ndarray) -> np.ndarray:
@@ -346,6 +352,201 @@ class Region:
         n[0] = 0
         return int(n.argmax())
 
+    def _mains(self):
+        out = np.zeros((D.N, D.N), dtype=np.bool_)
+        for r in self.roads:
+            if r["kind"] == "main":
+                out[tuple(np.array(r["cells"]).T)] = True
+        return out
+
+    def pave(self):
+        """The country roads that lead from a town to the main roads are asphalt too."""
+        main = self._mains()
+        used = np.zeros((D.N, D.N), dtype=bool)
+        dirt = np.ascontiguousarray(~self.road)
+        for p in self.places:
+            if p["tier"] == VILLAGE or not p["road"] or not main.any():
+                continue
+            dist, par, t = links.cheapest(self.f["g"], dirt, self.price, self.flow, self.road, np.array([p["cell"][0] * D.N + p["cell"][1]]), main, 1e12, self.cell)
+            if t >= 0:
+                way = links.path_to(par, t)
+                used[way // D.N, way % D.N] = True
+        for r in self.roads:
+            r["paved"] = r["kind"] == "main" or bool(used[tuple(np.array(r["cells"]).T)].mean() > 0.6)
+
+    def branches(self):
+        """Roads into the land between: branches off every road, smaller ones off those and tracks at last, many where the soil is good and people are near,
+        some in the forests and by the mines, few or none in the wild (but for the parts of the world whose far land is farmed). They end in the land they
+        are for. Those before stay as they are; self.road has all of them after this."""
+        self.minor: list = []
+        d, f, layout = self.o.roads, self.f, self.layout
+        good, self.farmed_dry, self.graze = farms.land(f, layout, self.u, self.v)
+        reach, self.home = farms.access(f, self.places, self.cities, self.first, self.road, SQUARE, self._mains())
+        self.good, self.reach = good, reach
+        N, km = D.N, self.cell / 1000.0
+        self.square, self.clear, self.frontier = np.zeros((N, N), dtype=bool), np.ones((N, N), dtype=bool), np.zeros((N, N))
+        if d <= 0.0:
+            return
+        r0, c0 = D.region_start(self.u), D.region_start(self.v)
+        x, z = np.meshgrid((np.arange(N) + c0 + 0.5) * km, -(np.arange(N) + r0 + 0.5) * km)
+        self.frontier = smoothstep(0.52, 0.62, fbm(x / farms.FRONTIER_KM, z / farms.FRONTIER_KM, layout.seed, 965, 2) * 0.5 + 0.5)
+        worth = np.maximum(good * np.maximum(reach, 0.75 * self.frontier), 0.4 * f["value"][1] * np.maximum(reach, 0.3 + 0.4 * self.frontier))
+        worth = np.maximum(worth, 0.5 * np.maximum(f["value"][3], f["value"][4]) * np.maximum(reach, 0.2))
+        i, j = np.ogrid[:N, :N]
+        for p in self.places:  # the houses need room
+            far = {CITY: 3000.0, TOWN: 1300.0}.get(p["tier"], 700.0) / self.cell
+            self.clear &= (i - p["cell"][0]) ** 2 + (j - p["cell"][1]) ** 2 > far * far
+        block = self.block.copy()
+        block[:4], block[-4:], block[:, :4], block[:, -4:] = True, True, True, True
+        price = np.where(block | self.clear, self.price, np.maximum(self.price, 400.0))
+        # Small roads wind a little even where the land is flat.
+        ground = f["g"] + 14.0 * fbm(x / 1.7, z / 1.7, layout.seed, 966, 2)
+        worth = np.where(block | ~self.clear | f["river"] | (f["slope"] > 11.0), 0.0, worth)
+        self._ruled(worth, block, d)
+        worth = np.where(self.square, 0.0, worth)
+        self._ribs(worth, block, price, ground, d)
+        for level, (kind, away, side, share) in enumerate(BRANCHES):
+            if not self.road.any():
+                return
+            far = ndimage.distance_transform_edt(~self.road) * km
+            n = N // side
+            si, sj = np.meshgrid(np.arange(n) + r0 // side, np.arange(n) + c0 // side, indexing="ij")
+            v = np.where(far >= away, worth, 0.0) * (0.7 + 0.3 * u01(layout.seed, 1020 + level, np.arange(r0, r0 + N)[:, None], np.arange(c0, c0 + N)[None]))
+            v = v.reshape(n, side, n, side).transpose(0, 2, 1, 3).reshape(n, n, -1)
+            at = v.argmax(-1)
+            top = np.take_along_axis(v, at[..., None], -1)[..., 0]
+            a, b = np.nonzero((top > 0.03) & (u01(layout.seed, 1030 + level, si, sj) < share * d * top))
+            ends = [(float(far[p, q]), int(p), int(q)) for p, q in zip(a * side + at[a, b] // side, b * side + at[a, b] % side)]
+            for _, p, q in sorted(ends):  # the nearest first, so that those beyond go on from them
+                pad = int((3.0 * away + 4.0) / km)
+                lo, hi = (max(p - pad, 0), max(q - pad, 0)), (min(p + pad, N), min(q + pad, N))
+                box = np.s_[lo[0]:hi[0], lo[1]:hi[1]]
+                w = hi[1] - lo[1]
+                road = np.ascontiguousarray(self.road[box])
+                if not road.any() or road[max(p - lo[0] - 2, 0):p - lo[0] + 3, max(q - lo[1] - 2, 0):q - lo[1] + 3].any():
+                    continue
+                _d, par, t = links.cheapest(np.ascontiguousarray(ground[box]), np.ascontiguousarray(block[box]), np.ascontiguousarray(price[box]), np.ascontiguousarray(self.flow[box]), road,
+                                            np.array([(p - lo[0]) * w + q - lo[1]]), road, 5000.0 * away * max(d, 0.5), self.cell)
+                if t < 0:
+                    continue
+                way = links.path_to(par, t)
+                a_, b_ = way // w + lo[0], way % w + lo[1]
+                self.road[a_, b_] = True
+                self.minor.append({"kind": kind, "cells": np.column_stack([a_, b_]).tolist()})
+
+    def _ruled(self, worth, block, d):
+        """The plains divided by the ruler: self.square, and their straight roads (with "line", its two ends in m)."""
+        N, m = D.N, self.cell
+        f, seed = self.f, self.layout.seed
+        r0, c0 = D.region_start(self.u), D.region_start(self.v)
+        x, z = np.meshgrid((np.arange(N) + c0 + 0.5) * m / 95e3, -(np.arange(N) + r0 + 0.5) * m / 95e3)
+        wide = max(int(round(7000.0 / m)) | 1, 3)
+        flat = ndimage.uniform_filter(f["slope"] + 6.0 * (f["sea"] | f["lake"]), wide)
+        open_ = smoothstep(0.35, 0.7, ndimage.uniform_filter(np.minimum(f["arid"], 5.0), wide)) * (1.0 - smoothstep(2.6, 4.5, flat))
+        self.square = (fbm(x, z, seed, 969, 2) * 0.5 + 0.5) * open_ > 0.45
+        if not self.square.any() or not self.road.any():
+            return
+        G = 1000.0 * GRID_KM
+        lines = {}
+        for axis in (0, 1):  # 0: north and south, at x = line * G
+            first = (c0 if axis == 0 else -(r0 + N)) * m
+            for line in range(int(np.ceil(first / G)), int(np.floor((first + N * m) / G)) + 1):
+                start = (-(r0 + N) if axis == 0 else c0) * m
+                for part in range(int(np.ceil(start / G)), int(np.floor((start + N * m) / G))):
+                    along = (part + (np.arange(24) + 0.5) / 24.0) * G
+                    a, b = (np.full(24, line * G), along) if axis == 0 else (along, np.full(24, line * G))
+                    j, i = np.floor(a / m).astype(int) - c0, np.floor(-b / m).astype(int) - r0
+                    if min(i.min(), j.min()) < 4 or max(i.max(), j.max()) >= N - 4:
+                        continue
+                    if block[i, j].any() or self.square[i, j].mean() < 0.6 or f["slope"][i, j].max() > 9.0 or (f["q"][i, j] > 60.0).any() or (~self.clear[i, j]).mean() > 0.4:
+                        continue
+                    if worth[i, j].mean() < 0.12 or float(u01(seed, 1050 + axis, line, part)) > 0.88 * min(0.5 + 0.5 * d, 1.1):
+                        continue
+                    lines.setdefault((axis, line), []).append(part)
+        for (axis, line), parts in lines.items():
+            for run in np.split(np.array(parts), np.nonzero(np.diff(parts) > 1)[0] + 1):
+                lo, hi = float(run[0] * G), float((run[-1] + 1) * G)
+                along = np.linspace(lo, hi, int((hi - lo) / m * 2) + 2)[1:-1]
+                a, b = (np.full(len(along), line * G), along) if axis == 0 else (along, np.full(len(along), line * G))
+                j, i = np.floor(a / m).astype(int) - c0, np.floor(-b / m).astype(int) - r0
+                keep = np.r_[True, (np.diff(i) != 0) | (np.diff(j) != 0)]
+                i, j = i[keep], j[keep]
+                self.road[i, j] = True
+                self.minor.append({"kind": "farm", "cells": np.column_stack([i, j]).tolist(), "line": [line * G, lo, line * G, hi] if axis == 0 else [lo, line * G, hi, line * G]})
+
+    def _ribs(self, worth, block, price, ground, d):
+        """The side roads of the country's larger ones, like a fish's bones: each goes on as long as the land is worth it."""
+        N, km, seed = D.N, self.cell / 1000.0, self.layout.seed
+        r0, c0 = D.region_start(self.u), D.region_start(self.v)
+        there = np.argwhere(self.road)
+        none = np.zeros((N, N), dtype=np.bool_)
+        for r in sorted(self.roads, key=lambda r: (r["kind"] != "main", -len(r["cells"]))):
+            c = np.array(r["cells"], dtype=np.float64)
+            if len(c) < 12:
+                continue
+            s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(c, axis=0).T))] * km
+            line = ndimage.uniform_filter1d(c, 13, axis=0, mode="nearest")
+            step = np.gradient(line, axis=0)
+            step /= np.maximum(np.hypot(*step.T), 1e-9)[:, None]
+            for side in (1.0, -1.0):
+                at = 1.5
+                while at < s[-1] - 1.0:
+                    k = int(np.searchsorted(s, at))
+                    a, b = (int(t) for t in c[k])
+                    u = [float(u01(seed, 1040 + n, a + r0, (b + c0) * 2 + (side > 0))) for n in range(4)]
+                    at += (RIBS_KM[0] + (RIBS_KM[1] - RIBS_KM[0]) * u[0]) / max(d, 0.4) ** 0.5
+                    if u[1] > 0.9:
+                        continue
+                    lean = 0.3 * (u[2] - 0.5)
+                    t = step[k]
+                    out = np.array([-t[1], t[0]]) * side
+                    out = out * np.cos(lean) + t * np.sin(lean)
+                    # How far: neighbours reach about as far, some much less.
+                    x, z = (b + c0) * km / 14.0, -(a + r0) * km / 14.0
+                    most = RIB_KM[1] * float(np.clip(0.55 + 0.6 * fbm(np.array([x]), np.array([z]), seed, 967, 2)[0], 0.1, 1.0)) * (0.35 + 0.65 * u[3] ** 0.6)
+                    far = np.arange(1, int(most / km) + 1)
+                    p = np.rint(c[k] + far[:, None] * out).astype(int)
+                    inside = np.cumprod((p >= 4).all(1) & (p < N - 4).all(1)).astype(bool)
+                    p, far = p[inside], far[inside]
+                    if len(p) < RIB_KM[0] / km:
+                        continue
+                    ok = np.cumprod(~block[p[:, 0], p[:, 1]] & (self.f["slope"][p[:, 0], p[:, 1]] < 9.0)).astype(bool)
+                    p, far = p[ok], far[ok]
+                    if len(p) < RIB_KM[0] / km:
+                        continue
+                    near = np.sqrt(((p[:, None] - there[None]) ** 2).sum(-1).min(1)) * km
+                    ok = np.cumprod((near >= 1.7) | (far * km < 2.2)).astype(bool)
+                    p = p[ok]
+                    w = worth[p[:, 0], p[:, 1]]
+                    good = np.nonzero(w > 0.1)[0]
+                    if not len(good):
+                        continue
+                    gaps = np.nonzero(np.diff(np.r_[0, good]) * km > 2.5)[0]
+                    last = good[gaps[0] - 1] if len(gaps) and gaps[0] else -1 if len(gaps) else good[-1]
+                    if (last + 1) * km < RIB_KM[0] or w[:last + 1].mean() < 0.1 + 0.15 * u[1]:
+                        continue
+                    e = p[last]
+                    pad = int(3.0 / km)
+                    lo, hi = np.maximum(np.minimum(e, (a, b)) - pad, 0), np.minimum(np.maximum(e, (a, b)) + pad + 1, N)
+                    box = np.s_[lo[0]:hi[0], lo[1]:hi[1]]
+                    wide = int(hi[1] - lo[1])
+                    goal = np.zeros(tuple(hi - lo), dtype=np.bool_)
+                    goal[a - lo[0], b - lo[1]] = True
+                    _d, par, t_ = links.cheapest(np.ascontiguousarray(ground[box]), np.ascontiguousarray(block[box]), np.ascontiguousarray(price[box]), np.ascontiguousarray(self.flow[box]),
+                                                 np.ascontiguousarray(none[box]), np.array([(e[0] - lo[0]) * wide + e[1] - lo[1]]), goal, 3000.0 * (last + 1) * km + 3000.0, self.cell)
+                    if t_ < 0:
+                        continue
+                    way = links.path_to(par, t_)
+                    i, j = way // wide + lo[0], way % wide + lo[1]
+                    hit = np.nonzero(self.road[i, j])[0]
+                    n = int(hit[0]) + 1 if len(hit) else len(i)
+                    i, j = i[:n], j[:n]
+                    if n * km < RIB_KM[0]:
+                        continue
+                    self.road[i, j] = True
+                    there = np.concatenate([there, np.column_stack([i, j])])
+                    self.minor.append({"kind": "farm", "cells": np.column_stack([i, j]).tolist()})
+
     # --- sizes, names, airports
 
     def towns(self):
@@ -432,6 +633,9 @@ class Region:
         self.towns()
         self.finish()
         self.airports()
+        self.pave()
+        self.branches()
+        estates = farms.choose(self)  # last: nothing else depends on them
         r0, c0 = D.region_start(self.u), D.region_start(self.v)
         m = D.CELL * self.layout.spacing
         for p in self.places:
@@ -440,8 +644,8 @@ class Region:
             p["x"], p["z"] = round((j + c0 + 0.5) * m, 1), round(-(i + r0 + 0.5) * m, 1)
             p["heightM"] = round(float(self.f["g"][i, j]))
             p["score"] = round(p["score"], 3)
-        for r in self.roads:
+        for r in self.roads + self.minor:
             r["cells"] = [[a + r0, b + c0] for a, b in r["cells"]]
         gates = [[*key, c] for key, c in sorted(self.gates.items()) if c is not None]
         return {"u": self.u, "v": self.v, "land": round(float(self.f["land"].mean()), 4), "settlements": self.places, "roads": self.roads,
-                "gates": gates, "info": self.info}
+                "branches": self.minor, "farms": estates, "soil": farms.soil(self), "gates": gates, "info": self.info}

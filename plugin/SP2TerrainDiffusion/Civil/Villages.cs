@@ -33,7 +33,7 @@ namespace SP2TerrainDiffusion.Civil
         public sealed class Place
         {
             public string Name, Function;
-            public bool Town, City;
+            public bool Town, City, Farm;     // Farm: an estate's farmstead (Farms)
             public int People;
             public float Temp, Dry;      // °C and Holdridge's aridity there
             public double X, Z;          // its middle
@@ -51,7 +51,8 @@ namespace SP2TerrainDiffusion.Civil
         }
 
         private static readonly string[] Functions = { "farming", "logging", "fishing", "mining", "quarrying", "trade", "roadside" };
-        private const int Version = 4, Columns = 12;
+        private const int Version = 4;
+        public const int Columns = 12;    // of a building in the files
         private const float Cell = 64f, Margin = 40f;    // m: Distance() looks that far
         public const float Far = Margin;
 
@@ -140,24 +141,31 @@ namespace SP2TerrainDiffusion.Civil
                 p.Function = Functions[function];
                 p.Name = Encoding.UTF8.GetString(data, at, letters);
                 at += letters;
-                p.Houses = new House[houses];
-                for (int k = 0; k < houses; k++, at += 4 * Columns)
-                {
-                    int row = at;
-                    float F(int c) => BitConverter.ToSingle(data, row + 4 * c);
-                    for (int c = 0; c < Columns; c++)
-                        if (!(Math.Abs(F(c)) < 1e6f)) throw new FormatException("a damaged file of villages");
-                    if (!(Math.Abs(F(0)) < 1e4f && Math.Abs(F(1)) < 1e4f && F(3) > 0f && F(3) < 300f && F(4) > 0f && F(4) < 300f)) throw new FormatException("a damaged file of villages");
-                    p.Houses[k] = new House
-                    {
-                        X = (float)(p.X + F(0)), Z = (float)(p.Z + F(1)), Heading = F(2), SinH = (float)Math.Sin(F(2)), CosH = (float)Math.Cos(F(2)), Width = F(3), Depth = F(4), Floor = F(5), Low = F(6),
-                        Floors = (int)F(7), Kind = (What)(int)F(8), Luck = F(9), LotWidth = F(10), LotDepth = F(11),
-                    };
-                }
-                at += 8 * side * side;    // the ground's plan: the server's own
+                p.Houses = Buildings(data, at, houses, p.X, p.Z);
+                at += 4 * Columns * houses + 8 * side * side;    // the ground's plan is the server's own
                 places.Add(p);
             }
             return places;
+        }
+
+        // Rows of buildings, their places counted from (x, z).
+        public static House[] Buildings(byte[] data, int at, int count, double x, double z)
+        {
+            House[] all = new House[count];
+            for (int k = 0; k < count; k++, at += 4 * Columns)
+            {
+                int row = at;
+                float F(int c) => BitConverter.ToSingle(data, row + 4 * c);
+                for (int c = 0; c < Columns; c++)
+                    if (!(Math.Abs(F(c)) < 1e6f)) throw new FormatException("a damaged file of buildings");
+                if (!(Math.Abs(F(0)) < 1e4f && Math.Abs(F(1)) < 1e4f && F(3) > 0f && F(3) < 300f && F(4) > 0f && F(4) < 300f)) throw new FormatException("a damaged file of buildings");
+                all[k] = new House
+                {
+                    X = (float)(x + F(0)), Z = (float)(z + F(1)), Heading = F(2), SinH = (float)Math.Sin(F(2)), CosH = (float)Math.Cos(F(2)), Width = F(3), Depth = F(4), Floor = F(5), Low = F(6),
+                    Floors = (int)F(7), Kind = (What)(int)F(8), Luck = F(9), LotWidth = F(10), LotDepth = F(11),
+                };
+            }
+            return all;
         }
     }
 }
