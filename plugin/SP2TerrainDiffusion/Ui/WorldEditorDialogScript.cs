@@ -23,7 +23,7 @@ namespace SP2TerrainDiffusion.Ui
         private string originalKey = "";
         private bool originalFine;
         private bool originalGullies;
-        private (float, float, float, float, float) originalCivil;
+        private (float, float, float, float, float, float) originalCivil;
         private bool rebuildRequested;
 
         public override void OnWidgetInitialized(Widget widget)
@@ -236,6 +236,8 @@ namespace SP2TerrainDiffusion.Ui
                 WorldLimits.FarmDensity, draft.FarmDensity, DensityText, x => draft.FarmDensity = x);
             Slide("Industry", "Outside the towns: power plants of every kind with their lines, dams that flood a valley, refineries, oil fields, mines, ports, petrol stations, masts and lighthouses. 0 = none.",
                 WorldLimits.IndustryDensity, draft.IndustryDensity, DensityText, x => draft.IndustryDensity = x);
+            Slide("Railways", "Freight lines that bring grain, timber, ore and oil to the ports, with freight yards, bridges, tunnels and level crossings. They need Roads and Industry. 0 = none.",
+                WorldLimits.RailDensity, draft.RailDensity, DensityText, x => draft.RailDensity = x);
         }
 
         private void BuildFooter()
@@ -276,9 +278,9 @@ namespace SP2TerrainDiffusion.Ui
             Close();
         }
 
-        private (float, float, float, float, float) Civil()
+        private (float, float, float, float, float, float) Civil()
         {
-            return (draft.AirportDensity, draft.RoadDensity, draft.VillageDensity, draft.FarmDensity, draft.IndustryDensity);
+            return (draft.AirportDensity, draft.RoadDensity, draft.VillageDensity, draft.FarmDensity, draft.IndustryDensity, draft.RailDensity);
         }
 
         // Back to the default sliders (name, seed, mode and add-ons stay).
@@ -309,6 +311,7 @@ namespace SP2TerrainDiffusion.Ui
             draft.VillageDensity = d.VillageDensity;
             draft.FarmDensity = d.FarmDensity;
             draft.IndustryDensity = d.IndustryDensity;
+            draft.RailDensity = d.RailDensity;
             rebuildRequested = true;
         }
 

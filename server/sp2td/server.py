@@ -46,8 +46,8 @@ from .civ import airfields, draw as civ_draw, roads
 from .pipeline import Layout, make_pipeline_class
 from .settings import WorldSettings
 
-VERSION = "0.32.0"
-API = 21
+VERSION = "0.33.0"
+API = 22
 log = logging.getLogger("sp2td")
 
 AIR_STEP_S = 2.0  # between two looks at what the airfields still need
@@ -767,6 +767,8 @@ class Server:
                 log.info("[VILLAGES] region (%d,%d) of %s: %d laid out with %d houses, %d without room", u, v, w.id, i["villages"], i["houses"], len(i["noRoom"]))
             if i.get("sites"):
                 log.info("[SITES] region (%d,%d) of %s: %s; %.0f km of power lines; without room: %s", u, v, w.id, ", ".join(f"{n} {k}" for k, n in i["sites"].items()), i.get("lineKm", 0.0), i.get("siteless") or "none")
+            if i.get("rails", {}).get("km"):
+                log.info("[RAILS] region (%d,%d) of %s: %s", u, v, w.id, i["rails"])
             if laid["farms"]:
                 log.info("[FARMS] region (%d,%d) of %s: %d with %.0f km2 of land in %d fields, %.0f km of dirt roads and %.0f km of tracks between them; %d without room", u, v, w.id, i["farms"], i["farmland"],
                          i["fields"], i.get("branchKm", 0.0), i.get("trackKm", 0.0), i["farmsLost"])

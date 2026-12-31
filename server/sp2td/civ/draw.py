@@ -18,13 +18,16 @@ ROOM = 110  # map px around a tile whose places can reach into it with their nam
 # The plugin's legend lists the same (MapOverlay.CivNames / CivColours).
 COLOURS = {"farming": (240, 208, 72), "logging": (60, 160, 72), "fishing": (64, 170, 226), "mining": (214, 92, 60),
            "quarrying": (178, 170, 160), "trade": (196, 104, 208), settle.STOP: (250, 250, 250)}
-ROAD = {"motorway": (255, 120, 50), "main": (255, 170, 60), "local": (246, 236, 208), "street": (246, 236, 208), "ramp": (255, 150, 60), "branch": (232, 214, 176)}
-ROADS = {"motorway": (7,), "main": (1,), "local": (0, 5), "branch": (4, 6), "street": (2, 3), "ramp": (8, 9)}  # their kinds in roads.KINDS
+ROAD = {"motorway": (255, 120, 50), "main": (255, 170, 60), "local": (246, 236, 208), "street": (246, 236, 208), "ramp": (255, 150, 60), "branch": (232, 214, 176), "rail": (24, 26, 34)}
+ROADS = {"motorway": (7,), "main": (1,), "local": (0, 5), "branch": (4, 6), "street": (2, 3), "ramp": (8, 9), "rail": (11,)}  # their kinds in roads.KINDS
 # What stands outside the villages (sites.py): its colour, the last level it is drawn at and the last its name is.
 ENERGY, INDUSTRY, PIT, PORT, FUEL, OTHER, WATER = (255, 222, 40), (236, 110, 60), (170, 110, 60), (60, 150, 240), (90, 226, 130), (226, 228, 236), (62, 128, 214)
+RAIL = (150, 154, 170)
 SITES = {"hydro": (ENERGY, 5, 3), "nuclear": (ENERGY, 5, 3), "coal": (ENERGY, 5, 3), "wind": (ENERGY, 5, 2), "solar": (ENERGY, 5, 2), "refinery": (INDUSTRY, 5, 3), "oil": (INDUSTRY, 5, 2), "port": (PORT, 5, 3),
-         "pit": (PIT, 5, 3), "dish": (OTHER, 4, 2), "lighthouse": (OTHER, 3, 1), "lookout": (OTHER, 3, 1), "mast": (OTHER, 3, 0), "fuel": (FUEL, 3, 1)}
+         "pit": (PIT, 5, 3), "dish": (OTHER, 4, 2), "lighthouse": (OTHER, 3, 1), "lookout": (OTHER, 3, 1), "mast": (OTHER, 3, 0), "fuel": (FUEL, 3, 1), "freight": (RAIL, 4, 2)}
 LINE_LEVELS = 3  # of the power lines
+RAIL_LEVELS = 6
+SLEEPER = 5.0  # map px of a railway's white and black pieces
 BRANCH_LEVELS = 3
 FARM_LEVELS = 5  # estates as they are laid out; farther than FIELD_LEVELS as one patch each
 FIELD_LEVELS = 3
@@ -247,10 +250,10 @@ def layer(server, w, level: int, tx: int, ty: int, img: np.ndarray) -> tuple[np.
                 if -4 < a < TILE + 4 and -4 < b < TILE + 4 and (h[8] < len(BUILDINGS) or min(h[3], h[4]) > 15.0 and h[8] not in yards.COVERS):
                     s = 0.5 if level or h[8] < 2 else 1.0
                     d.rectangle((a - s, b - s, a + s, b + s), fill=BUILDINGS[int(h[8]) if h[8] < len(BUILDINGS) else 5])  # large pieces as depots
-    for kind in ("street", "branch", "local", "main", "ramp", "motorway"):
-        if level > {"street": STREET_LEVELS, "ramp": STREET_LEVELS, "branch": BRANCH_LEVELS, "local": VILLAGE_LEVELS, "main": COARSE_LEVELS, "motorway": COARSE_LEVELS}[kind]:
+    for kind in ("street", "branch", "local", "main", "ramp", "motorway", "rail"):
+        if level > {"rail": RAIL_LEVELS, "street": STREET_LEVELS, "ramp": STREET_LEVELS, "branch": BRANCH_LEVELS, "local": VILLAGE_LEVELS, "main": COARSE_LEVELS, "motorway": COARSE_LEVELS}[kind]:
             continue
-        width = {"motorway": 4 if level <= 3 else 2, "main": 3 if level <= 3 else 2, "local": 2 if level <= 2 else 1, "branch": 1, "street": 1, "ramp": 1}[kind]
+        width = {"rail": 3 if level <= 3 else 2, "motorway": 4 if level <= 3 else 2, "main": 3 if level <= 3 else 2, "local": 2 if level <= 2 else 1, "branch": 1, "street": 1, "ramp": 1}[kind]
         for k, q in plans.items():
             laid = air.roads.get(k) if air is not None and k in air.plans else None
             for r in laid or q["roads"] + q.get("branches", []):
@@ -273,6 +276,13 @@ def layer(server, w, level: int, tx: int, ty: int, img: np.ndarray) -> tuple[np.
                     if level <= 3 and kind in ("motorway", "main", "local") or level <= 1 and kind == "branch":
                         d.line([z for c in line for z in c], fill=(40, 34, 30), width=width + 2, joint="curve")
                     d.line([z for c in line for z in c], fill=ROAD[kind], width=width, joint="curve")
+                    if kind == "rail":
+                        q_ = np.array(line)
+                        run = np.r_[0.0, np.cumsum(np.hypot(*np.diff(q_, axis=0).T))]
+                        s = np.arange(0.0, run[-1], SLEEPER)
+                        q_ = np.column_stack([np.interp(s, run, q_[:, k]) for k in (0, 1)]).tolist()
+                        for a, b in zip(q_[::2], q_[1::2]):
+                            d.line((*a, *b), fill=(250, 250, 250), width=max(width - 2, 1))
 
     if level <= LINE_LEVELS:
         for q in plants:
@@ -343,7 +353,7 @@ def probe(w, x: float, z: float, reach: float) -> dict | None:
                 if abs(k[0] - u) < 2 and abs(k[1] - v) < 2 for f in p["fields"]), default=None, key=lambda t: t[:2])
     if near is not None and near[0] <= max(reach, near[2]["length"] / 2.0) ** 2 and (best is None or near[0] < best[0]):
         return {"airfield": {k: near[2][k] for k in ("name", "kind", "x", "z", "height", "grade", "heading", "length", "width", "free", "paved")}}
-    plant = min((((q["x"] - x) ** 2 + (q["z"] - z) ** 2, k) for k, q in enumerate(every) if q["tier"] == sites.SITE and (q["function"] != "power" or not (q["houses"][:, 8] == yards.PYLON).any())), default=None)
+    plant = min((((q["x"] - x) ** 2 + (q["z"] - z) ** 2, k) for k, q in enumerate(every) if q["tier"] == sites.SITE and q["function"] != "rail" and (q["function"] != "power" or not (q["houses"][:, 8] == yards.PYLON).any())), default=None)
     if plant is not None and plant[0] <= max(reach, 400.0) ** 2 and (best is None or plant[0] < best[0]):
         q = every[plant[1]]
         return {"site": {"name": q["name"], "function": q["function"], "x": round(q["x"], 1), "z": round(q["z"], 1), "count": sites.counts(q)}}
@@ -357,7 +367,7 @@ def probe(w, x: float, z: float, reach: float) -> dict | None:
     near = max(reach / m, 1.5)
     laid = air.roads.get((u, v)) if air is not None and (u, v) in air.plans else None
     if laid:
-        best = min(((float(np.hypot(r["p"][:, 0] - x, r["p"][:, 1] - z).min()), -(r["kind"] in (1, 7)), r["kind"]) for r in laid if "stub" not in r and r["kind"] < 10), default=(np.inf, 0, 0))
+        best = min(((float(np.hypot(r["p"][:, 0] - x, r["p"][:, 1] - z).min()), -(r["kind"] in (1, 7)), r["kind"]) for r in laid if "stub" not in r and r["kind"] != 10), default=(np.inf, 0, 0))
         return {"roadHere": roads.KINDS[best[2]].name.replace("avenue", "street").replace("farm", "dirt").replace("second", "local")} if best[0] <= max(reach, 100.0) else {}
     for kind in ("main", "local"):
         for road in here["roads"]:

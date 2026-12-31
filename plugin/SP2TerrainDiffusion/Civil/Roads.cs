@@ -21,8 +21,8 @@ namespace SP2TerrainDiffusion.Civil
         private sealed class Stretch
         {
             public int Chunk;
-            public GameObject Root, Seen, Wheels, Posts, Pools, Glow, Inside;
-            public Mesh Mesh, PostMesh, PoolMesh;
+            public GameObject Root, Seen, Wheels, Posts, Pools, Glow, Inside, Rails;
+            public Mesh Mesh, PostMesh, PoolMesh, RailMesh;
             public RoadMesh Made;
             public Task<RoadMesh> Making;
             public double Ground = double.NaN, MakingFrom;   // what the ground was like that it is made for
@@ -161,6 +161,7 @@ namespace SP2TerrainDiffusion.Civil
                 }
                 if (Net.Chunks.Count == 0) return;
                 Material[] now = Airports.Surfaces();
+                if (now != null && !RailArt.Ready()) now = null;
                 if (now != materials)
                 {
                     Drop();
@@ -226,6 +227,8 @@ namespace SP2TerrainDiffusion.Civil
             own[RoadMesh.Concrete] = concrete;
             own[RoadMesh.Grass] = grass != null ? grass : materials[3];
             own[RoadMesh.Lining] = lining;
+            own[RoadMesh.Ballast] = RailArt.Ballast;
+            own[RoadMesh.Track] = RailArt.Track;
         }
 
         private static void Unmix()
@@ -448,9 +451,7 @@ namespace SP2TerrainDiffusion.Civil
             s.Root.SetActive(active);
             Mesh mesh = s.Mesh = new Mesh { name = "SP2TD road", indexFormat = m.Vertices.Count / 3 > 65000 ? IndexFormat.UInt32 : IndexFormat.UInt16 };
             mesh.SetVertices(Points(m.Vertices));
-            Vector2[] uv = new Vector2[m.Uvs.Count / 2];
-            for (int k = 0; k < uv.Length; k++) uv[k] = new Vector2(m.Uvs[2 * k], m.Uvs[2 * k + 1]);
-            mesh.SetUVs(0, uv);
+            mesh.SetUVs(0, Pairs(m.Uvs));
             int[] used = Enumerable.Range(0, RoadMesh.Parts).Where(k => m.Triangles[k].Count > 0).ToArray();
             mesh.subMeshCount = used.Length;
             for (int k = 0; k < used.Length; k++) mesh.SetTriangles(m.Triangles[used[k]], k);
@@ -490,6 +491,26 @@ namespace SP2TerrainDiffusion.Civil
                 s.PostMesh = null;
                 s.Posts = null;
             }
+            bool close = s.Distance < TdConfig.StreetsKm.Value * 1000f && m.RailVertices.Count > 0;
+            if (close && s.Rails == null)
+            {
+                Mesh mesh = s.RailMesh = new Mesh { name = "SP2TD rails", indexFormat = m.RailVertices.Count / 3 > 65000 ? IndexFormat.UInt32 : IndexFormat.UInt16 };
+                mesh.SetVertices(Points(m.RailVertices));
+                mesh.SetUVs(0, Pairs(m.RailUvs));
+                mesh.SetTriangles(m.RailTriangles, 0);
+                mesh.RecalculateNormals();
+                mesh.RecalculateTangents();
+                mesh.UploadMeshData(true);
+                s.Rails = Child(s, "Rails", mesh, new[] { RailArt.Planks }, ShadowCastingMode.Off);
+                s.Rails.transform.SetParent(s.Seen.transform, false);     // rises with the bed
+            }
+            else if (!close && s.Rails != null)
+            {
+                UnityEngine.Object.Destroy(s.RailMesh);
+                UnityEngine.Object.Destroy(s.Rails);
+                s.RailMesh = null;
+                s.Rails = null;
+            }
             // Those in a tunnel burn by day as well.
             bool inside = TdConfig.LightsEnabled.Value && m.TunnelLamps.Count > 0 && s.Distance < TdConfig.StreetsKm.Value * 1500f && Airports.Lamp != null;
             if (inside && s.Inside == null)
@@ -524,9 +545,7 @@ namespace SP2TerrainDiffusion.Civil
             {
                 Mesh mesh = s.PoolMesh = new Mesh { name = "SP2TD light of lamps", indexFormat = m.PoolVertices.Count / 3 > 65000 ? IndexFormat.UInt32 : IndexFormat.UInt16 };
                 mesh.SetVertices(Points(m.PoolVertices));
-                Vector2[] uv = new Vector2[m.PoolUvs.Count / 2];
-                for (int k = 0; k < uv.Length; k++) uv[k] = new Vector2(m.PoolUvs[2 * k], m.PoolUvs[2 * k + 1]);
-                mesh.SetUVs(0, uv);
+                mesh.SetUVs(0, Pairs(m.PoolUvs));
                 mesh.SetTriangles(m.PoolTriangles, 0);
                 mesh.SetNormals(Enumerable.Repeat(Vector3.up, m.PoolVertices.Count / 3).ToArray());
                 mesh.SetColors(Enumerable.Repeat((Color32)Color.white, m.PoolVertices.Count / 3).ToArray());
@@ -587,6 +606,13 @@ namespace SP2TerrainDiffusion.Civil
             return p;
         }
 
+        private static Vector2[] Pairs(List<float> v)
+        {
+            Vector2[] p = new Vector2[v.Count / 2];
+            for (int k = 0; k < p.Length; k++) p[k] = new Vector2(v[2 * k], v[2 * k + 1]);
+            return p;
+        }
+
         // Unity draws far ground with an error of some of a pixel, which would hide the road: what is seen of it rises by as much.
         public static void Lift(Camera eye)
         {
@@ -625,11 +651,11 @@ namespace SP2TerrainDiffusion.Civil
         {
             moved |= s.Made != null && s.Made.Cuts.Count > 0;
             DropWheels(s);
-            foreach (Mesh m in new[] { s.Mesh, s.PostMesh, s.PoolMesh })
+            foreach (Mesh m in new[] { s.Mesh, s.PostMesh, s.PoolMesh, s.RailMesh })
                 if (m != null) UnityEngine.Object.Destroy(m);
             if (s.Root != null) UnityEngine.Object.Destroy(s.Root);
-            s.Mesh = s.PostMesh = s.PoolMesh = null;
-            s.Root = s.Seen = s.Posts = s.Pools = s.Glow = s.Inside = null;
+            s.Mesh = s.PostMesh = s.PoolMesh = s.RailMesh = null;
+            s.Root = s.Seen = s.Posts = s.Pools = s.Glow = s.Inside = s.Rails = null;
             s.Made = null;
         }
 
@@ -653,6 +679,7 @@ namespace SP2TerrainDiffusion.Civil
             Cuts = new Cutter.Cut[0];
             moved = false;
             Unmix();
+            RailArt.Clear();
             Net = RoadNet.Empty;
             Villages.Known = Villages.Empty;
             painted = Villages.Empty;

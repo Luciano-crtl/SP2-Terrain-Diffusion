@@ -64,6 +64,7 @@ namespace SP2TerrainDiffusion.Worlds
         public static readonly Range VillageDensity = new Range(0f, 2f, 1f, 20);
         public static readonly Range FarmDensity = new Range(0f, 2f, 1f, 20);
         public static readonly Range IndustryDensity = new Range(0f, 2f, 1f, 20);
+        public static readonly Range RailDensity = new Range(0f, 2f, 1f, 20);
     }
 
     // One saved world: what the player chose on the creation screen. Stored as world.json in the world's own folder.
@@ -113,6 +114,7 @@ namespace SP2TerrainDiffusion.Worlds
         public float VillageDensity = WorldLimits.VillageDensity.Default;
         public float FarmDensity = WorldLimits.FarmDensity.Default;
         public float IndustryDensity = WorldLimits.IndustryDensity.Default;
+        public float RailDensity = WorldLimits.RailDensity.Default;
         // The three were once part of the generation key though they changed nothing. A world keeps the values it had there, so that moving
         // them does not make its terrain again.
         private string civilKey = CivilKeyOf(1f, 1f, 1f);
@@ -189,6 +191,7 @@ namespace SP2TerrainDiffusion.Worlds
             VillageDensity = WorldLimits.VillageDensity.Clamp(VillageDensity);
             FarmDensity = WorldLimits.FarmDensity.Clamp(FarmDensity);
             IndustryDensity = WorldLimits.IndustryDensity.Clamp(IndustryDensity);
+            RailDensity = WorldLimits.RailDensity.Clamp(RailDensity);
             Addons = Addons.Where(a => !string.IsNullOrEmpty(a)).Distinct().ToList();
         }
 
@@ -238,6 +241,7 @@ namespace SP2TerrainDiffusion.Worlds
                         { "villageDensity", VillageDensity },
                         { "farmDensity", FarmDensity },
                         { "industryDensity", IndustryDensity },
+                        { "railDensity", RailDensity },
                         { "key", civilKey },
                     }
                 },
@@ -287,6 +291,7 @@ namespace SP2TerrainDiffusion.Worlds
             w.VillageDensity = F(civ, "villageDensity", w.VillageDensity);
             w.FarmDensity = F(civ, "farmDensity", w.FarmDensity);
             w.IndustryDensity = F(civ, "industryDensity", w.IndustryDensity);
+            w.RailDensity = F(civ, "railDensity", w.RailDensity);
 
             w.CreatedUtc = MiniJson.Str(json, "createdUtc", "");
             w.LastPlayedUtc = MiniJson.Str(json, "lastPlayedUtc", "");

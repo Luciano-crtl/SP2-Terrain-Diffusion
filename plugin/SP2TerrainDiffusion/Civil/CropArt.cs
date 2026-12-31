@@ -116,6 +116,58 @@ namespace SP2TerrainDiffusion.Civil
             return new TreeTextures.Picture { Width = size, Height = size, Mips = TreeTextures.Mips(px, size, size, false, 0f) };
         }
 
+        // A railway from above, 3.4 m across and 3 m along (v): stones, and with `track` four sleepers and the rails on them; tiles both ways.
+        public static TreeTextures.Picture Railway(bool track, int size)
+        {
+            const float across = 3.4f, along = 3f;
+            const int cu = 62, cv = 55, seed = 830;             // stones
+            byte[] px = new byte[size * size * 4];
+            Tone gap = new Tone(0x37322c), rust = new Tone(0x6b4b36), head = new Tone(0xa3a19c), wood = new Tone(0x3f3228), worn = new Tone(0x6e5c49);
+            Tone[] stones = { new Tone(0x837e75), new Tone(0x6b665e), new Tone(0x979187), new Tone(0x77695b), new Tone(0x5d5a55) };
+            for (int y = 0; y < size; y++)
+            for (int x = 0; x < size; x++)
+            {
+                float u = (x + 0.5f) / size, v = (y + 0.5f) / size, a = u * cu, b = v * cv, first = 9f, second = 9f;
+                int stone = 0;
+                for (int j = (int)b - 1; j <= (int)b + 1; j++)
+                for (int i = (int)a - 1; i <= (int)a + 1; i++)
+                {
+                    int p = (i + cu) % cu, q = (j + cv) % cv;
+                    float dx = i + 0.5f + 0.8f * (TreeTextures.Rand(p, q, seed) - 0.5f) - a, dy = j + 0.5f + 0.8f * (TreeTextures.Rand(p, q, seed + 1) - 0.5f) - b, d = dx * dx + dy * dy;
+                    if (d < first)
+                    {
+                        second = first;
+                        first = d;
+                        stone = q * cu + p;
+                    }
+                    else if (d < second) second = d;
+                }
+                float rim = (float)(Math.Sqrt(second) - Math.Sqrt(first)), off = Math.Abs(u - 0.5f) * across, grain = TreeTextures.Rand(x, y, seed + 2);
+                Tone c = Tone.Mix(gap, stones[(int)(TreeTextures.Rand(stone, 1, seed + 3) * 4.99f)].Times(0.82f + 0.36f * TreeTextures.Rand(stone, 2, seed + 4)), Smooth(0.02f, 0.3f, rim));
+                c = c.Times(0.92f + 0.16f * grain);
+                if (track)
+                {
+                    c = Tone.Mix(c, rust, 0.4f * Smooth(0.4f, 0.08f, Math.Abs(off - 0.7175f)));      // what comes off the wheels
+                    float tie = Math.Abs(v * along % 0.75f - 0.375f);
+                    if (off < 1.3f && tie < 0.13f)
+                    {
+                        int k = (int)(v * 4f);
+                        c = Tone.Mix(wood, worn, Smooth(0.3f, 0.7f, TreeTextures.Fbm(u, v, 6, 90, 3, seed + 10 + k))).Times(tie > 0.115f || off > 1.285f ? 0.6f : 0.93f + 0.14f * grain);
+                    }
+                    else if (off < 1.32f && tie < 0.17f) c = c.Times(0.62f);                               // the shade beside it
+                    float rail = Math.Abs(off - 0.7175f);
+                    if (rail < 0.036f) c = head;
+                    else if (rail < 0.075f) c = rust.Times(0.75f);
+                }
+                int at = (y * size + x) * 4;
+                px[at] = Byte(c.R);
+                px[at + 1] = Byte(c.G);
+                px[at + 2] = Byte(c.B);
+                px[at + 3] = 255;
+            }
+            return new TreeTextures.Picture { Width = size, Height = size, Mips = TreeTextures.Mips(px, size, size, false, 0f) };
+        }
+
         // Solar panels, four beside each other and two rows of them: dark cells with cut corners in a frame.
         private static TreeTextures.Picture Cells(int size)
         {

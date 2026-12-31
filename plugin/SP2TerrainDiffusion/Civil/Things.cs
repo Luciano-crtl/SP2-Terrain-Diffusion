@@ -54,7 +54,7 @@ namespace SP2TerrainDiffusion.Civil
             new Kind("Pressure tank", 13.6f, 28.5f, high: 13.7f), new Kind("Storage tank", 50.9f, 59f, high: 38.8f), new Kind("Pipes", 18.7f, 161.7f, high: 11.6f), new Kind("Pipe rack", 15.7f, 174.5f, high: 16.1f),
             new Kind("Chimney with vessels", 21.4f, 47.8f, high: 62.3f, heavy: 1.6f), new Kind("Oil pump", 6.2f, 16.9f, high: 16.3f), new Kind("Lighthouse, tall", 9.5f, 9.5f, high: 35.6f), new Kind("Port crane", 30.3f, 73.5f, open: true, high: 121.6f),
             new Kind("Port barracks", 19.9f, 35.8f, high: 8.2f), new Kind("Satellite dish", 92.2f, 95.9f, high: 124.5f), new Kind("Yacht", 5.9f, 22f, false, high: 9.4f, heavy: 1.8f), new Kind("Guard house", 17f, 13f, high: 7f),
-            new Kind("Sheds in a row", 6.4f, 38.2f, high: 6.7f),
+            new Kind("Sheds in a row", 6.4f, 38.2f, high: 6.7f), new Kind("Level crossing signal", 1f, 1f, false), new Kind("Buffer stop", 3f, 2f, false),
         };
 
         private const int First = (int)Villages.What.Thing;

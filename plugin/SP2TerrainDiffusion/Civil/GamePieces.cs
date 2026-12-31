@@ -133,6 +133,9 @@ namespace SP2TerrainDiffusion.Civil
             new Piece("Slewing crane", Tpe, "PortArea/Area 3/Crane (3)"),
             new Piece("Port barracks", "Flight/Locations/Krakabloa/PortBase", "BarracksPort"),
             new Piece("Yacht", "Flight/WorldObjects/Vehicles/Sea/Yacht"),
+            // Railways.
+            new Piece("Level crossing signal", "Custom Prefabs/Secondary - Train Rail Prefab_ER", "RailRoadCrossingSignal"),
+            new Piece("Buffer stop", Tpe, "PortArea/Area 1/Rail End"),
             // Others.
             new Piece("Old barracks (WW2)", "Flight/Locations/Krakabloa/WW2Base", "WW2_Barracks1"), new Piece("Old tower (WW2)", "Flight/Locations/Krakabloa/WW2Base", "WW2_Tower1"),
             new Piece("Satellite dish", "Flight/Locations/Snowstone/SnowstoneAirBase", "Satellite (1)"),

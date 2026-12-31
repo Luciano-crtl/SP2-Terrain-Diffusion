@@ -120,8 +120,13 @@ namespace SP2TerrainDiffusion.Civil
                     continue;
                 }
                 if (m.Outside(h, square, k)) continue;
-                if (square.Places[k].Function == "port" && h.Kind >= Villages.What.Thing)       // on the quay, wherever the ground is
+                if (square.Places[k].Function == "port" && (h.Kind >= Villages.What.Thing || h.Kind == Villages.What.Stacks))       // on the quay, wherever the ground is
                 {
+                    if (h.Kind == Villages.What.Stacks)
+                    {
+                        m.Set(h, square, h.Floor + Over);
+                        m.Stacks(-Over - 0.1f);
+                    }
                     m.Stands.Add(new Stood { House = k, Floor = h.Floor, Low = h.Floor, High = h.Floor, Eaves = h.Floor });
                     continue;
                 }

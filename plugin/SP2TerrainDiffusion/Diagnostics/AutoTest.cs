@@ -541,6 +541,22 @@ namespace SP2TerrainDiffusion.Diagnostics
                      (TdFlight.Trees != null ? "; " + TdFlight.Trees.Trees + " trees so far, " + TdFlight.Trees.Waiting + " squares being planted" : "") + "; our ms a frame: " + costs);
         }
 
+        // What the frame time of a place goes to: it again with one thing after the other switched off.
+        private static IEnumerable<object> Without(string place)
+        {
+            foreach (KeyValuePair<string, BepInEx.Configuration.ConfigEntry<bool>> part in new Dictionary<string, BepInEx.Configuration.ConfigEntry<bool>>
+                     {
+                         ["the game's pieces"] = TdConfig.PiecesEnabled, ["buildings"] = TdConfig.BuildingsEnabled, ["roads"] = TdConfig.RoadsEnabled, ["fields"] = TdConfig.FarmsEnabled, ["trees"] = TdConfig.TreesEnabled,
+                     })
+            {
+                part.Value.Value = false;
+                yield return 2f;
+                foreach (object o in FrameTime(place + " without " + part.Key)) yield return o;
+                part.Value.Value = true;
+                yield return 2f;
+            }
+        }
+
         // What an aircraft would hit: rays from above, and level ones 1.5 m over the slab from the front.
         private static void Probe(Transform root, PieceShow.View v)
         {
@@ -802,11 +818,47 @@ namespace SP2TerrainDiffusion.Diagnostics
             foreach (object o in Screen("look-" + name + "-out", from(120f, 2.5f), from(20f, 3f))) yield return o;
         }
 
+        // The railway nearest to a place: from between its rails, from beside it, from above and from far away; and what wheels meet of it.
+        private static IEnumerable<object> Track(string name, Vector3 near, float back)
+        {
+            RoadNet.Way way = null;
+            float at = 0f, best = float.MaxValue;
+            foreach (RoadNet.Way w in Roads.Net.Ways.Where(w => w.Rail && !w.Tube))
+                for (int k = 0; k < w.S.Length; k++)
+                {
+                    float d = (float)((w.X[k] - near.x) * (w.X[k] - near.x) + (w.Z[k] - near.z) * (w.Z[k] - near.z));
+                    if (d >= best) continue;
+                    best = d;
+                    way = w;
+                    at = w.S[k];
+                }
+            if (way == null)
+            {
+                Log.Warn("[AUTO] PROBLEM: no railway near " + name);
+                yield break;
+            }
+            Func<float, float, float, Vector3> spot = (s, right, up) =>
+            {
+                way.At(Mathf.Clamp(s, 0f, way.Length - 0.01f), out double x, out double z, out float y, out float dx, out float dz);
+                return new Vector3((float)x + right * dz, y + up, (float)z - right * dx);
+            };
+            if (at < back) back = -back;      // the track begins here: look from the other side
+            Vector3 to = spot(at, 0f, 0.5f);
+            Log.Info("[AUTO] railway " + name + ": " + N(way.Length) + " m long, " + N(Mathf.Sqrt(best)) + " m from the place asked for, at " + P(to));
+            foreach (object o in Screen("look-" + name + "-rails", spot(at - back, 0f, 2.2f), to)) yield return o;
+            foreach (object o in Screen("look-" + name + "-side", spot(at - 0.5f * back, 14f, 5f), to)) yield return o;
+            foreach (object o in Screen("look-" + name + "-over", spot(at - 1.5f * back, 45f, 60f), to)) yield return o;
+            foreach (object o in Screen("look-" + name + "-far", spot(at - 8f * back, 260f, 200f), to)) yield return o;
+            Rays(Roads.Standing().Where(s => Roads.Net.Ways[s.Key.Way].Rail).ToList());
+            Rays(Roads.Standing().Where(s => !Roads.Net.Ways[s.Key.Way].Rail).ToList());
+        }
+
         // Pictures of any places, by the game's own camera: -td-look=name,x,z,radius[,heading,height];... With a heading (degrees) one picture only: from `radius` m before the
         // place on that side, `height` m over the ground. Else from three sides, from close by, from above and at night.
         private static IEnumerable<object> Sights()
         {
-            yield return For(240f, () => Villages.Known.Places.Any(v => !v.Farm));
+            // A world whose plans are of an older version gets them anew first.
+            yield return For(420f, () => Villages.Known.Places.Any(v => !v.Farm), "the villages");
             yield return Settled(4f);
             Vector3 last = new Vector3(float.MaxValue, 0f, 0f);
             foreach (string s in words.Where(w => w.StartsWith("-td-look=", StringComparison.Ordinal)).SelectMany(w => w.Substring(9).Split(';')).Where(s => s.Length > 0))
@@ -833,6 +885,11 @@ namespace SP2TerrainDiffusion.Diagnostics
                     foreach (object o in Tube(q[0], to)) yield return o;
                     continue;
                 }
+                if (q[0].StartsWith("rail", StringComparison.Ordinal))
+                {
+                    foreach (object o in Track(q[0], to, r)) yield return o;
+                    continue;
+                }
                 if (n.Length > 3)
                 {
                     Vector3 side = Quaternion.Euler(0f, n[3], 0f) * Vector3.forward * r, eye = On(to + side, n.Length > 4 ? n[4] : 6f);
@@ -848,6 +905,7 @@ namespace SP2TerrainDiffusion.Diagnostics
                 foreach (object o in Screen("look-" + q[0] + "-night", On(to + Quaternion.Euler(0f, 30f, 0f) * Vector3.forward * r, 0.4f * r), to + Vector3.up * 10f)) yield return o;
                 FlightSceneScript.Instance.Environment.TimeOfDay = 10.5f;
                 foreach (object o in FrameTime(q[0])) yield return o;
+                if (cost) foreach (object o in Without(q[0])) yield return o;
                 Log.Info("[AUTO] sight " + q[0] + ": ground " + N(to.y) + " m; " + Houses.Status + "; " + Roads.Status);
             }
         }
@@ -1281,32 +1339,16 @@ namespace SP2TerrainDiffusion.Diagnostics
             stage = null;
         }
 
-        private static IEnumerable<object> Drive(RoadNet.Chunk c, int visit)
+        private static void Rays(List<KeyValuePair<RoadNet.Chunk, RoadMesh>> standing)
         {
-            RoadNet net = Roads.Net;
-            RoadNet.Way way = net.Ways[c.Way];
-            string tag = "r" + visit + (way.Main ? "-main-" : "-country-");
-            Teleport.Request(c.X, c.Z, Teleport.Kind.Ground);
-            yield return For(300f, () => !Teleport.Pending, "the teleport");
-            yield return For(60f, Ready, "the player");
-            yield return For(60f, () => Roads.Standing().Any(s => s.Key.Way == c.Way && s.Key.Index == c.Index) && !Roads.Busy);
-            string slow = timedOut ? "; THE STRETCH IS NOT THERE" : "";
-            yield return Settled(3f);    // finer ground
-            FlightSceneScript.Instance.Environment.TimeOfDay = 10.5f;
-            yield return 3f;
-            List<KeyValuePair<RoadNet.Chunk, RoadMesh>> standing = Roads.Standing();
-            Log.Info("[AUTO] road " + c.Way + "/" + c.Index + (way.Main ? " (main)" : " (country)") + " at " + N(c.X) + ", " + N(c.Z) + ": " + Teleport.Status + "; " + Roads.Status + ", " + standing.Count +
-                     " with wheels" + slow);
-            if (standing.Count == 0) yield break;
-
-            // As the wheels meet them.
             Vector3 offset = GameWorld.Instance.FloatingOriginOffset;
             int rays = 0, ground = 0, nothing = 0, inside = 0;
             float off = 0f, buried = 0f;
             string where = "";
             foreach (KeyValuePair<RoadNet.Chunk, RoadMesh> s in standing)
             {
-                RoadNet.Way w = net.Ways[s.Key.Way];
+                RoadNet.Way w = Roads.Net.Ways[s.Key.Way];
+                if (w.Tube) continue;      // under the ground
                 for (float at = s.Key.From + 3f; at < s.Key.To - 3f; at += 7f)
                     for (int side = -1; side <= 1; side++)
                     {
@@ -1331,6 +1373,27 @@ namespace SP2TerrainDiffusion.Diagnostics
             }
             Log.Info("[AUTO] road rays: " + rays + ", " + ground + " met the ground first (by up to " + N2(buried) + " m" + where + "), " + nothing + " nothing, " + inside + " something else; off the mesh by up to " +
                      N2(off) + " m" + (ground + nothing > rays / 200 ? "; PROBLEM" : ""));
+        }
+
+        private static IEnumerable<object> Drive(RoadNet.Chunk c, int visit)
+        {
+            RoadNet net = Roads.Net;
+            RoadNet.Way way = net.Ways[c.Way];
+            string tag = "r" + visit + (way.Main ? "-main-" : "-country-");
+            Teleport.Request(c.X, c.Z, Teleport.Kind.Ground);
+            yield return For(300f, () => !Teleport.Pending, "the teleport");
+            yield return For(60f, Ready, "the player");
+            yield return For(60f, () => Roads.Standing().Any(s => s.Key.Way == c.Way && s.Key.Index == c.Index) && !Roads.Busy);
+            string slow = timedOut ? "; THE STRETCH IS NOT THERE" : "";
+            yield return Settled(3f);    // finer ground
+            FlightSceneScript.Instance.Environment.TimeOfDay = 10.5f;
+            yield return 3f;
+            List<KeyValuePair<RoadNet.Chunk, RoadMesh>> standing = Roads.Standing();
+            Log.Info("[AUTO] road " + c.Way + "/" + c.Index + (way.Main ? " (main)" : " (country)") + " at " + N(c.X) + ", " + N(c.Z) + ": " + Teleport.Status + "; " + Roads.Status + ", " + standing.Count +
+                     " with wheels" + slow);
+            if (standing.Count == 0) yield break;
+
+            Rays(standing);
 
             RoadMesh mesh = standing.Where(s => s.Key.Way == c.Way && s.Key.Index == c.Index).Select(s => s.Value).FirstOrDefault();
             float mid = 0.5f * (c.From + c.To);

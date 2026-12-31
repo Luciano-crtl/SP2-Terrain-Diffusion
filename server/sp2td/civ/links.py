@@ -16,6 +16,8 @@ SQUARE = H.CELL_PX // D.CELL  # cells
 PER_REGION = D.N // SQUARE
 BAND = 40  # cells the crossing of a border looks at on each side of it
 ALONG = 24  # cells it may move along the border
+APART = 5  # cells between a railway and a road where they cross a border
+STIFF = 3.0  # what a slope is to a railway against a road
 COUNTRY_MOST = 2.5  # times the cost of level ground: a border harder to pass has no country road
 D8I = np.array([d[0] for d in H.D8], dtype=np.int64)
 D8J = np.array([d[1] for d in H.D8], dtype=np.int64)
@@ -208,16 +210,17 @@ def border(plans, hydro, layout, axis: str, u: int, v: int):
     return ground, sea, q, flow
 
 
-def gate(around: tuple, layout, k: int) -> tuple:
+def gate(around: tuple, layout, k: int, stiff: float = 1.0, others=()) -> tuple:
     """Where the roads through square k of a border pass: (the cell along the border from its start, the same on both sides, or
-    None where nothing passes (the sea); what passing costs). around: border()."""
+    None where nothing passes (the sea); what passing costs). around: border(). stiff: times as steep as the ground is to them (railways);
+    others: cells where something passes already."""
     ground, sea, q, flow = around
     E = D.EDGE
     mid = E + k * SQUARE + SQUARE // 2
     lo, hi = max(mid - ALONG, E + 4), min(mid + ALONG, E + D.N - 4)
     part = np.s_[E - BAND:E + BAND, mid - 2 * ALONG:mid + 2 * ALONG]
     left = part[1].start
-    g = np.ascontiguousarray(ground[part].astype(np.float64)) * layout.s.vertical_exaggeration
+    g = np.ascontiguousarray(ground[part].astype(np.float64)) * layout.s.vertical_exaggeration * stiff
     block = np.ascontiguousarray(sea[part])
     price = np.ascontiguousarray(bridge_price(q[part], layout.s.river_size))
     fl = np.ascontiguousarray(flow[part])
@@ -229,14 +232,17 @@ def gate(around: tuple, layout, k: int) -> tuple:
     c = np.arange(lo, hi) - left
     total = ends[0][BAND - 1, c] + ends[1][BAND, c] + np.array([_step(g, price, fl, none, BAND - 1, int(x), BAND, int(x), cell) for x in c])
     total = total + np.abs(c + left - mid) * 0.05 * cell + 5000.0 * (price[BAND - 1, c] + price[BAND, c] > 0.0)
+    for o in others:
+        total = np.where(np.abs(c + left - E - o) < APART, np.inf, total)
     best = int(np.argmin(total))
     return (int(c[best] + left - E), float(total[best])) if np.isfinite(total[best]) else (None, np.inf)
 
 
-def gates_of(plans, hydro, layout, u: int, v: int, keys: set) -> tuple[dict, list]:
+def gates_of(plans, hydro, layout, u: int, v: int, keys: set, rails: set = frozenset()) -> tuple[dict, list, dict]:
     """The crossings of region (u, v)'s borders: those of the city roads (keys: crossing()), and one for the country roads, where
-    passing is easiest, on every border without a city road. Returns ({key: cell or None}, the keys of the latter)."""
-    out, country = {}, []
+    passing is easiest, on every border without a city road; and those of the railways, on the borders `rails` ((axis, u, v)). Returns ({key: cell or
+    None}, the keys of the country roads, {key: cell} of the railways)."""
+    out, country, tracks = {}, [], {}
     for axis, a, b in D.region_edges(u, v).values():
         mine = sorted(k for k in keys if k[:3] == (axis, a, b))
         around = border(plans, hydro, layout, axis, a, b)
@@ -248,4 +254,9 @@ def gates_of(plans, hydro, layout, u: int, v: int, keys: set) -> tuple[dict, lis
             if cost <= COUNTRY_MOST * 2 * BAND * D.CELL * layout.spacing:
                 out[axis, a, b, k] = c
                 country.append((axis, a, b, k))
-    return out, country
+        taken = [c for key, c in out.items() if key[:3] == (axis, a, b) and c is not None]
+        if (axis, a, b) in rails:
+            cost, k, c = min(((cost, k, c) for k in range(PER_REGION) for c, cost in [gate(around, layout, k, STIFF, taken)] if c is not None), default=(np.inf, 0, None))
+            if c is not None:
+                tracks[axis, a, b, k] = c
+    return out, country, tracks

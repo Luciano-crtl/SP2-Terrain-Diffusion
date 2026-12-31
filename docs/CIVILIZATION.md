@@ -220,37 +220,35 @@ Pista, prédios, luzes, locais de decolagem, mapa e teleporte.
   da noite, umas poucas nunca, e cada noite sorteia outras janelas e outros horários.
   No centro das cidades de 50 mil habitantes ou mais, algumas torres de 15 a 26 andares em camadas (base larga, corpo mais estreito e às vezes um topo menor), uma a cada 16 mil habitantes, nunca lado a lado
   e abaixo das rampas de aproximação dos aeroportos; um terço dos outros prédios de 8 andares ou mais tem os últimos recuados. Sem pessoas, carros nem aviões.
-- **C6e, instalações fora das vilas e cidades (plano):** usa os modelos do jogo que sobraram. Todos foram carregados e fotografados fora das ilhas deles (81 de 81 desenham; 17 vêm sem colisão e ganham
-  uma nossa). Sem pessoas, carros, trens nem aviões.
+- **C6e, instalações fora das vilas e cidades, rodovias grandes, túneis e ferrovias:** usa os modelos do jogo que sobraram e formas desenhadas por código. Sem pessoas, carros, trens nem aviões.
 
-  | Lugar | Quantos | Onde | Peças |
-  |---|---|---|---|
-  | Usina nuclear | no máximo 1 por região (123 km) | rio de mais de 50 m³/s ou costa, a 15–50 km de uma cidade | torre de resfriamento (142 m de largura, 178 m de altura), cúpula, casa de turbinas, chaminé, guarita |
-  | Usina a carvão | 0–2 | perto de mina ou porto, com rio | caldeira, filtros, silo e esteira de carvão (248 m), chaminés de 95 e 150 m |
-  | Parque eólico | 1–4, de 6 a 20 torres | cristas e planícies com vento, longe de aeroporto | turbina de 183 m |
-  | Refinaria | 0–1 | costa ou rio grande perto de cidade | seis galpões, colunas, fornos, tanques de 17 a 90 m, esferas de gás, tubulações de 162 e 175 m, tochas |
-  | Campo de petróleo | 0–3 | rocha sedimentar, longe de vilas | 10 a 40 bombas em malha frouxa, tanques |
-  | Mina a céu aberto | 1–3 | rocha e relevo certos, perto de vila de mineração | cava em degraus no terreno, torre do poço, galpões, montes |
-  | Torres de vigia, antenas, faróis | vários | cristas com mata; morros perto de cidade; cabos | torre de vigia, antena de 124 m, faróis |
-  | Postos na estrada | a cada 40–80 km de estrada principal | trechos retos e planos | posto, pátio, galpão |
-  | Redes de energia | usinas até cidades | corredor em linha reta, sem casas | postes e torres próprios, com fios |
-  | Aeroportos | regionais e locais | dentro da área já aplainada, fora das superfícies livres | tanques de combustível, guarita, cerca, quartéis da 2ª guerra nos antigos |
-  | Pontes e aquedutos | vãos grandes, vilas em clima seco | onde a estrada já faz ponte | pontes suspensas e em arco do jogo, arcos de pedra |
-  | Portos | cidades na costa ou em rio largo | margem com fundo suficiente | cais, guindastes de 122 m, contêineres, tanques, píeres |
+  | Lugar | Onde | O que tem |
+  |---|---|---|
+  | Usina nuclear, a carvão | rio grande ou costa, longe umas das outras | torres de resfriamento, cúpulas, caldeiras, chaminés, montes de carvão, subestação |
+  | Refinaria | plano, perto de água grande e de cidade | galpões, colunas, fornos, tanques, esferas de gás, tubulações |
+  | Usina hidrelétrica | rio íngreme com vale que segura água | muro com a pedra do castelo do jogo, lago de verdade atrás dele, vertedouro onde passa o rio, casa de força |
+  | Usina solar | plano, aberto e com sol | fileiras de painéis (o teto de estacionamento do jogo com outra textura) voltadas para o sul |
+  | Parque eólico | cristas e planícies com vento | turbinas de 183 m |
+  | Campo de petróleo | rocha sedimentar | bombas em malha frouxa, tanques |
+  | Mina a céu aberto | rocha e relevo certos | cava em degraus no terreno, torre do poço, montes |
+  | Porto | margem com fundo suficiente perto de cidade | cais, guindastes de 122 m, contêineres |
+  | Observatório, faróis, torres de vigia, antenas | morros, cabos, cristas com mata | um por lugar |
+  | Postos na estrada | trechos retos das estradas principais | posto, pátio, galpão |
+  | Linhas de energia | das usinas às cidades | torres com fios, faixa sem árvores embaixo |
 
-  Ordem, cada uma jogável sozinha:
-  1. **Escolha dos lugares** (servidor, só CPU): notas por recurso, como nas vilas e fazendas; saem antes das fazendas, para não cair em cima de campos. Camada Civilization mostra os símbolos e nomes.
-  2. **Terreno e acesso:** pátios planos ou em degraus com o mesmo cálculo dos aeroportos e uma estrada até a rede.
-  3. **Energia, indústria e minas:** peças no lugar, luzes, fumaça e tochas. Reaproveita o que a C6d fez para colocar modelos.
-  4. **Estradas e aeroportos:** postos, torres, redes de energia, pontes do jogo, complementos dos aeroportos.
-  5. **Portos** (era a C7): cais no contorno real da margem. É a parte mais incerta, porque a costa a 30 m é irregular e o fundo perto dela é raso.
+  **Rodovias:** as estradas mais importantes têm duas pistas separadas. Onde se encontram há trevos em trombeta, com rampas; nas cidades e em cruzamentos menores, rotatórias. **Túneis** onde a estrada
+  teria de cortar mais de 22 m de morro.
 
-  Cuidados: nada alto dentro das superfícies livres dos aeroportos; peças grandes visíveis de mais longe do que as casas (torre de resfriamento a 20 km), mas poucas por vez; medir o custo de cada família no
-  autoteste. Dúvida a medir antes: as peças de ponte do jogo têm comprimento fixo, então só servem onde o vão coincide ou se repete.
+  **Ferrovias:** só de carga. Levam a produção de minas, usinas a carvão, refinarias e vilas de grão, madeira ou minério até o porto; quem não tem porto na região manda uma linha para a região vizinha. Não
+  ligam todas as cidades. Rampa normal de até 2 %, no máximo 3,5 % (o limite pedido foi 3 graus, 5,2 %), e curvas de 170 m de raio ou mais; daí os viadutos e túneis. Cruzam as rodovias por cima e as
+  estradas pequenas no mesmo nível, com sinal. Pátios com desvios, plataformas de carga e para-choques. No mundo: controle "Railways".
+  Mais tarde: trens de passageiros entre metrópoles, quando houver cidades desse tamanho.
+
+  Não feito: pontes suspensas e aquedutos do jogo (as peças têm comprimento fixo).
 - Limites da primeira versão: sem carros nem pessoas, sem interiores, cidades menores que a população delas.
 
 ### C7. Portos
-Entraram na C6e, como última parte.
+Entraram na C6e.
 
 ## 8. Bateria de testes (subagente Sonnet 5.6)
 

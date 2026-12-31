@@ -26,6 +26,7 @@ namespace SP2TerrainDiffusion.Civil
                 foreach (int side in new[] { -1, 1 }) Pavement(rows, open, side);
                 Crossings();
             }
+            if (way.Main) Stops();
             for (int k = 0; k < way.Posts.Count; k++)
             {
                 Streets.Post p = way.Posts[k];
@@ -132,7 +133,22 @@ namespace SP2TerrainDiffusion.Civil
             Four(Concrete, new[] { a[0], a[6] - 0.05f, a[2], a[0], a[1], a[2], a[3], Math.Min(a[7], a[4]) - 0.3f, a[5], a[3], a[4], a[5] }, 0f, Streets.Wide, 0f, side > 0 == far);
         }
 
-        // ---- zebras --------------------------------------------------------------------------------------------------------------------------------------------
+        // ---- lines across the road --------------------------------------------------------------------------------------------------------------------------------
+
+        private const float StopAt = 6f;      // m from the middle of the rails
+
+        // Before a level crossing: the line where one stops, over the half of the road that drives to the rails.
+        private void Stops()
+        {
+            foreach (Meeting m in meets)
+            {
+                if (m.On == null || !m.Joint.Through.Rail || m.Joint.Merge) continue;
+                float at = m.Start ? StopAt : way.Length - StopAt;
+                if (at - 0.25f < chunk.From || at + 0.25f >= chunk.To) continue;
+                float mid = 0.5f * way.Half, side = m.Start ? -mid : mid;      // off: to the right of the way from its start; one drives on the right
+                Bar(at - 0.2f, at + 0.2f, side, mid - 0.3f);
+            }
+        }
 
         private void Crossings()
         {
@@ -160,20 +176,25 @@ namespace SP2TerrainDiffusion.Civil
             int n = (int)(half * 2f / 1.05f);
             for (int k = 0; k < n; k++)
             {
-                float a = (k + 0.5f - 0.5f * n) * 1.05f;
-                float[] v = new float[12];
-                for (int c = 0; c < 4; c++)
-                {
-                    float s = c < 2 ? s0 : s1, off = a + (c % 2 == 0 ? -0.27f : 0.27f);
-                    way.At(s, out double x, out double z, out float y, out float dx, out float dz);
-                    x += off * dz;
-                    z -= off * dx;
-                    v[3 * c] = (float)(x - chunk.X);
-                    v[3 * c + 1] = Height(line, meets, x, z, s) - chunk.Y + 0.03f;
-                    v[3 * c + 2] = (float)(z - chunk.Z);
-                }
-                Four(White, v, s0, s1, a, true);
+                Bar(s0, s1, (k + 0.5f - 0.5f * n) * 1.05f, 0.27f);
             }
+        }
+
+        // A white bar on the road, `half` m to both sides of `mid` m right of its middle.
+        private void Bar(float s0, float s1, float mid, float half)
+        {
+            float[] v = new float[12];
+            for (int c = 0; c < 4; c++)
+            {
+                float s = c < 2 ? s0 : s1, off = mid + (c % 2 == 0 ? -half : half);
+                way.At(s, out double x, out double z, out float y, out float dx, out float dz);
+                x += off * dz;
+                z -= off * dx;
+                v[3 * c] = (float)(x - chunk.X);
+                v[3 * c + 1] = Height(line, meets, x, z, s) - chunk.Y + 0.03f;
+                v[3 * c + 2] = (float)(z - chunk.Z);
+            }
+            Four(White, v, s0, s1, mid, true);
         }
 
         // ---- posts ------------------------------------------------------------------------------------------------------------------------------------------------

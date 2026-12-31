@@ -14,13 +14,15 @@ from collections import namedtuple
 
 import numpy as np
 from scipy import ndimage
+from scipy.spatial import cKDTree
 
 from .. import drainage as D, valleys
 from ..blocks import BLOCK as SIDE
 from ..fastnoise import njit
-from . import airfields, farms, junctions, sites, villages
+from ..noise import smoothstep
+from . import airfields, farms, junctions, rails, sites, villages
 
-VERSION = 8  # goes up when a rule changes: the roads are laid again and only the ground under them changes
+VERSION = 9  # goes up when a rule changes: the roads are laid again and only the ground under them changes
 
 # half: of the pavement, m; grade: wanted at most; steep: where it saves deep cuts (more only where the two ends leave no choice); smooth: m,
 # of the curves; bend: radius at least, m
@@ -34,7 +36,8 @@ KINDS = (Kind("local", 2.5, 0.12, 0.16, 60.0, 45.0), Kind("main", 4.0, 0.08, 0.1
          Kind("motorway", 10.5, 0.08, 0.12, 80.0, 170.0),  # what a main road between two large cities is where nobody lives beside it: two and two lanes
          Kind("ramp", 3.0, 0.08, 0.10, 60.0, 45.0),  # one lane of an interchange (junctions.py); it lies on the ground as it is there, or over it
          Kind("ring", 4.5, 0.08, 0.10, 60.0, 15.0),  # a roundabout: it ends where it starts
-         Kind("pad", 0.0, 0.08, 0.10, 60.0, 45.0))  # no road: the level ground of an interchange, "half" wide
+         Kind("pad", 0.0, 0.08, 0.10, 60.0, 45.0),  # no road: the level ground of an interchange, "half" wide
+         Kind("rail", 2.6, 0.02, 0.028, 120.0, 300.0))  # a railway (rails.py): the height is that of the rails
 CODE = {k.name: n for n, k in enumerate(KINDS)}
 SMALL = (CODE["farm"], CODE["track"])
 TUBE, SHUT = 16, (32, 64)  # flags of a kind in the files: in a tunnel; the bed goes on past the road's start, its end, in one: it stops there
@@ -53,6 +56,9 @@ STEEPER = 20.0  # m from the bed on, they get steeper than BANK
 BANK = 1.5  # 1:1.5
 SHOULDER = 1.0
 DEEP = 0.25  # m the bed lies under the road's surface: room for what a 30 m ground can't follow
+EVEN = 5.5  # m: small roads that cross with less between them are brought to one height; with more, one goes over the other
+LANES = 16.0  # m the small roads keep from an interchange's lanes
+BALLAST = 0.3  # m more under a railway's: its rails lie on sleepers and stones
 KEEP_OFF, OFF = 180.0, 8.0  # m between two roads but where they meet: closer costs OFF times as much, so they meet square
 MEET = 700.0  # m around the place where a road should meet another: anywhere there will do
 TO_END = 70.0  # m from a road's end: who joins it there joins its end
@@ -60,6 +66,7 @@ AIRFIELD = 160.0  # m from an airfield's level ground
 ACCESS = 9000.0  # m from an airfield to the road its own one joins, straight
 APRON = 65.0  # m its road stays at the apron's height
 OVER_WATER = 2.5  # m over a river's 240 m floor
+KEEP_RAIL = 400.0  # m: more than a railway keeps a border's height (rails.KEEP_GATE)
 LOWEST = 2.5  # m over the sea: low land behind the coast may lie under it
 NEXT = 3  # samples along a block's edge in which its water is looked for
 BESIDE, DRY = 3.0, 1.0  # m over the water: ground up to BESIDE is not filled within ROOM of it, and none is cut lower than DRY
@@ -216,28 +223,42 @@ def _graded(g, steps):
 class Laying:
     """The roads of one region being laid. ground: the survey with one more tile all around (final m)."""
 
-    def __init__(self, layout, u: int, v: int, plan: dict, civil: dict, fields: list, ground: np.ndarray, around: int):
+    def __init__(self, layout, u: int, v: int, plan: dict, civil: dict, fields: list, ground: np.ndarray, around: int, waters=None):
         self.spacing, self.u, self.v = layout.spacing, u, v
         self.big = larger(layout.spacing)
         self.m = 2.0 * layout.spacing
         self.around = around  # samples before the region's first
         self.g = np.ascontiguousarray(ground, dtype=np.float64)
         self.i0, self.j0 = (D.region_start(k) * D.CELL + 0.5 - 2.0 * around for k in (u, v))  # native px of g[0, 0]
-        self._banks(plan, layout.s.vertical_exaggeration)
+        self.plain = self.g.astype(np.float32)  # of which both sides of a border know the same
+        n = len(ground) - 2 * around
+        # The valleys the blocks cut for their rivers, up to a kilometre from the plan's cells and some hundred metres deep.
+        self.waters = waters  # villages.Waters
+        wet = waters.whole() if waters is not None else None
+        self.dug = wet is not None
+        if self.dug:
+            self.g[around:around + n, around:around + n] += np.minimum(wet[1], 0.0)
+        else:
+            self._banks(plan, layout.s.vertical_exaggeration)
         self.g = np.ascontiguousarray(airfields.shape(fields, self.g.astype(np.float32), self.i0, self.j0, 2.0, layout.spacing), dtype=np.float64)
         self.fields = fields
         gz, gx = np.gradient(ndimage.uniform_filter(self.g, 3), self.m)
         self.gi, self.gj = np.ascontiguousarray(gz), np.ascontiguousarray(gx)
-        n = len(ground) - 2 * around
         r = n // D.N
         up = lambda a: np.repeat(np.repeat(a, r, 0), r, 1)
         lake = np.isfinite(plan["level"]) & (plan["kind"] > 0)
         sea = plan["sea"]
         river = ~sea & ~lake & (plan["q"] >= D.Q_MIN)
-        self.floor = np.where(river, np.minimum(plan["level"], plan["ground"] + 5.0).astype(np.float64) * layout.s.vertical_exaggeration + OVER_WATER,
-                              -np.inf)
-        mult = np.where(up(river), IN_RIVER, 1.0)
-        mult[up(ndimage.binary_dilation(river, np.ones((3, 3))) & ~river)] = BY_RIVER
+        self.river = river
+        if self.dug:
+            self.floor = np.where(np.isfinite(wet[0]), wet[0].astype(np.float64) + OVER_WATER, -np.inf)  # what a road must stay over
+            mult = np.where(np.isfinite(wet[0]), IN_RIVER, 1.0)
+            mult[wet[2]] = 0.0
+        else:
+            self.floor = np.where(river, np.minimum(plan["level"], plan["ground"] + 5.0).astype(np.float64) * layout.s.vertical_exaggeration + OVER_WATER,
+                                  -np.inf)
+            mult = np.where(up(river), IN_RIVER, 1.0)
+            mult[up(ndimage.binary_dilation(river, np.ones((3, 3))) & ~river)] = BY_RIVER
         inner = self.g[around:around + n, around:around + n]
         mult[up(lake | sea) | (up(ndimage.binary_dilation(sea, iterations=2)) & (inner < 1.0))] = 0.0
         rows = -(self.i0 + 2.0 * (around + np.arange(n))) * self.spacing
@@ -262,13 +283,16 @@ class Laying:
         self.held: tuple = [], np.empty((4096, 4)), [0]  # of _points()
         self.tubes: list = []  # tunnels: nothing meets them
         self.pads: list = []  # level ground of the interchanges
-        self.seed, self.plan = layout.seed, plan
+        self.seed, self.plan, self.river_size = layout.seed, plan, layout.s.river_size
         self.vertical = layout.s.vertical_exaggeration
         self.info = {"straight": 0, "steep": 0, "km": 0.0, "cut": 0.0}
         self.cells: set = set()
         self.civil = civil
-        self.waters = None  # villages.Waters
         self.wet = None  # villages.water_of
+        self.lifts: list = []  # (x, z, reach, height): a line being laid stays over it there
+        self.ties: list = []  # the same: the height it should have
+        self.rail_stubs: list = []
+        self.wish = None  # of a line being laid (rails.py), for each of its points: the height it should have, the least, the ground with its rivers
         self.flooded = np.zeros((n, n), dtype=bool)  # by the dams' lakes
 
     def _banks(self, plan, vertical):
@@ -293,16 +317,16 @@ class Laying:
     def place(self, i, j):
         return (self.j0 + 2.0 * (np.asarray(j) + self.around)) * self.spacing, -(self.i0 + 2.0 * (np.asarray(i) + self.around)) * self.spacing
 
-    def height(self, p):
+    def height(self, p, of=None):
         i, j = self.sample(p[:, 0], p[:, 1])
-        return ndimage.map_coordinates(self.g, [i + self.around, j + self.around], order=1, mode="nearest")
+        return ndimage.map_coordinates(self.g if of is None else of, [i + self.around, j + self.around], order=1, mode="nearest")
 
     def middle(self, cell):
         k = D.CELL * self.spacing
         return np.array([(cell[1] + 0.5) * k, -(cell[0] + 0.5) * k])
 
     def stub(self, key, c):
-        return crossing(key, c, self.spacing, self.height)
+        return crossing(key, c, self.spacing, lambda p: self.height(p, self.plain).astype(np.float64))
 
     def _end(self, cell, gates):
         """Where a road starts: (place, fixed line inwards or None, the road joined and the point of it, or None)."""
@@ -414,21 +438,31 @@ class Laying:
         s = np.arange(n) * ds
         g = self.height(p)
         i, j = self.sample(p[:, 0], p[:, 1])
-        k = self.n // D.N
-        ci, cj = np.clip((i / k).astype(int), 0, D.N - 1), np.clip((j / k).astype(int), 0, D.N - 1)
+        k = self.n // len(self.floor)
+        ci, cj = (np.clip((np.rint(q) / k).astype(int), 0, len(self.floor) - 1) for q in (i, j))
         floor = self.floor[ci, cj]
+        for x, z, reach, level in self.ties:
+            g[np.hypot(p[:, 0] - x, p[:, 1] - z) < reach] = level
+        for x, z, reach, level in self.lifts:
+            near = np.hypot(p[:, 0] - x, p[:, 1] - z) < reach
+            floor[near] = np.maximum(floor[near], level)
         g = np.maximum(np.maximum(g, floor), LOWEST)
         for a, b, ya, yb in tubes:
             floor[a:b + 1] = -np.inf
             g[a:b + 1] = np.linspace(ya, yb, b - a + 1)
         g = _blur(g, 60.0 / ds, int(120.0 / ds) + 1)
+        if self.wish is not None and len(self.wish) == n:
+            g = np.maximum(self.wish[:, 0], LOWEST)
+            floor = np.maximum(floor, self.wish[:, 1])
+            for x, z, reach, level in self.ties:
+                g[np.hypot(p[:, 0] - x, p[:, 1] - z) < reach] = level
         fixed = np.full(n, np.nan)
         joins = []
         for back, (place, line, meet) in ((False, ends[0]), (True, ends[1])):
             order = slice(None, None, -1) if back else slice(None)
             along = s
             if line is not None:
-                k = along <= line[0].get("keep", STUB * self.big) + 1.0
+                k = along <= line[0].get("keep", STUB * self.big) + (140.0 if kind == CODE["rail"] else 1.0)  # smoothing takes some of it
                 y = line[0]["height"] + line[0]["slope"] * along * (1.0 if line[1] is line[0]["in"] or np.array_equal(line[1], line[0]["in"]) else -1.0)
                 f = fixed[order]
                 f[k] = y[k]
@@ -477,6 +511,13 @@ class Laying:
             y = np.where(np.isfinite(fixed), y, np.clip(y, on - cone, on + cone))
         y = _blur(y, SMOOTH_Z / ds, int(EXACT * self.big / ds))
         for order, d, level in joins:  # on the other road's bed exactly its height
+            if kind == CODE["rail"]:  # no blending: a train would feel the slope of it
+                k = int(np.cumprod((d <= 40.0 * self.big + 1.0) & (s <= max(200.0, KEEP_RAIL) * self.big + 1.0)).sum()) - 1
+                v = y[order]
+                away = float(level[k]) - 0.02 - v[k]
+                v[k + 1:] += away * (1.0 - smoothstep(s[k], s[k] + 260.0 * self.big, s[k + 1:]))
+                v[:k + 1] = level[:k + 1] - 0.02
+                continue
             t = np.clip((d - 40.0 * self.big) / (80.0 * self.big), 0.0, 1.0)
             t = np.where(s <= 400.0 * self.big, t * t * (3.0 - 2.0 * t), 1.0)
             v = y[order]
@@ -491,7 +532,7 @@ class Laying:
         p = _resample(_blur(way, KINDS[kind].smooth * smooth / ds, int(EXACT * self.big / ds)), STEP)
         if len(p) < 4:
             return None
-        p = _bends(p, max(KINDS[kind].bend * smooth, KINDS[0].bend) * self.big, EXACT * self.big)
+        p = _bends(p, max(KINDS[kind].bend * smooth, KINDS[0].bend) * self.big, (80.0 if kind == CODE["rail"] else EXACT) * self.big)
         return p if len(p) >= 4 else None
 
     def lay(self) -> dict:
@@ -569,17 +610,22 @@ class Laying:
         built += sites.lay(self, built, _nearest)
         junctions.widen(self, lived)
         junctions.build(self, built)
+        built += rails.lay(self, built)
+        first = len(self.roads)
         self._branches()
+        self._even()
+        if "rails" in self.info:
+            rails.under_branches(self, first)
         estates = farms.lay(self, built)
         return {"u": self.u, "v": self.v, "roads": self.roads + self.tubes + self.pads, "villages": built, "farms": estates,
-                "stubs": [stub_road(s, self.big) for s in stubs], "info": self.info}
+                "stubs": [stub_road(s, self.big) for s in stubs + self.rail_stubs], "info": self.info}
 
     def _tunnels(self, p, y, ends, kind, curves):
         """The road as the parts it is laid in: straight through the hills it would go far around."""
         ds = float(np.hypot(*np.diff(p, axis=0).T).mean())
         lead = LEAD * self.big
         tubes = []  # (first, last point under COVER, the height at both)
-        for _ in range(6):
+        for _ in range(6 if kind != CODE["rail"] else 0):  # those know where they want one
             found = self._shortcut(p, y, tubes, ds, 1.0 if kind != CODE["local"] else 1.35)
             done = None
             for _, a, b in found[:6]:
@@ -609,6 +655,12 @@ class Laying:
             p, y, tubes, ds = done
         # Where it lies deep in the ground as it is.
         deep = self.height(p) - y
+        if kind == CODE["rail"]:
+            line = np.column_stack([p, y])
+            over = [(c[0], float(r["p"][c[2], 2] - y[c[0]])) for r in self.roads if r["kind"] != kind for c in rails._cross(line, r["p"])]
+            tubes = rails.bores(self.wish[:, 2] - y, y, ds, self.big, [c for c in over if c[1] > 3.0])
+            self.info["tunnels"] = self.info.get("tunnels", 0) + len(tubes)
+            deep = np.zeros(len(p))
         label, count = ndimage.label(deep > COVER)
         room = int((lead + 60.0 * self.big) / ds) + 1
         for k in range(1, count + 1):
@@ -640,7 +692,7 @@ class Laying:
     def _carved(self, p, a, b):
         """The ground at the points of a line; from a to b with the valleys the blocks dig into it for their rivers."""
         g = np.array(self.height(p))
-        if self.waters is not None:
+        if self.waters is not None and not self.dug:
             g[a:b + 1] += np.minimum(self.waters.around(p[a:b + 1, 0], p[a:b + 1, 1])[1], 0.0)
         return g
 
@@ -686,7 +738,7 @@ class Laying:
             if not deep[i[0]:i[-1] + 1].all():
                 continue
             r, c = (np.clip(np.rint(k).astype(int), 0, self.n - 1) for k in self.sample(line[:, 0], line[:, 1]))
-            e = self.n // D.N
+            e = self.n // len(self.floor)
             if (self.mult[r, c] <= 0.0).any() or np.isfinite(self.floor[r // e, c // e][i[0]:i[-1] + 1]).any():
                 continue
             out.append((k, a, b))
@@ -699,6 +751,8 @@ class Laying:
         for r in self.roads:
             if CODE["motorway"] <= r["kind"] <= CODE["ring"]:
                 self._close(r["p"], 95.0)
+        lanes = [r["p"][:, :2] for r in self.roads if r["kind"] == CODE["ramp"]]
+        lanes = cKDTree(np.concatenate(lanes)) if lanes else None
         km = {"farm": self._ruled([r["line"] for r in self.civil.get("branches") or () if "line" in r]), "track": 0.0}
         lost = 0
         for r in self.civil.get("branches") or ():
@@ -719,11 +773,63 @@ class Laying:
                 lost += 1
                 continue
             p = self._beside(p, self.roads[meet[0]]["p"], True)
+            if lanes is not None and lanes.query(p[:, :2], distance_upper_bound=LANES * self.big)[0].min() < np.inf:  # its road ends in an interchange
+                lost += 1
+                continue
             y = self._heights(p, [(p[0], None, None), (p[-1], None, meet)], kind)
             self.roads.append({"kind": kind, "p": np.ascontiguousarray(np.column_stack([p, y]))})
             self.cells.update(cells)
             km[r["kind"]] += float(np.hypot(*np.diff(p, axis=0).T).sum()) / 1000.0
         self.info["branchKm"], self.info["trackKm"], self.info["branchesLost"] = round(km["farm"], 1), round(km["track"], 1), lost
+
+    def _even(self) -> None:
+        """Small roads that cross each other do so at one height: the lesser one's, or the later one's, is raised or lowered on both sides. One that crosses
+        another just before its end, ends there."""
+        from .rails import _along, _cross
+        small = [n for n, r in enumerate(self.roads) if r["kind"] < CODE["motorway"]]
+        if not small:
+            return
+        lo, hi = (np.array([f(self.roads[n]["p"][:, :2], 0) for n in small]) for f in (np.min, np.max))
+        rank = {CODE[k]: n for n, k in enumerate(("main", "second", "local", "avenue", "street", "farm", "track"))}
+
+        def brought(p, q, k, t, e, u) -> np.ndarray | None:  # p at q's height where they cross; None: it is
+            s = _along(p)
+            at = s[k] + t * (s[k + 1] - s[k])
+            d = q[e, 2] + u * (q[e + 1, 2] - q[e, 2]) - p[k, 2] - t * (p[k + 1, 2] - p[k, 2])
+            if abs(d) >= EVEN:
+                return None
+            reach = max(abs(d) / 0.05, 60.0 * self.big)
+            before, after = (1.0 - smoothstep(12.0, 12.0 + max(min(reach, room - 14.0), 1.0), np.abs(s - at)) for room in (at, s[-1] - at))
+            x = p[k] + t * (p[k + 1] - p[k]) + (0.0, 0.0, d)
+            if min(at, s[-1] - at) >= 30.0:  # both ends stay as they are
+                return None if abs(d) < 0.05 else np.column_stack([p[:, :2], p[:, 2] + d * np.where(s <= at, before, after)])
+            if (abs(d) < 0.05 and min(at, s[-1] - at) < 1.0) or s[-1] < 90.0:
+                return None
+            w = np.column_stack([p[:, :2], p[:, 2] + d * (after if at < s[-1] - at else before)])
+            return np.concatenate([x[None], w[s > at + 1.0]]) if at < s[-1] - at else np.concatenate([w[s < at - 1.0], x[None]])
+
+        def ends(n, k, t) -> bool:
+            s = _along(self.roads[n]["p"])
+            at = s[k] + t * (s[k + 1] - s[k])
+            return min(at, s[-1] - at) < 30.0
+
+        for again in range(4):
+            moved = False
+            for b, n in enumerate(small):
+                for a in np.nonzero(((lo[:b] <= hi[b]) & (hi[:b] >= lo[b])).all(1))[0]:
+                    m = small[a]
+                    for k, t, e, u in _cross(self.roads[n]["p"], self.roads[m]["p"]):
+                        i, j = (n, (k, t)), (m, (e, u))
+                        first, second = ends(n, k, t), ends(m, e, u)
+                        if second and not first or first == second and rank[self.roads[n]["kind"]] < rank[self.roads[m]["kind"]]:  # the first of the two gives way
+                            i, j = j, i
+                        p = brought(self.roads[i[0]]["p"], self.roads[j[0]]["p"], *i[1], *j[1])
+                        if p is not None:
+                            self.roads[i[0]]["p"] = np.ascontiguousarray(p)
+                            moved = True
+                            break  # what else they cross at: the next time
+            if not moved:
+                break
 
     def _ruled(self, lines) -> float:
         """The straight roads of the plains (x, z of both ends): each goes from one road it crosses to the next, and what cannot be reached is left out. Returns km."""
@@ -874,7 +980,7 @@ def crossing(key, c: int, spacing: float, height) -> dict:
 
 def stub_road(s: dict, big: float) -> dict:
     t = np.array([-1.0, 0.0, 1.0]) * STUB * big
-    return {"kind": CODE["motorway" if s.get("wide") else "main"], "p": np.column_stack([s["at"] + t[:, None] * s["in"], s["height"] + s["slope"] * t])}
+    return {"kind": CODE["rail" if s.get("rail") else "motorway" if s.get("wide") else "main"], "p": np.column_stack([s["at"] + t[:, None] * s["in"], s["height"] + s["slope"] * t])}
 
 
 @njit(cache=True, nogil=True)
@@ -965,8 +1071,7 @@ def plan(layout, plans, civil: dict, fields: list, u: int, v: int) -> dict:
     ground, around = survey(plans, u, v, layout.s.vertical_exaggeration, tiles(civil, u, v))
     if ground is None:
         raise RuntimeError(f"roads of region ({u},{v}): its survey is missing")
-    laying = Laying(layout, u, v, plans.region(u, v), civil, fields, ground, around)
-    laying.waters = villages.Waters(layout, plans, u, v, ground, around)
+    laying = Laying(layout, u, v, plans.region(u, v), civil, fields, ground, around, villages.Waters(layout, plans, u, v, ground, around))
     return laying.lay()
 
 
@@ -1084,6 +1189,8 @@ def shape(roads: list, h: np.ndarray, level: np.ndarray, i0: float, j0: float, s
     for r in beds(roads, big):
         p = r["p"]
         half = r.get("half") or KINDS[r["kind"]].half + SHOULDER
+        if r["kind"] == CODE["rail"]:
+            p = p - (0.0, 0.0, BALLAST)
         a, b = p.min(0) - reach - half, p.max(0) + reach + half
         if b[0] < x0 or a[0] > x0 + size or b[1] < z1 - size or a[1] > z1:
             continue

@@ -15,7 +15,7 @@ namespace SP2TerrainDiffusion.Civil
         public enum What
         {
             House, Barn, Hall, Work, Block, Depot, Logs, Heap, Pier, Yard, Paved, Park, Pitch, Play, Graves, Market, Tower, Bales, Crates,
-            Solar, Pylon, Slab, Fence, Pit, Dam, Quay, Substation, Mast,       // of the plants and mines outside (sites.py; SiteMesh.cs)
+            Solar, Pylon, Slab, Fence, Pit, Dam, Quay, Substation, Mast, Stacks,       // of the plants and mines outside (sites.py; SiteMesh.cs)
             Thing = 100,
         }
 
@@ -73,9 +73,9 @@ namespace SP2TerrainDiffusion.Civil
         private static readonly string[] Functions =
         {
             "farming", "logging", "fishing", "mining", "quarrying", "trade", "roadside",
-            "hydro", "nuclear", "coal", "refinery", "port", "pit", "oil", "wind", "solar", "dish", "lighthouse", "lookout", "mast", "fuel", "power",
+            "hydro", "nuclear", "coal", "refinery", "port", "pit", "oil", "wind", "solar", "dish", "lighthouse", "lookout", "mast", "fuel", "power", "freight", "rail",
         };
-        private const int Version = 8;
+        private const int Version = 9;
         public const int Columns = 13;    // of a building in the files
         private const float Cell = 64f, Margin = 40f;    // m: Distance() looks that far
         public const float Far = Margin;

@@ -552,7 +552,7 @@ class _Land:
         self.slope = np.hypot(self.gi, self.gj)
         g = L.g[inner]
         bad = (L.mult <= 0.0) | (g < 1.5) | (self.slope > 0.2)
-        river = np.isfinite(L.floor) & (L.plan["q"] >= 60.0)
+        river = L.river & (L.plan["q"] >= 60.0)
         bad |= np.repeat(np.repeat(river, n // D.N, 0), n // D.N, 1)
         if villages:
             houses = np.ones((n, n), dtype=bool)
@@ -731,7 +731,7 @@ def lay(L, villages: list) -> list:
         return []
     n, m = L.n, L.m
     ground = _Land(L, villages)
-    lines = [(k, r["p"]) for k, r in enumerate(L.roads) if r["kind"] not in (2, 3, 7, 8, 9)]  # no streets, motorways, ramps or roundabouts
+    lines = [(k, r["p"]) for k, r in enumerate(L.roads) if r["kind"] not in (2, 3, 7, 8, 9, 10, 11)]  # no streets, motorways, ramps, roundabouts or railways
     from .roads import KINDS
     if lines:
         points = np.concatenate([p[:, :2] for _, p in lines])
@@ -754,7 +754,7 @@ def lay(L, villages: list) -> list:
         i, j = L.sample(q[:, 0], q[:, 1])
         a, b = np.rint(i).astype(int), np.rint(j).astype(int)
         ok = (a >= 0) & (b >= 0) & (a < n) & (b < n)
-        cross[a[ok], b[ok]] = np.maximum(cross[a[ok], b[ok]], 2 if r["kind"] in (1, 2, 3, 7, 8, 9) else 1)
+        cross[a[ok], b[ok]] = np.maximum(cross[a[ok], b[ok]], 2 if r["kind"] in (1, 2, 3, 7, 8, 9, 11) else 1)
         a, b = np.rint(i * FINE).astype(int), np.rint(j * FINE).astype(int)
         ok = (a >= 0) & (b >= 0) & (a < FINE * n) & (b < FINE * n)
         wide[a[ok], b[ok]] = True

@@ -18,7 +18,7 @@ from ..noise import smoothstep, u01
 from . import dams, names, yards
 
 SITE = "site"  # the tier
-FUNCTIONS = ("hydro", "nuclear", "coal", "refinery", "port", "pit", "oil", "wind", "solar", "dish", "lighthouse", "lookout", "mast", "fuel", "power")
+FUNCTIONS = ("hydro", "nuclear", "coal", "refinery", "port", "pit", "oil", "wind", "solar", "dish", "lighthouse", "lookout", "mast", "fuel", "power", "freight", "rail")
 SEDIMENT = [geology.CLASSES.index(c) for c in ("su", "ss", "sm", "sc", "ev")]
 # How many a region of land only gets at density 1 (a part: the chance of one); km between two; km that the farms and small roads leave free around it.
 Rule = dict
@@ -31,7 +31,8 @@ LARGE, LARGE_APART = ("nuclear", "coal", "refinery", "pit", "solar"), (5.0, 14.0
 HYDRO = 1.6  # dams in a region of land only, at density 1
 SPARE = 4  # times as many places as are wanted
 TITLE = {"hydro": "{} Dam", "nuclear": "{} Nuclear Power Station", "coal": "{} Power Station", "refinery": "{} Refinery", "port": "Port of {}", "pit": "{} Mine", "oil": "{} Oil Field",
-         "wind": "{} Wind Farm", "solar": "{} Solar Farm", "dish": "{} Observatory", "lighthouse": "{} Lighthouse", "lookout": "{} Lookout", "mast": "{} Mast", "fuel": "{} Services", "power": "{} Line"}
+         "wind": "{} Wind Farm", "solar": "{} Solar Farm", "dish": "{} Observatory", "lighthouse": "{} Lighthouse", "lookout": "{} Lookout", "mast": "{} Mast", "fuel": "{} Services", "power": "{} Line",
+         "freight": "{} Freight Yard", "rail": "{} Railway"}
 HIGH = {"nuclear": 180.0, "coal": 152.0, "refinery": 97.0, "port": 124.0, "dish": 126.0, "wind": 186.0, "oil": 18.0, "solar": 12.0, "pit": 38.0, "mast": 74.0, "lookout": 22.0, "lighthouse": 38.0, "fuel": 14.0}
 
 
@@ -887,13 +888,11 @@ def _port(L, site, spot, name, built):
     for k in range(cranes):
         thing("Port crane", (k + 0.5 - 0.5 * cranes) * 0.62 * w / cranes - 0.16 * w, -24.0)
     # Containers in blocks behind the cranes, a hall and tanks beside them.
-    u = v.more.random
-    for a in np.arange(-0.5 * w + 12.0, 0.18 * w, 10.4):
-        for b in (62.0, 66.0, 70.0, 84.0, 88.0, 92.0, 106.0, 110.0):
-            if u() < 0.72:
-                thing("Shipping container", float(a), b)
-                if u() < 0.55:
-                    t["houses"][-1]["floors"] = int(1 + 3 * u() ** 1.5)  # more on top of it
+    for b, rows, high in ((58.0, 5, 4), (79.0, 5, 4), (100.0, 4, 3)):
+        yards.stacks(v, t, -0.5 * w + 8.0, 0.18 * w, rows, b, high)
+    for a in np.arange(-0.44 * w, 0.2 * w, 31.0):  # some just off the ship
+        if v.more.random() < 0.6:
+            thing("Shipping container", float(a), 53.0)
     thing("Warehouse, flat", 0.5 * w - 34.0, 62.0)
     thing("Port barracks", 0.5 * w - 76.0, 100.0)
     if w > 300.0:
@@ -947,7 +946,8 @@ def _lighthouse(L, site, spot, name, built):
         return None
     off = ndimage.distance_transform_edt(y > 0.0) * 30.0
     ocean = ndimage.uniform_filter((y < -1.0).astype(float), 21)
-    ok = _free(L, np.column_stack([x.ravel(), z.ravel()]), 50.0, _tree(built), 14.0, 0.22).reshape(x.shape) & (off > 25.0) & (off < 190.0) & (y > 3.0)
+    ok = _free(L, np.column_stack([x.ravel(), z.ravel()]), 50.0, _tree(built), 14.0, 0.22).reshape(x.shape) & (off < 220.0) & (y > 3.0)
+    ok &= ndimage.minimum_filter(y, 5) > np.maximum(1.5, 0.45 * y)  # not on the edge of a cliff, which the survey's 60 m only hint at
     score = np.where(ok, 2.0 * ocean + 0.015 * np.minimum(y, 40.0) - off / 400.0, -np.inf)
     k = int(score.argmax())
     if not np.isfinite(score.ravel()[k]):

@@ -165,10 +165,10 @@ def _nearest2(p, q):
 class Region:
     """One region being planned (make() returns the plan)."""
 
-    def __init__(self, layout, options, u, v, plan, climate, cities, passages, gates, country, large=()):
+    def __init__(self, layout, options, u, v, plan, climate, cities, passages, gates, country, large=(), tracks=None):
         """cities: (square, square, score) of this region and those around it; passages: the ways of the city roads through the
         region, lists of ("city", square, square) and ("gate", key) ends; gates: key -> cell along the border or None; country: the keys
-        of the country roads' gates; large: the passages between large cities."""
+        of the country roads' gates; large: the passages between large cities; tracks: the gates of the railways."""
         self.layout, self.o, self.u, self.v = layout, options, u, v
         self.f = fields(plan, climate, layout, u, v)
         self.flow, self.plan = plan["rcv"].astype(np.int64), plan
@@ -179,6 +179,7 @@ class Region:
         self.area = float(np.clip((self.cell / 240.0) ** 2, 0.3, 3.0))  # of the region against one at scale 1
         self.first = (D.region_start(u) // SQUARE, D.region_start(v) // SQUARE)
         self.cities, self.passages, self.gates, self.country, self.large = cities, passages, gates, country, set(large)
+        self.tracks = tracks or {}
         self.places: list = []
         self.roads: list = []
         self.info = {"lostCities": 0, "brokenRoads": 0}
@@ -679,4 +680,5 @@ class Region:
         wide = {e[1] for ends in self.large for e in ends if e[0] == "gate"}
         gates = [[*key, c, int(key in wide)] for key, c in sorted(self.gates.items()) if c is not None]
         return {"u": self.u, "v": self.v, "land": round(float(self.f["land"].mean()), 4), "settlements": self.places, "roads": self.roads,
-                "branches": self.minor, "farms": estates, "sites": plants, "industry": self.o.industry, "soil": farms.soil(self), "gates": gates, "info": self.info}
+                "branches": self.minor, "farms": estates, "sites": plants, "industry": self.o.industry, "soil": farms.soil(self), "gates": gates,
+                "railways": self.o.rails, "railGates": [[*key, c] for key, c in sorted(self.tracks.items())], "info": self.info}

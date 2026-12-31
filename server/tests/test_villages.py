@@ -52,7 +52,7 @@ def region(spacing=S, city=True):
     place(r0 + 136, r0 + 220, "logging", 400)
     if city:
         place(r0 + 151, r0 + 208, "trade", 80000, settle.CITY)
-    layout = types.SimpleNamespace(seed=7, spacing=spacing, s=types.SimpleNamespace(vertical_exaggeration=1.0))
+    layout = types.SimpleNamespace(seed=7, spacing=spacing, s=types.SimpleNamespace(vertical_exaggeration=1.0, river_size=1.0))
     civil = {"settlements": places, "gates": [], "roads": [{"kind": "main", "cells": cells}]}
     return layout, plan, civil, ground(i, j).astype(np.float32)
 
@@ -169,6 +169,22 @@ class Layout(unittest.TestCase):
         text = (Path(__file__).resolve().parents[2] / "plugin/SP2TerrainDiffusion/Civil/Things.cs").read_text("utf-8")
         import re
         self.assertEqual(re.findall(r'new Kind\("([^"]+)"', text), Y.NAMES)
+        text = (Path(__file__).resolve().parents[2] / "plugin/SP2TerrainDiffusion/Civil/Villages.cs").read_text("utf-8")
+        kinds = re.search(r"enum What\s*\{(.*?)Thing = (\d+)", text, re.S)
+        names = [n.strip().upper() for n in re.sub(r"//.*", "", kinds[1]).split(",") if n.strip()]
+        self.assertEqual([getattr(Y, n) for n in names[6:]], list(range(6, len(names))))
+        self.assertEqual(int(kinds[2]), Y.THING)
+        self.assertEqual(set(Y.FALL), set(range(6, len(names))))
+
+    def test_stacks_fill_their_strip(self):
+        for first, last in ((-202.0, 75.0), (50.0, 88.0)):
+            lot = {"in": np.array([0.0, 1.0]), "at": np.zeros(2), "w": 420.0, "d": 190.0}
+            Y.stacks(type("V", (), {"more": np.random.default_rng(1)}), lot, first, last, 5, 58.0, 4)
+            across = np.array([h["at"] @ (-1.0, 0.0) for h in lot["houses"]])
+            half = np.array([0.5 * h["w"] for h in lot["houses"]])
+            self.assertAlmostEqual((across - half).min(), first)
+            self.assertAlmostEqual((across + half).max(), last)
+            self.assertTrue((np.diff(across) > half[1:] + half[:-1] + 7.9).all())
 
     def test_streets_start_on_a_road_and_have_houses(self):
         streets = [r["p"] for r in self.laid["roads"] if r["kind"] == R.CODE["street"]]

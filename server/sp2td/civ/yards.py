@@ -13,8 +13,9 @@ import numpy as np
 # market stalls in rows; a water tower; straw bales and crates in stacks.
 LOGS, HEAP, PIER, YARD, PAVED, PARK, PITCH, PLAY, GRAVES, MARKET, TOWER, BALES, CRATES = range(6, 19)
 # Outside the villages (sites.py): rows of solar panels; a tower of a power line, whose lot's width, depth and setback say where the next one stands (m east,
-# m north, height; 0, 0: the last); the floor of a plant; a fence around one; an open pit; a dam; a quay; a substation; a radio mast.
-SOLAR, PYLON, SLAB, FENCE, PIT, DAM, QUAY, SUBSTATION, MAST = range(19, 28)
+# m north, height; 0, 0: the last); the floor of a plant; a fence around one; an open pit; a dam; a quay; a substation; a radio mast; shipping containers stacked
+# side by side, `floors` high at most.
+SOLAR, PYLON, SLAB, FENCE, PIT, DAM, QUAY, SUBSTATION, MAST, STACKS = range(19, 29)
 THING = 100
 ROW = 13  # numbers of a building or a piece in the files (villages.COLUMNS)
 COVERS = (YARD, PAVED, PARK, PITCH, PLAY, GRAVES, SLAB, FENCE, PIT)  # lie on the ground as it is; other things may stand on them
@@ -34,12 +35,13 @@ THINGS = {
     "Furnace": (29.5, 52.1, BIG), "Pressure tank": (13.6, 28.5, BIG), "Storage tank": (50.9, 59.0, BIG), "Pipes": (18.7, 161.7, BIG), "Pipe rack": (15.7, 174.5, BIG), "Chimney with vessels": (21.4, 47.8, BIG),
     "Oil pump": (6.2, 16.9, BIG), "Lighthouse, tall": (9.5, 9.5, BIG), "Port crane": (30.3, 73.5, BIG), "Port barracks": (19.9, 35.8, BIG), "Satellite dish": (92.2, 95.9, BIG), "Yacht": (5.9, 22.0, SMALL),
     "Guard house": (17.0, 13.0, BIG), "Sheds in a row": (6.4, 38.2, BIG),
+    "Level crossing signal": (1.0, 1.0, SMALL), "Buffer stop": (3.0, 2.0, SMALL),
 }
 NAMES = list(THINGS)
 FACTORIES = ["Works, two halls", "Works, long hall", "Weaving shed", "Works, tower", "Warehouse, flat", "Works, raised roof", "Works, two houses", "Works, brick"]
 # m the ground may fall under them.
 FALL = {LOGS: 1.4, HEAP: 2.5, PIER: 1e9, YARD: 5.0, PAVED: 4.0, PARK: 7.0, PITCH: 1.8, PLAY: 1.6, GRAVES: 4.0, MARKET: 2.5, TOWER: 1.8, BALES: 1.2, CRATES: 1.0,
-        SOLAR: 9.0, PYLON: 1e9, SLAB: 8.0, FENCE: 1e9, PIT: 1e9, DAM: 1e9, QUAY: 1e9, SUBSTATION: 2.5, MAST: 4.0}
+        SOLAR: 9.0, PYLON: 1e9, SLAB: 8.0, FENCE: 1e9, PIT: 1e9, DAM: 1e9, QUAY: 1e9, SUBSTATION: 2.5, MAST: 4.0, STACKS: 2.0}
 FALL_BIG, FALL_SMALL = 2.6, 1.2  # a small one: from its one end to the other
 LEVELLED = 3.0  # m a village's lot may fall before it is levelled; twice that for the long ones
 WIDER = 1.0  # m of base around a big one
@@ -79,6 +81,15 @@ def thing(v, lot, name, across=0.0, setback=0.0, turn=0.0):
     if int(round(turn)) % 2:
         w, d = d, w
     put(v, lot, THING + NAMES.index(name), w, d, across, setback, turn)
+
+
+def stacks(v, lot, first, last, rows, setback, high):
+    """Blocks of containers from `first` to `last` m to the right of a lot's middle, `rows` of them deep, with ways between the blocks."""
+    n = max(int(np.ceil((last - first) / 70.0)), 1)
+    w = (last - first + 8.0) / n - 8.0
+    for k in range(n):
+        put(v, lot, STACKS, w, 2.6 * rows, first + 0.5 * w + k * (w + 8.0), setback)
+        lot["houses"][-1]["floors"] = high
 
 
 def cover(v, lot, kind=YARD, front=0.5, behind=1.0, beside=1.0):

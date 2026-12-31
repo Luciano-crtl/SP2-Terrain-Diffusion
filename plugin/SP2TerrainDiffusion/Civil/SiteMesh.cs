@@ -119,7 +119,21 @@ namespace SP2TerrainDiffusion.Civil
             bool gravel = house.Floors == 1;
             Sheet(box, 10f, Fine(far), gravel ? Part.Gravel : Part.Slabs, gravel ? 4f : 9f);
             if (far || Math.Min(box.HA, box.HB) < 14f) return;
-            float radius = Math.Min(24f, 0.92f * Math.Min(box.HA, box.HB));
+            float least = Math.Min(box.HA, box.HB), radius = Math.Min(24f, 0.92f * least);
+            if (least > 42f)
+            {
+                // A large one has up to four, on two of its sides and in the middle: so far apart that their pools of light, and those of the squares beside it, do not meet.
+                radius = Math.Min(24f, 0.5f * (least - 3f));
+                bool lit = false;
+                for (int k = 0; k < 4; k++)
+                {
+                    float a = k == 0 || k == 2 ? box.HA - 3f : 0f, b = k == 0 || k == 3 ? box.HB - 3f : 0f;
+                    if (Blocked(a, b, 2.5f)) continue;
+                    Flood(a, b, 13f, radius);
+                    lit = true;
+                }
+                if (lit) return;
+            }
             for (int k = 0; k < 9; k++)          // the first free one of its corners, sides and middle
             {
                 float a = (k < 4 ? k == 0 || k == 3 ? 1f : -1f : k == 4 ? 1f : k == 5 ? -1f : 0f) * (box.HA - 3f), b = (k < 4 ? k < 2 ? 1f : -1f : k == 6 ? 1f : k == 7 ? -1f : 0f) * (box.HB - 3f);
@@ -179,6 +193,38 @@ namespace SP2TerrainDiffusion.Civil
                     if (far) continue;
                     float middle = 0.5f * (a0 + a1), at = 0.5f * (y[k] + y[k + 1]);
                     foreach (float s in new[] { -0.27f, 0.27f }) Post(middle + s * wide, b, Math.Min(On(middle + s * wide, b), at) - 0.4f, at + 0.5f * rise - 0.06f, 0.13f, Tint.Steel);
+                }
+            }
+        }
+
+        private static readonly Part[] Boxes = { Part.RoofRed, Part.RoofRed, Part.SheetBlue, Part.SheetBlue, Part.RoofGreen, Part.SheetWhite, Part.SheetGrey };
+
+        // Shipping containers side by side, up to house.Floors on top of each other; those of a ship's load are as high as their neighbours, but for some.
+        private void Stacks(float foot)
+        {
+            const float Long = 12.19f, Wide = 2.44f, High = 2.6f, Between = 0.45f;
+            Box all = Whole;
+            int na = Math.Max(1, (int)((2f * all.HA + Between) / (Long + Between))), nb = Math.Max(1, (int)(2f * all.HB / (Wide + 0.12f))), most = Math.Max(1, house.Floors);
+            float ground = -Over;
+            for (int i = 0; i < na; i++)
+            {
+                float a = (i + 0.5f - 0.5f * na) * (Long + Between), share = Grain(i, 0, 1);
+                int usual = share < 0.08f ? 0 : Math.Min(most, 1 + (int)(most * (0.35f + 0.65f * Grain(i, 0, 2))));
+                for (int j = 0; j < nb; j++)
+                {
+                    float luck = Grain(i, j, 3);
+                    int n = Math.Max(0, Math.Min(most, usual - (luck < 0.2f ? 1 : luck < 0.28f ? 2 : 0)));
+                    if (n == 0) continue;
+                    Box one = new Box(a, (j + 0.5f - 0.5f * nb) * (Wide + 0.12f), 0.5f * Long, 0.5f * Wide);
+                    Solid(one, foot, ground + n * High);
+                    for (int t = 0; t < n; t++)
+                    {
+                        Part part = Boxes[(int)(Grain(i, j, 4 + t) * 0.999f * Boxes.Length)];
+                        float y = ground + t * High;
+                        Walls(one, part, t == 0 ? foot : y, y + High - (far ? 0f : 0.07f));
+                        // From above one sees the highest, and through the gaps to those beside it.
+                        if (t == n - 1 || !far) Level(one, y + High - (far ? 0f : 0.07f), true, part, 4f);
+                    }
                 }
             }
         }

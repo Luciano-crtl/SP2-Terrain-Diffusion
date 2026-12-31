@@ -11,6 +11,7 @@ namespace SP2TerrainDiffusion.Civil
         public const float LampOff = 0.45f, PoleOff = 1.15f, TreeOff = 0.95f;     // m from the road's edge
         public const float LampHigh = 7.4f, LampArm = 1.5f, PoleHigh = 8.2f, PoleLamp = 5.8f, PoleArm = 1.1f;
         public const float MastHigh = 10.5f, MastArm = 2.6f;      // beside motorways
+        private const float Around = 300f;                       // m along a motorway before and after an interchange's lanes that are lit too
         private const float CityNear = 3000f;                    // m from a city's middle in which a motorway is lit
         private const float Step = 4f;
 
@@ -41,25 +42,52 @@ namespace SP2TerrainDiffusion.Civil
         public static void Dress(RoadNet net, Villages villages)
         {
             if (villages.Count == 0) return;
+            List<(double X, double Z)> heads = new List<(double, double)>();            // of the lamps at interchanges: their pools of light must not overlap
             foreach (RoadNet.Way way in net.Ways)
                 if (way.Tube) continue;
-                else if (way.Kind == RoadNet.Motorway) Masts(way, villages);
+                else if (way.Kind == RoadNet.Motorway || way.Kind == RoadNet.Ramp) Masts(net, way, villages, heads);
                 else if (way.Closed) Round(way, villages);
                 else if (way.Kind != 4 && way.Kind != 6 && way.Kind < RoadNet.Motorway) Dress(way, villages);
             net.Dressed();
         }
 
-        // Tall lamps along a motorway near a city, on one side and the other in turn.
-        private static void Masts(RoadNet.Way way, Villages villages)
+        // Tall lamps along a motorway near a city and all over its interchanges, on one side and the other in turn.
+        private static void Masts(RoadNet net, RoadNet.Way way, Villages villages, List<(double X, double Z)> heads)
         {
             int k = 0;
             for (float s = 22f; s < way.Length - 10f; s += 45f, k++)
             {
                 way.At(s, out double x, out double z, out float y, out float dx, out float dz);
-                if (!InCity(villages, x, z, CityNear)) continue;
-                int side = k % 2 == 0 ? 1 : -1;
-                if (Free(way, s, side, 2f)) way.Posts.Add(new Post { S = s, Side = side, High = true, Next = float.NaN });
+                bool meeting = way.Kind == RoadNet.Ramp;
+                foreach (RoadNet.Mouth m in way.Mouths) meeting |= m.Merge && s > m.From - Around && s < m.To + Around;
+                if (!meeting && !InCity(villages, x, z, CityNear)) continue;
+                for (int turn = 0; turn < (meeting ? 2 : 1); turn++)      // where one side has no room, the other
+                {
+                    int side = (k + turn) % 2 == 0 ? 1 : -1;
+                    if (!Free(way, s, side, 2f)) continue;
+                    Post post = new Post { S = s, Side = side, High = true, Next = float.NaN };
+                    if (meeting && !Alone(net, way, post, heads)) continue;
+                    way.Posts.Add(post);
+                    break;
+                }
             }
+        }
+
+        // Whether a mast stands clear of the other lanes, and its light of the other masts'.
+        private static bool Alone(RoadNet net, RoadNet.Way way, Post post, List<(double X, double Z)> heads)
+        {
+            Foot(way, post, out double x, out double z, out float y, out float dx, out float dz);
+            foreach (RoadNet.Way other in net.Within((float)x - 20f, (float)z - 20f, 40f))
+            {
+                if (other == way || other.Tube) continue;
+                other.Project(x, z, 0.5f * other.Length, other.Length, out float at, out float right, out float past);
+                if (past < 1f && Math.Abs(right) < other.HalfAt(at) + 1.5f) return false;
+            }
+            (double X, double Z) head = (x - post.Side * MastArm * dz, z + post.Side * MastArm * dx);
+            foreach ((double X, double Z) h in heads)
+                if ((h.X - head.X) * (h.X - head.X) + (h.Z - head.Z) * (h.Z - head.Z) < 37.0 * 37.0) return false;
+            heads.Add(head);
+            return true;
         }
 
         // Lamps round a city's roundabout, on its outside between the roads that run in.

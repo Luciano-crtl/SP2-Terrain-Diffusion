@@ -372,11 +372,15 @@ namespace SP2TerrainDiffusion.Ui
             builder.Toggle("Airports", "Runways, buildings and lights on the ground levelled for them. On the map (Civilization) a right click on one takes you there.",
                            TdConfig.AirportsEnabled.Value, x => TdConfig.AirportsEnabled.Value = x);
             Live("Airports", () => Civil.Airports.Status);
-            builder.Toggle("Roads", "Roads between towns and villages, on the ground levelled for them.", TdConfig.RoadsEnabled.Value, x => TdConfig.RoadsEnabled.Value = x);
+            builder.Toggle("Roads and railways", "Between towns, villages, works and ports, on the ground levelled for them.", TdConfig.RoadsEnabled.Value, x => TdConfig.RoadsEnabled.Value = x);
             Live("Roads", () => Civil.Roads.Status);
             builder.Toggle("Buildings", "Houses and other buildings of the villages and cities.", TdConfig.BuildingsEnabled.Value, x => TdConfig.BuildingsEnabled.Value = x);
+            builder.Slider("Buildings seen from", "How far from you the houses and buildings of villages and cities stand.", 1f, 15f, 0, TdConfig.BuildingsKm.Value, "km",
+                x => x.ToString("0", CultureInfo.InvariantCulture), x => { }, x => TdConfig.BuildingsKm.Value = Mathf.Round(x));
             Live("Buildings", () => Civil.Houses.Status);
-            builder.Toggle("Factories, cranes, silos", "The game's own models among the houses: petrol stations, factories, building sites, silos, chimneys.", TdConfig.PiecesEnabled.Value, x => TdConfig.PiecesEnabled.Value = x);
+            builder.Toggle("Factories, cranes, silos", "The game's own models among the houses and outside the towns: petrol stations, factories, silos, power plants, wind farms, ports.", TdConfig.PiecesEnabled.Value, x => TdConfig.PiecesEnabled.Value = x);
+            builder.Slider("Large works seen from", "Power plants, wind farms, refineries, ports and dams: at most this far, and each as far as its size asks.", 2f, 40f, 0, TdConfig.SiteKm.Value, "km",
+                x => x.ToString("0", CultureInfo.InvariantCulture), x => { }, x => TdConfig.SiteKm.Value = Mathf.Round(x));
             Live("Models", () => Civil.Things.Status);
             builder.Toggle("Lamp posts and wires", "Along the streets of cities and villages.", TdConfig.StreetsEnabled.Value, x => TdConfig.StreetsEnabled.Value = x);
             builder.Toggle("Lights at night", "Street lamps and lit windows after dark.", TdConfig.LightsEnabled.Value, x => TdConfig.LightsEnabled.Value = x);

@@ -11,7 +11,7 @@ namespace SP2TerrainDiffusion.Civil
     // hill; HighwayMesh: what stands on wide roads and roundabouts.
     internal sealed partial class RoadMesh
     {
-        public const int Dark = 0, White = 1, Yellow = 2, Dirt = 3, Concrete = 4, Grass = 5, Lining = 6, Parts = 7;
+        public const int Dark = 0, White = 1, Yellow = 2, Dirt = 3, Concrete = 4, Grass = 5, Lining = 6, Ballast = 7, Track = 8, Parts = 9;
         public const float Over = 0.12f, OverWater = 2.5f;   // m over the ground and over water at least
         private const float Bin = 5f, Beside = 480f, Climb = 0.08f;   // the ground is looked at every Bin m, so far past the ends that neighbours agree
         private const float Ramp = 0.9f, Drop = 0.4f, Deck = 2.5f;
@@ -44,6 +44,7 @@ namespace SP2TerrainDiffusion.Civil
             public List<KeyValuePair<float, float>> Bores;     // of a tunnel: from, to (m along) where the ground is over the road
             public float First;                    // m along the way of bin 0
             public bool Incomplete;
+            public float Over;                     // m over the ground at least
 
             public float Plain(float s)
             {
@@ -111,7 +112,8 @@ namespace SP2TerrainDiffusion.Civil
         {
             float first = Math.Max(0f, (float)Math.Floor((from - Beside) / Bin) * Bin), last = Math.Min(way.Length, to + Beside);
             int n = (int)Math.Ceiling((last - first) / Bin) + 1, inside = 0, high = 0;
-            Line l = new Line { Way = way, First = first, Lift = new float[n], Low = new float[n], Foot = new float[n], Open = new bool[n] };
+            Line l = new Line { Way = way, First = first, Lift = new float[n], Low = new float[n], Foot = new float[n], Open = new bool[n], Over = way.Rail ? RailsOver : Over };
+            float climb = way.Rail ? RailsClimb : Climb;
             float[] lift = l.Lift, rise = way.Tube ? new float[n] : null;
             for (int k = 0; k < n; k++)
             {
@@ -128,7 +130,7 @@ namespace SP2TerrainDiffusion.Civil
                         l.Incomplete = true;
                     }
                 }
-                lift[k] = Math.Max(0f, top + Over - y);
+                lift[k] = Math.Max(0f, top + l.Over - y);
                 if (rise != null) rise[k] = float.IsInfinity(top) ? 1000f : top - y;
                 l.Low[k] = float.IsInfinity(bottom) ? y : bottom;
                 foreach (int side in new[] { -1, 1 }) Need(x + side * (half + Ramp + 0.3f) * dz, z - side * (half + Ramp + 0.3f) * dx, ref top, ref bottom);
@@ -156,15 +158,15 @@ namespace SP2TerrainDiffusion.Civil
                         if (a * a + b * b < 7) Need(j.X + a * 0.5 * Around, j.Z + b * 0.5 * Around, ref top, ref bottom);
                 way.At(s, out double x, out double z, out float y, out float dx, out float dz);
                 int k = Math.Max(0, Math.Min(n - 1, (int)Math.Round((s - first) / Bin)));
-                lift[k] = Math.Max(lift[k], top + Over - y);
+                lift[k] = Math.Max(lift[k], top + l.Over - y);
             };
             meet(way.Start, 0f);
             meet(way.End, way.Length);
             foreach (RoadNet.Mouth m in way.Mouths) meet(m.Joint, m.Joint.At);
             l.Least = (float[])lift.Clone();
             // Over the highest places, sloping away from them, rounded without coming lower than it must (nor between two rows).
-            for (int k = 1; k < n; k++) lift[k] = Math.Max(lift[k], lift[k - 1] - Climb * Bin);
-            for (int k = n - 2; k >= 0; k--) lift[k] = Math.Max(lift[k], lift[k + 1] - Climb * Bin);
+            for (int k = 1; k < n; k++) lift[k] = Math.Max(lift[k], lift[k - 1] - climb * Bin);
+            for (int k = n - 2; k >= 0; k--) lift[k] = Math.Max(lift[k], lift[k + 1] - climb * Bin);
             float[] wide = new float[n];
             for (int k = 0; k < n; k++)
                 for (int j = Math.Max(0, k - 5); j <= Math.Min(n - 1, k + 5); j++) wide[k] = Math.Max(wide[k], lift[j]);
@@ -210,7 +212,7 @@ namespace SP2TerrainDiffusion.Civil
             foreach (bool start in new[] { true, false })
             {
                 RoadNet.Joint j = start ? of.Start : of.End;
-                if (j == null || (start ? from : of.Length - to) > (j.Merge ? of.Length : 60f)) continue;
+                if (j == null || (start ? from : of.Length - to) > (j.Merge ? of.Rail ? 600f : of.Length : 60f)) continue;
                 Meeting m = new Meeting { Joint = j, Start = start };
                 if (j.Through != null)
                 {
@@ -257,6 +259,7 @@ namespace SP2TerrainDiffusion.Civil
                 {
                     m.Joint.Through.Project(x, z, m.Joint.At, m.Joint.Merge ? Joining : 60f, out float at, out float right, out float past);
                     off = Math.Abs(right) - m.Joint.Through.HalfAt(at);
+                    if (m.Joint.Through.Rail && !m.Joint.Merge) under = 0f;       // the road covers the sleepers, up to the rails
                     if (m.Joint.Merge)
                     {
                         // Only where both are planned at one height: it may pass over or under it too.
@@ -343,11 +346,12 @@ namespace SP2TerrainDiffusion.Civil
             foreach (Meeting m in meets)
                 if (m.On != null && m.On.Way.Closed)
                     foreach (float s in new[] { m.Joint.Least, m.Joint.Corner }) add(m.Start ? s : way.Length - s);
-            foreach (RoadNet.Mouth m in way.Mouths)
-            {
-                add(m.From);
-                add(m.To);
-            }
+            if (!way.Rail)
+                foreach (RoadNet.Mouth m in way.Mouths)
+                {
+                    add(m.From);
+                    add(m.To);
+                }
             if (line.Bores != null)
                 foreach (KeyValuePair<float, float> b in line.Bores)
                     foreach (float s in new[] { b.Key, b.Key + Frame, b.Value - Frame, b.Value }) add(s);
@@ -355,7 +359,7 @@ namespace SP2TerrainDiffusion.Civil
                 foreach (KeyValuePair<float, float> f in Gaps())
                     foreach (float s in new[] { f.Key - Slope, f.Key, f.Value, f.Value + Slope }) add(s);
             List<float> all = special.ToList();
-            float step = way.Kind == RoadNet.Ramp ? 5f : 10f;
+            float step = way.Kind == RoadNet.Ramp || way.Rail ? 5f : 10f;
             for (float s = chunk.From; s < chunk.To - 0.5f; s += step)
                 foreach (float t in new[] { s, s + 4f })
                     if ((way.Main && step > 5f || t == s) && t < chunk.To - 0.4f && !special.GetViewBetween(t - 0.4f, t + 0.4f).Any()) all.Add(t);
@@ -373,6 +377,7 @@ namespace SP2TerrainDiffusion.Civil
             float lo = r.Lo, hi = r.Hi;
             float[] c;
             if (!way.Main) c = new[] { lo, 0f, hi };
+            else if (way.Rail) c = new[] { lo, -BallastTop, BallastTop, hi };
             else if (way.Kind == RoadNet.Motorway)
             {
                 // Hard shoulder, two lanes, the barrier's side; closer: the lines go over into those of a road with one lane each way.
@@ -414,6 +419,16 @@ namespace SP2TerrainDiffusion.Civil
                 r.Hi += f - (float)Math.Sqrt(Math.Max(f * f - d * d, 0f));
                 r.Lo = -r.Hi;
             }
+            // No parapet between two tracks beside each other.
+            foreach (RoadNet.Way other in way.Beside)
+            {
+                other.Project(r.X, r.Z, 0f, other.Length, out float there, out float aside, out float past);
+                if (past > 0.6f || Math.Abs(aside) > 2f * way.Half + 3f) continue;
+                other.At(there, out double ox, out double oz, out float oy, out float ax, out float az);
+                if (Math.Abs(oy - plan) > 2f || Math.Abs(ax * r.Dx + az * r.Dz) < 0.8f) continue;
+                if ((ox - r.X) * r.Dz - (oz - r.Z) * r.Dx > 0.0) r.TightHi = true;
+                else r.TightLo = true;
+            }
             float[] across = Columns(r);
             r.P = new float[4 * across.Length];
             for (int c = 0; c < across.Length; c++)
@@ -422,9 +437,20 @@ namespace SP2TerrainDiffusion.Civil
                 if (on != null)                    // not beyond the middle of the other road
                 {
                     on.Joint.Through.Project(x, z, on.Joint.At, 60f, out float at, out float right);
-                    if (right * on.Joint.Side < 0f)
+                    if (right * on.Joint.Side < 0f || on.Joint.Through.Rail && (on.Start ? s : way.Length - s) < 0.01f)      // across rails the other half begins there
                     {
-                        on.Joint.Through.At(at, out x, out z, out plan, out float tx, out float tz);
+                        on.Joint.Through.At(at, out double hx, out double hz, out plan, out float tx, out float tz);
+                        float turn = r.Dx * tz - r.Dz * tx;
+                        if (on.Joint.Through.Rail && Math.Abs(turn) > 0.2f)      // along the road, which keeps its width
+                        {
+                            x -= right / turn * r.Dx;
+                            z -= right / turn * r.Dz;
+                        }
+                        else
+                        {
+                            x = hx;
+                            z = hz;
+                        }
                     }
                 }
                 r.P[4 * c] = (float)(x - chunk.X);
@@ -454,7 +480,8 @@ namespace SP2TerrainDiffusion.Civil
             {
                 // Where the other stands higher, as far as its side slopes down.
                 float side = right >= 0f ? 1f : -1f;
-                Limit(r, (side * (host.HalfAt(at) - 0.3f + (0.3f + Ramp) * Smooth(0.1f, Drop, higher)) - right) / along, side * along < 0f);
+                float edge = way.Rail ? BallastTop - 0.1f : host.HalfAt(at) - 0.3f;      // one bed of stones for both tracks
+                Limit(r, (side * (edge + (host.HalfAt(at) + Ramp - edge) * Smooth(0.1f, Drop, higher)) - right) / along, side * along < 0f);
             }
             if (!m.Joint.Fork) return;
             RoadNet.Joint fork = m.Joint.At < 1f ? host.Start : host.End;
@@ -498,6 +525,7 @@ namespace SP2TerrainDiffusion.Civil
         private int Paint(int c, float nearest, bool dash, float closer, bool left, bool right, bool besideLeft, bool besideRight, bool cutLeft, bool cutRight)
         {
             if (!way.Main) return Dirt;
+            if (way.Rail) return c == 1 ? Track : Ballast;
             bool wide = way.Kind == RoadNet.Motorway, plain = way.Kind == RoadNet.Ramp || way.Closed;
             int last = wide ? 12 : plain ? 3 : 5;
             if (c == 1 || c == last)
@@ -520,9 +548,7 @@ namespace SP2TerrainDiffusion.Civil
             foreach (Meeting m in meets)
                 if (m.On != null && m.On.Way.Closed) island = Math.Max(island, IslandEnd);
             Row[] rows = Rows().Select(Make).ToArray();
-            int n = rows.Length, columns = rows[0].P.Length / 4, main = way.Main ? Dark : Dirt;
-            foreach (Row r in rows)
-                for (int c = 0; c < columns; c++) Point(r.P[4 * c], r.P[4 * c + 1], r.P[4 * c + 2], r.P[4 * c + 3], r.S);
+            int n = rows.Length, columns = rows[0].P.Length / 4, main = way.Rail ? Ballast : way.Main ? Dark : Dirt;
             bool[] open = new bool[n], bored = new bool[n];             // of the piece from row r on
             for (int r = 0; r + 1 < n; r++)
             {
@@ -530,6 +556,9 @@ namespace SP2TerrainDiffusion.Civil
                 open[r] = line.OpenAt(s);
                 bored[r] = line.BoredAt(s);
             }
+            if (way.Rail) Bed(rows, open, bored);
+            foreach (Row r in rows)
+                for (int c = 0; c < columns; c++) Point(r.P[4 * c], r.P[4 * c + 1], r.P[4 * c + 2], r.P[4 * c + 3], r.S);
             for (int r = 0; r + 1 < n; r++)
             {
                 Row a = rows[r], b = rows[r + 1];
@@ -549,7 +578,9 @@ namespace SP2TerrainDiffusion.Civil
                     int part = Paint(c, nearest, dash, Math.Max(a.Closer, b.Closer), left, right, besideLeft, besideRight, a.CutLo && b.CutLo, a.CutHi && b.CutHi), k = r * columns + c;
                     Quad(Triangles[part], k, k + columns, k + columns + 1, k + 1);
                 }
-                Wheels(a, b, 0, columns - 1);
+                if (way.Rail)
+                    for (int c = 0; c + 1 < columns; c++) Wheels(a, b, c, c + 1);
+                else Wheels(a, b, 0, columns - 1);
                 if (bored[r]) continue;            // TunnelMesh has its sides
                 if (open[r]) DeckLength += b.S - a.S;
                 foreach (int side in new[] { -1, 1 })
@@ -571,6 +602,7 @@ namespace SP2TerrainDiffusion.Civil
             foreach (Meeting m in meets)
                 if (m.On == null && !m.GoesOn && m.Joint.Arms[0].Key == way && m.Joint.Arms[0].Value == m.Start && (m.Start ? chunk.From <= 0f : chunk.To >= way.Length)) Round(m);
             for (int k = (int)Math.Floor(chunk.From / Pillars) + 1; k * Pillars <= chunk.To; k++) Pillar(k);
+            if (way.Rail) Rails(rows);
             Street(rows, open);
             floor = WheelTriangles.Count;
             Highway(rows, open);
@@ -599,6 +631,7 @@ namespace SP2TerrainDiffusion.Civil
             foreach (Meeting m in meets)
             {
                 if (m.On == null || m.GoesOn || FromEnd(m, 0.5f * (a.S + b.S), way.Length) > 0f) continue;
+                if (m.On.Way.Rail) return m.Joint.Merge;       // the edges of a level crossing are seen
                 if (!m.On.Way.Closed) return true;
                 foreach (Row r in new[] { a, b })
                 {
@@ -865,6 +898,12 @@ namespace SP2TerrainDiffusion.Civil
             Vertices.Add(y);
             Vertices.Add(z);
             float tile = way.Main || concrete ? 9f : 3f;   // m the picture covers; smaller, the stones of the country roads are gravel
+            if (way.Rail && !concrete)
+            {
+                Uvs.Add(u / (2f * BallastTop) + 0.5f);
+                Uvs.Add((v - chunk.From) / (4f * Sleepers));
+                return;
+            }
             Uvs.Add(u / tile);
             Uvs.Add((v - chunk.From) / tile);
         }

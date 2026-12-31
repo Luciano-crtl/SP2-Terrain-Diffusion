@@ -17,13 +17,13 @@ from .. import drainage as D, valleys
 from ..blocks import BLOCK as SIDE
 from . import airfields, settle, sites, yards
 
-VERSION = 8  # goes up when a rule changes: the villages are laid again and only the ground under them changes
+VERSION = 9  # goes up when a rule changes: the villages are laid again and only the ground under them changes
 
 HOUSE, BARN, HALL, WORK, BLOCK, DEPOT = range(6)  # kinds of buildings; HALL: church, school or market, in the middle; WORK: what the place lives
 # on; BLOCK, DEPOT: flats, offices and warehouses of cities; the kinds after these: yards.py
 FUNCTIONS = (*settle.FUNCTIONS, settle.STOP, *sites.FUNCTIONS)  # indices are written in the files
 TIERS = (settle.VILLAGE, settle.TOWN, settle.CITY, sites.SITE)
-STREET, HALF = 2, (2.5, 4.0, 2.5, 4.0, 2.2, 3.0, 1.7, 10.5, 3.0, 4.5, 0.0)  # as roads.KINDS
+STREET, HALF = 2, (2.5, 4.0, 2.5, 4.0, 2.2, 3.0, 1.7, 10.5, 3.0, 4.5, 0.0, 2.6)  # as roads.KINDS
 # Of the ordinary lots, m: width along the street, the house's own width and depth, from the street's edge to the house, room behind it; share of
 # houses with a second floor; metres of a lane at most.
 FORM = {
@@ -105,6 +105,7 @@ class Waters:
     def __init__(self, layout, plans, u: int, v: int, ground, around: int):
         self.layout, self.plans, self.at, self.ground = layout, plans, (u, v), ground
         self.i0, self.j0 = (D.region_start(k) * D.CELL + 0.5 - 2.0 * around for k in (u, v))
+        self.rim = around, around + D.N * D.CELL // 2 - 1  # beyond, the survey may not be there
         self.made: dict = {}
         self.gates: dict = {}
         try:
@@ -119,7 +120,7 @@ class Waters:
         return self.gates.setdefault(key, (t, level))
 
     def block(self, bi: int, bj: int):
-        """(water's level per sample, NaN on dry ground; how much the rivers change the ground), final m, or None."""
+        """(water's level per sample, NaN on dry ground; how much the rivers change the ground; where lakes are), final m, or None."""
         if (bi, bj) not in self.made:
             self.made[bi, bj] = self._make(bi, bj)
         return self.made[bi, bj]
@@ -133,11 +134,30 @@ class Waters:
             return None
         s = self.layout.s
         i, j = np.meshgrid((bi * SIDE - SIDE // 2 + np.arange(SIDE + 1.0) - self.i0) / 2.0, (bj * SIDE - SIDE // 2 + np.arange(SIDE + 1.0) - self.j0) / 2.0, indexing="ij")
+        i, j = np.clip(i, *self.rim), np.clip(j, *self.rim)
         h = (ndimage.map_coordinates(self.ground, [i, j], order=1, mode="nearest") / s.vertical_exaggeration).astype(np.float32)
         plan = valleys.block_plan(self.plans.region(*self.at), self.edges, cells, bi, bj, s.river_size, self.layout.spacing)
         out = valleys.carve(h, plan, self, self.layout.spacing, self.layout.seed)
         water = np.where(np.isfinite(out["lakes"]), out["lakes"], out["rivers"])
-        return (water * s.vertical_exaggeration).astype(np.float32), ((out["height"] - h) * s.vertical_exaggeration).astype(np.float32)
+        return (water * s.vertical_exaggeration).astype(np.float32), ((out["height"] - h) * s.vertical_exaggeration).astype(np.float32), np.isfinite(out["lakes"])
+
+    def whole(self):
+        """The same for all the region at the survey's samples: (level, NaN on dry ground; how much the ground changes; lakes), or None where it isn't known."""
+        first, k = D.region_start(self.at[0]) * D.CELL, SIDE // 2
+        bi, bj = ((D.region_start(a) * D.CELL + SIDE // 2) // SIDE for a in self.at)
+        n = D.N * D.CELL // SIDE
+        level, change, lake = np.full((n * k, n * k), np.nan, np.float32), np.zeros((n * k, n * k), np.float32), np.zeros((n * k, n * k), bool)
+        for a in range(n):
+            for b in range(n):
+                made = self.block(bi + a, bj + b)
+                if made is None:
+                    return None
+                part = np.s_[a * k:a * k + k, b * k:b * k + k]
+                fours = lambda q: q[:SIDE, :SIDE].reshape(k, 2, k, 2)
+                level[part] = np.fmax.reduce(np.fmax.reduce(fours(made[0]), axis=3), axis=1)
+                change[part] = fours(made[1]).mean((1, 3))
+                lake[part] = fours(made[2]).any((1, 3))
+        return level, change, lake
 
     def around(self, x, z):
         """The same at a grid of places, and where it is known."""

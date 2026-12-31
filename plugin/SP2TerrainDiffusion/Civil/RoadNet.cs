@@ -8,8 +8,9 @@ namespace SP2TerrainDiffusion.Civil
     {
         public const float ChunkLength = 480f;
         public const int Motorway = 7, Ramp = 8, Ring = 9, Pad = 10;      // roads.py, KINDS; no road: the level ground of an interchange
-        private const int Version = 8, Tube = 16;                         // roads.py: VERSION; a flag of the kind (above it others, for the server only)
-        private static readonly float[] Halves = { 2.5f, 4f, 2.5f, 4f, 2.2f, 3f, 1.7f, 10.5f, 3f, 4.5f, 0f };
+        public const int Railway = 11;                                    // its heights are those of the rails
+        private const int Version = 9, Tube = 16;                         // roads.py: VERSION; a flag of the kind (above it others, for the server only)
+        private static readonly float[] Halves = { 2.5f, 4f, 2.5f, 4f, 2.2f, 3f, 1.7f, 10.5f, 3f, 4.5f, 0f, 2.6f };
         public static readonly RoadNet Empty = new RoadNet(new List<Way>());
 
         // Lines of points every 20 m or so: x, z (m), and the height of the surface.
@@ -19,6 +20,7 @@ namespace SP2TerrainDiffusion.Civil
             public bool Main;         // asphalt with lines; the rest is dirt
             public bool Tube;         // in a tunnel, with a cutting before it at both ends
             public bool Closed;       // a roundabout: it ends where it starts, and runs as the traffic does
+            public bool Rail => Kind == Railway;
             public double[] X, Z;
             public float[] Y, S;      // S: m from its start
             public float Half = 2.5f;
@@ -26,6 +28,7 @@ namespace SP2TerrainDiffusion.Civil
             public Joint Start, End;                              // null: the road just ends there
             public Taper AtStart, AtEnd;
             public readonly List<Mouth> Mouths = new List<Mouth>();
+            public readonly List<Way> Beside = new List<Way>();   // other railways that come within a few m of this one
             public readonly List<Streets.Walk> Walks = new List<Streets.Walk>();     // what Streets put along it
             public readonly List<Streets.Post> Posts = new List<Streets.Post>(), Trees = new List<Streets.Post>();
 
@@ -161,6 +164,7 @@ namespace SP2TerrainDiffusion.Civil
             }
             foreach (Way w in ways) w.Mouths.Clear();
             Join();
+            Tracks();
             for (int w = 0; w < ways.Count; w++)
             {
                 Way way = ways[w];
@@ -176,6 +180,31 @@ namespace SP2TerrainDiffusion.Civil
                     c.Meets = Met(way, c.From - Reach, c.To + Reach);
                     Chunks.Add(c);
                 }
+            }
+        }
+
+        private void Tracks()
+        {
+            const double Cell = 25.0;       // more than the 20 m between two points of a way
+            Dictionary<long, HashSet<Way>> at = new Dictionary<long, HashSet<Way>>();
+            List<Way> rails = Ways.FindAll(w => w.Rail);
+            foreach (Way w in rails)
+            {
+                w.Beside.Clear();
+                for (int k = 0; k < w.X.Length; k++)
+                    for (int i = -1; i <= 1; i++)
+                    for (int j = -1; j <= 1; j++)
+                    {
+                        long key = ((long)Math.Floor(w.X[k] / Cell) + i) * 100000003L + (long)Math.Floor(w.Z[k] / Cell) + j;
+                        if (!at.TryGetValue(key, out HashSet<Way> here)) at[key] = here = new HashSet<Way>();
+                        foreach (Way o in here)
+                        {
+                            if (o == w || o.Beside.Contains(w)) continue;
+                            o.Beside.Add(w);
+                            w.Beside.Add(o);
+                        }
+                        here.Add(w);
+                    }
             }
         }
 
@@ -228,7 +257,7 @@ namespace SP2TerrainDiffusion.Civil
         {
             List<Joint> nodes = new List<Joint>();
             foreach (Way way in Ways)
-                if (way.Kind == Ramp)
+                if (way.Kind == Ramp || way.Rail)
                     foreach (bool start in new[] { true, false }) Merge(way, start);
             foreach (Way way in Ways)
                 foreach (bool start in new[] { true, false })
@@ -238,7 +267,7 @@ namespace SP2TerrainDiffusion.Civil
                     double x = way.X[e], z = way.Z[e];
                     Way on = null;
                     float at = 0f, off = Same;
-                    if (cells.TryGetValue(Key(Of(x), Of(z)), out List<int> list))
+                    if (!way.Rail && cells.TryGetValue(Key(Of(x), Of(z)), out List<int> list))
                         for (int i = 0; i < list.Count; i += 2)
                         {
                             Way o = Ways[list[i]];
@@ -260,7 +289,8 @@ namespace SP2TerrainDiffusion.Civil
                         on.At(at, out double qx, out double qz, out y, out float tx, out float tz);
                         double l = Math.Max(Math.Sqrt((px - x) * (px - x) + (pz - z) * (pz - z)), 1e-3);
                         float sine = Math.Max(0.35f, Math.Min(1f, (float)Math.Abs(((px - x) * tz - (pz - z) * tx) / l))), cosine = (float)(((px - x) * tx + (pz - z) * tz) / l);
-                        j = new Joint { X = x, Z = z, Through = on, At = at, Side = right >= 0f ? 1f : -1f, Edge = on.Half / sine, Flare = way.Main ? 7f : 5f, Main = on.Main, Asphalt = way.Main };
+                        // At a railway it doesn't widen: the road goes on beyond it.
+                        j = new Joint { X = x, Z = z, Through = on, At = at, Side = right >= 0f ? 1f : -1f, Edge = on.Half / sine, Flare = on.Rail ? 0f : way.Main ? 7f : 5f, Main = on.Main, Asphalt = way.Main };
                         if (on.Closed)
                         {
                             if (way.Kind == Motorway) Narrow(way, start, 60f, 6.5f, 1.45f);
@@ -275,7 +305,7 @@ namespace SP2TerrainDiffusion.Civil
                     else
                     {
                         foreach (Joint n in nodes)
-                            if ((n.X - x) * (n.X - x) + (n.Z - z) * (n.Z - z) < Same * Same) j = n;
+                            if ((n.X - x) * (n.X - x) + (n.Z - z) * (n.Z - z) < Same * Same && n.Arms[0].Key.Rail == way.Rail) j = n;
                         if (j == null) nodes.Add(j = new Joint { X = x, Z = z });
                         j.Arms.Add(new KeyValuePair<Way, bool>(way, start));
                         j.Main |= way.Main;
@@ -307,7 +337,7 @@ namespace SP2TerrainDiffusion.Civil
                     tz[k] = -tz[k];
                 }
                 float turn = tx[0] * tx[1] + tz[0] * tz[1];
-                n.Straight = plain && turn < -0.985f;
+                n.Straight = plain && turn < (n.Arms[0].Key.Rail ? -0.9f : -0.985f);
                 plain &= turn < -0.8f;       // one road going on: only the notch of its bend is filled
                 n.Radius = n.Straight ? 0f : half + (plain ? 0f : 3f);
                 if (!n.Straight) continue;
@@ -372,7 +402,7 @@ namespace SP2TerrainDiffusion.Civil
             for (int i = 0; i < list.Count; i += 2)
             {
                 Way o = Ways[list[i]];
-                if (o == ramp || o.Kind == Ramp || o.Tube || o.Closed) continue;
+                if (o == ramp || o.Kind == Ramp || o.Tube || o.Closed || o.Rail != ramp.Rail) continue;
                 o.Project(x, z, o.S[list[i + 1]], 1f, out float s, out float right, out float past);
                 o.At(s, out double ox, out double oz, out float oy, out float odx, out float odz);
                 double off = Math.Sqrt((ox - x) * (ox - x) + (oz - z) * (oz - z));      // only a part of the road was looked at
@@ -382,7 +412,7 @@ namespace SP2TerrainDiffusion.Civil
                 side = right;
                 near = (float)off;
             }
-            if (on == null) return;
+            if (on == null || ramp.Rail && (at < 2f || at > on.Length - 2f)) return;       // rails that end where others do go on as one
             Joint j = new Joint { X = x, Z = z, Through = on, At = at, Side = side >= 0f ? 1f : -1f, Merge = true, Main = true };
             if (start) ramp.Start = j;
             else ramp.End = j;
@@ -423,7 +453,7 @@ namespace SP2TerrainDiffusion.Civil
             public double[] At;       // x, z, height
         }
 
-        // Small roads that cross a large one at its level become two that end there, one from each side.
+        // Small roads that cross a large one at its level, and all that cross rails, become two that end there, one from each side.
         private bool Cross()
         {
             Dictionary<Way, List<Cut>> cuts = new Dictionary<Way, List<Cut>>();
@@ -437,7 +467,7 @@ namespace SP2TerrainDiffusion.Civil
                     for (int j = 0; j < list.Count; j += 2)
                     {
                         Way w = Ways[list[j]];
-                        if (w == on || w.Tube || w.Closed || w.Kind >= Motorway || w.Main && on.Kind != Motorway) continue;
+                        if (w == on || w.Tube || w.Closed || w.Kind >= Motorway || w.Main && on.Kind != Motorway && !on.Rail) continue;
                         int e = list[j + 1];
                         double bx = w.X[e], bz = w.Z[e], vx = w.X[e + 1] - bx, vz = w.Z[e + 1] - bz, d = ux * vz - uz * vx;
                         if (Math.Abs(d) < 1e-6) continue;
@@ -467,7 +497,7 @@ namespace SP2TerrainDiffusion.Civil
                     from = to;
                     // What only ran along it for a while is left out.
                     Way on = cut.Value[Math.Min(c, cut.Value.Count - 1)].On;
-                    if ((c < cut.Value.Count ? cut.Value[c].S : w.Length) - (c > 0 ? cut.Value[c - 1].S : 0f) < 250f && On(on, p[0]) && On(on, p[p.Count - 1])) continue;
+                    if ((c < cut.Value.Count ? cut.Value[c].S : w.Length) - (c > 0 ? cut.Value[c - 1].S : 0f) < 250f && !on.Rail && On(on, p[0]) && On(on, p[p.Count - 1])) continue;
                     Way part = new Way { Kind = w.Kind, Main = w.Main, Half = w.Half, X = new double[p.Count], Z = new double[p.Count], Y = new float[p.Count], S = new float[p.Count] };
                     double s = 0.0;
                     for (int k = 0; k < p.Count; k++)

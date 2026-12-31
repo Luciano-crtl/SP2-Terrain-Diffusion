@@ -55,6 +55,7 @@ namespace SP2TerrainDiffusion.Civil
                 case Villages.What.Slab: Floor(); break;
                 case Villages.What.Substation: Substation(foot); break;
                 case Villages.What.Mast: Mast(foot); break;
+                case Villages.What.Stacks: Stacks(foot); break;
             }
         }
 

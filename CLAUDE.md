@@ -908,6 +908,25 @@ dotnet build plugin/SP2TerrainDiffusion/SP2TerrainDiffusion.csproj -c Release
     com o jogo aberto, uma vez, na thread de menor prioridade.
   - Logs: `[LIGHTS] night falls: windows go dark one by one from ...`.
   - `server/tools/game_prefabs.py` = lista e fotografa os modelos dos prefabs do jogo (84 peças em `GamePieces`; as que sobraram estão no plano da C6e em `docs/CIVILIZATION.md`).
+- C6e instalações, rodovias grandes, túneis e ferrovias (31/12/2026): **lugares, trevos e túneis vistos no jogo pelo autoteste; ferrovias, pilhas de contêineres e vertedouro ainda não**. Servidor 0.33.0, API 22, `GENERATOR` igual; `store.VERSION` 6, `roads.VERSION` 9 (= `RoadNet.cs`), `villages.VERSION` 9 (= `Villages.cs`),
+  `FINE_VERSION` "6". Sem pessoas, carros, trens nem aviões. Mundo: controle "Railways" (`RailDensity` 0–2). Testes: `test_sites`, `test_dams`,
+  `test_junctions`, `test_rails`.
+  - Lugares: `sp2td/civ/sites.py` (`choose` na escolha da região por recurso; `lay` depois de estradas e vilas): usina nuclear e a carvão, refinaria, porto, mina a céu aberto, petróleo, eólica, solar, observatório, faróis, torres de vigia,
+    antenas, postos de combustível, linhas de energia. São lugares do `v_` com `tier` "site"; a função é um índice em `sites.FUNCTIONS` = `Villages.cs` `Functions` (só acrescentar no fim). Plugin: `SiteMesh.cs` (formas nossas; `STACKS` = pilhas de contêineres), `Things.cs`
+    (modelos do jogo), `Splat`/`Streamer.PitsChanged` (pintura das minas).
+  - Barragens `dams.py`: escolhidas antes das estradas, em rio íngreme; `ground` fecha o vale, `flood` enche, `behind` tira a água que aparecia abaixo do muro no chão fino, `lines` corta as linhas dos rios. O muro usa a pedra do castelo do jogo.
+  - Estradas `junctions.py`: rodovia dividida (tipo 7) perto das cidades grandes, trevo em trombeta (rampas 8), rotatórias (9). Túneis onde o corte passaria de `CUTTING`: pontos com a marca `TUBE`; `TunnelMesh`, `Cutter`, `CutGround` abrem o
+    chão do Unity nas bocas. `roads._even`: duas estradas pequenas que se cruzam ficam na mesma altura; ramal nunca acaba dentro de um trevo.
+  - Ferrovias `rails.py` (tipo 11): só carga, do interior ao porto; nenhuma passa por todas as cidades (pedido do usuário; passageiros ficam para metrópoles). A rede cresce do porto para minas, usinas, refinaria e vilas de grão, madeira ou
+    minério; região sem porto manda uma linha a uma vizinha (`borders`, igual dos dois lados). Rampa normal 2 %, até 2,8 %, nunca acima de 3,5 % (`STEEPEST`; limite pedido: 3 graus = 5,2 %). Raio mínimo 170 m. Cruza rodovia por
+    cima e estrada pequena no mesmo nível, com a estrada levada à altura dos trilhos (`bend`, `under_branches`).
+    `_climb` = busca com altura própria (cara: ~60 % do tempo); `_left` = o que falta no mínimo; `BAND` = faixa de alturas da busca fina; `PATIENCE` = estados que uma região pode visitar, depois disso não nasce
+    linha nova. `bores(..., over)`: a boca de um túnel nunca fica debaixo de uma estrada que passa por cima.
+  - Plugin das ferrovias: `RailMesh.cs` (parte do `RoadMesh`: brita, dormentes, trilhos; só perto, com `[Streets] PostsKm`; `Way.Beside` = trilhos ao lado, sem mureta entre eles), `RailArt.cs` (texturas por código, dormentes com o material do jogo). Pátios a mais de 60 m de rios (`_Tracks.brook`): um riacho no lote
+    tirava as peças. Passagem de nível = a estrada é cortada em `RoadNet.Cross` e as pontas ficam na linha do meio dos trilhos.
+  - `villages.Waters` só usa o levantamento dentro da região (`rim`): fora dela falta parte e o rio nascia num chão a zero, o que cavava desfiladeiros falsos de até 100 m no plano.
+  - Um plugin com outra `Version` que os arquivos do servidor espera as estradas para sempre: depois de mudar a versão, fechar e reabrir o jogo.
+  - Autoteste: `-td-look=nome,x,z,raio[,rumo,altura];...` fotografa qualquer lugar (nome começando com `tube` = túnel, `rail` = ferrovia mais próxima, com raios); `-td-cost` = FPS sem cada parte.
 - Autoteste no jogo (`Diagnostics/AutoTest`, só com `-td-autotest`; desligado de outro modo): `tools/autotest.sh [mundo]` abre o SP2_ALT, voa, teleporta ao início do mundo, monta o mostruário,
   fotografa, mede (`[AUTO]`) e fecha o jogo em ~3 min; liga `LoadOnStart` do ScriptEngine só durante o teste e devolve tudo. Usa o mundo `c2-test` (cópia do New World 1). Abre na tela do usuário:
   pedir antes. Etapas novas: acrescentar passos em `Steps`.

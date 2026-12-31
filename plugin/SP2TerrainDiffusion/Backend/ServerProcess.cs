@@ -26,7 +26,7 @@ namespace SP2TerrainDiffusion.Backend
             Failed,
         }
 
-        private const int Api = 21;   // 21: industry on /world/open, changed water on /airfields (C6e); 20: farms on /airfields (C6c); 19: villages on /airfields (C6a); 17: roads on /airfields (C5); 16: /airfields (C3); 2: /lowres (P5); 3: world settings and reserved zones (P6); 4: /map/tile (world map); 5: model input layer, /map/probe; 6: hydrology (P7); 7: regions, river lines (P8); 8: w_ files, the levels with the narrow rivers; 9: /fine (TerrainSR), the decoder setting; 10: /fine with the 15 m ground, g_ files (P10); 11: gullies on /world/open; 12: riverSize, basins layer (P11); 13: activity on /health (P14); 14: /climate, biomes layer (P15); 15: civ on /world/open, /civ, civ layer (C1)
+        private const int Api = 22;   // 22: rails on /world/open; 21: industry on /world/open, changed water on /airfields (C6e); 20: farms on /airfields (C6c); 19: villages on /airfields (C6a); 17: roads on /airfields (C5); 16: /airfields (C3); 2: /lowres (P5); 3: world settings and reserved zones (P6); 4: /map/tile (world map); 5: model input layer, /map/probe; 6: hydrology (P7); 7: regions, river lines (P8); 8: w_ files, the levels with the narrow rivers; 9: /fine (TerrainSR), the decoder setting; 10: /fine with the 15 m ground, g_ files (P10); 11: gullies on /world/open; 12: riverSize, basins layer (P11); 13: activity on /health (P14); 14: /climate, biomes layer (P15); 15: civ on /world/open, /civ, civ layer (C1)
         private const float RetryAfterFailure = 15f;
 
         public static Phase State { get; private set; }

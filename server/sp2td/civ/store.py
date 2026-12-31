@@ -13,9 +13,9 @@ from pathlib import Path
 import numpy as np
 
 from .. import drainage as D, maptiles
-from . import cities, links, settle
+from . import cities, links, rails, settle
 
-VERSION = 5  # goes up when a rule changes: the plans are made again, the ground stays
+VERSION = 6  # goes up when a rule changes: the plans are made again, the ground stays
 FIRST = D.region_start(0) // links.SQUARE  # first square of region 0
 LARGE = 45000.0  # people of two cities (geometric mean) whose road has two lanes each way
 UNIT = 48  # squares in a unit of the coarse map
@@ -30,6 +30,7 @@ class Options:
     villages: float = 1.0
     farms: float = 1.0
     industry: float = 1.0
+    rails: float = 1.0
 
     @staticmethod
     def from_json(o) -> "Options":
@@ -41,7 +42,7 @@ class Options:
             except (TypeError, ValueError):
                 return 1.0
             return min(max(x, 0.0), 2.0) if x == x else 1.0
-        return Options(f("airports"), f("roads"), f("villages"), f("farms"), f("industry"))
+        return Options(f("airports"), f("roads"), f("villages"), f("farms"), f("industry"), f("rails"))
 
 
 class Store:
@@ -49,7 +50,7 @@ class Store:
 
     def __init__(self, world_folder: Path, digest: str, options: Options):
         self.options = options
-        text = f"{VERSION}|{digest}|{options.airports:g}|{options.roads:g}|{options.villages:g}|{options.farms:g}|{options.industry:g}"
+        text = f"{VERSION}|{digest}|{options.airports:g}|{options.roads:g}|{options.villages:g}|{options.farms:g}|{options.industry:g}|{options.rails:g}"
         root = Path(world_folder) / "civ"
         self.folder = root / hashlib.sha1(text.encode()).hexdigest()[:16]
         if root.exists():
@@ -181,11 +182,12 @@ class Store:
                     large.update(passages[before:])
             passages = [p for p in dict.fromkeys(passages) if p[0] != p[1]]
             keys = {e[1] for p in passages for e in p if e[0] == "gate"}
-            gates, country = links.gates_of(w.plans, w.hydro, w.layout, u, v, keys) if min(self.options.roads, self.options.villages) > 0.0 else ({}, [])
+            lines = rails.borders(w.layout.seed, u, v, coarse[0], i0, j0, FIRST, self.options.rails) if min(self.options.roads, self.options.industry) > 0.0 else set()
+            gates, country, tracks = links.gates_of(w.plans, w.hydro, w.layout, u, v, keys, lines) if min(self.options.roads, self.options.villages) > 0.0 else ({}, [], {})
             at = np.arange(D.N) * D.CELL + 4.0
             fi, fj = ((D.region_start(k) * D.CELL + at) / 256.0 - 0.5 for k in (u, v))
             climate = maptiles.climate_at(w, *np.meshgrid(fi, fj, indexing="ij"))
-            p = settle.Region(w.layout, self.options, u, v, plan, climate, found, passages, gates, country, large).make()
+            p = settle.Region(w.layout, self.options, u, v, plan, climate, found, passages, gates, country, large, tracks).make()
             p["info"]["seconds"] = round(time.perf_counter() - t, 2)
             tmp = self.path(u, v).with_suffix(".tmp")
             tmp.write_text(json.dumps(p, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
