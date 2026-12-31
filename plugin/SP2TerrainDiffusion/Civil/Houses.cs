@@ -24,7 +24,8 @@ namespace SP2TerrainDiffusion.Civil
         private sealed class Face
         {
             public GameObject Root, Walls, Lying, Glow;        // Glow: lit windows from afar, lamps beside doors; Lying: lawns and pavings, lifted with the distance
-            public Mesh Seen, Solid, Flat, Night;
+            public Mesh Seen, Solid, Flat, Night, Shed;
+            public Transform Pools;                            // light on the ground (Shed), lifted like Lying
             public HouseMesh.Night AtNight;                    // lit windows and lamplight on the walls
             public int Tonight;                                // the night Glow is for
             public float Awake;                                // the part of windows with light that is shown (StreetLights.Awake)
@@ -184,8 +185,9 @@ namespace SP2TerrainDiffusion.Civil
             {
                 UnityEngine.Object.Destroy(f.Glow);
                 if (f.Night != null) UnityEngine.Object.Destroy(f.Night);
+                if (f.Shed != null) UnityEngine.Object.Destroy(f.Shed);
                 f.Glow = null;
-                f.Night = null;
+                f.Night = f.Shed = null;
                 f.Lamps = null;
                 f.Shown = null;
                 f.PaneTurns = f.LampTurns = null;
@@ -234,7 +236,7 @@ namespace SP2TerrainDiffusion.Civil
                     Mesh mesh = f.Night = new Mesh { name = "SP2TD windows at night", indexFormat = places.Length > 65000 ? IndexFormat.UInt32 : IndexFormat.UInt16 };
                     mesh.SetVertices(places);
                     mesh.SetUVs(0, uv);
-                    mesh.subMeshCount = 3;
+                    mesh.subMeshCount = 2;
                     f.PaneTurns = new float[n.Panes.Count / 6];
                     int[] order = new int[f.PaneTurns.Length], windows = new int[n.Panes.Count];
                     for (int k = 0; k < order.Length; k++)
@@ -245,15 +247,15 @@ namespace SP2TerrainDiffusion.Civil
                     Array.Sort(f.PaneTurns, order);
                     for (int k = 0; k < windows.Length; k++) windows[k] = n.Panes[6 * order[k / 6] + k % 6];
                     mesh.SetTriangles(windows, 0);
-                    mesh.SetTriangles(TdConfig.LightsBright.Value > 0f ? n.Ground : new List<int>(), 2);
                     mesh.SetTriangles(TdConfig.LightsBright.Value > 0f ? n.Wash : new List<int>(), 1);
                     GameObject go = new GameObject("Windows at night");
                     go.transform.SetParent(f.Glow.transform, false);
                     go.AddComponent<MeshFilter>().sharedMesh = mesh;
                     MeshRenderer r = go.AddComponent<MeshRenderer>();
-                    r.sharedMaterials = new[] { StreetLights.Panes, StreetLights.Front, StreetLights.Pool };
+                    r.sharedMaterials = new[] { StreetLights.Panes, StreetLights.Front };
                     r.shadowCastingMode = ShadowCastingMode.Off;
                     r.receiveShadows = false;
+                    if (n.Ground.Count > 0 && TdConfig.LightsBright.Value > 0f) Shed(f, n, places, uv);
                 }
             }
             if (!now || Mathf.Abs(f.Awake - StreetLights.Awake) < 0.002f) return;
@@ -444,6 +446,39 @@ namespace SP2TerrainDiffusion.Civil
             return mesh;
         }
 
+        // The light of lamps on the ground, apart: it has to rise with the floors it lies on.
+        private static void Shed(Face f, HouseMesh.Night n, Vector3[] places, Vector2[] uv)
+        {
+            Dictionary<int, int> at = new Dictionary<int, int>();
+            List<Vector3> v = new List<Vector3>();
+            List<Vector2> t = new List<Vector2>();
+            int[] triangles = new int[n.Ground.Count];
+            for (int k = 0; k < triangles.Length; k++)
+            {
+                int from = n.Ground[k], to;
+                if (!at.TryGetValue(from, out to))
+                {
+                    at[from] = to = v.Count;
+                    v.Add(places[from]);
+                    t.Add(uv[from]);
+                }
+                triangles[k] = to;
+            }
+            Mesh mesh = f.Shed = new Mesh { name = "SP2TD light on the ground", indexFormat = v.Count > 65000 ? IndexFormat.UInt32 : IndexFormat.UInt16 };
+            mesh.SetVertices(v);
+            mesh.SetUVs(0, t);
+            mesh.SetTriangles(triangles, 0);
+            GameObject go = new GameObject("Light on the ground");
+            go.transform.SetParent(f.Glow.transform, false);
+            go.AddComponent<MeshFilter>().sharedMesh = mesh;
+            MeshRenderer r = go.AddComponent<MeshRenderer>();
+            r.sharedMaterial = StreetLights.Pool;
+            r.shadowCastingMode = ShadowCastingMode.Off;
+            r.receiveShadows = false;
+            f.Pools = go.transform;
+            if (f.Lying != null) f.Pools.localPosition = f.Lying.transform.localPosition;
+        }
+
         // Unity draws far ground with an error of some of a pixel, which would hide what lies on it: that rises by as much (as in Roads).
         public static void Lift(Camera eye)
         {
@@ -455,6 +490,7 @@ namespace SP2TerrainDiffusion.Civil
                 if (f.Lying == null) continue;
                 float up = Mathf.Max(0f, (at - f.Root.transform.position).magnitude - 0.7f * Villages.Square.Size - 150f) * pixel;
                 if (Mathf.Abs(f.Lying.transform.localPosition.y - up) > 0.02f) f.Lying.transform.localPosition = new Vector3(0f, up, 0f);
+                if (f.Pools != null && Mathf.Abs(f.Pools.localPosition.y - up) > 0.02f) f.Pools.localPosition = new Vector3(0f, up, 0f);
             }
         }
 
@@ -741,7 +777,8 @@ namespace SP2TerrainDiffusion.Civil
             if (f.Flat != null) UnityEngine.Object.Destroy(f.Flat);
             if (f.Night != null) UnityEngine.Object.Destroy(f.Night);
             if (f.Root != null) UnityEngine.Object.Destroy(f.Root);
-            f.Seen = f.Solid = f.Flat = f.Night = null;
+            if (f.Shed != null) UnityEngine.Object.Destroy(f.Shed);
+            f.Seen = f.Solid = f.Flat = f.Night = f.Shed = null;
             f.AtNight = null;
             f.Root = f.Walls = f.Lying = f.Glow = null;
             f.Lamps = null;

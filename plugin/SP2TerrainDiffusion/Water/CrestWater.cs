@@ -108,6 +108,54 @@ namespace SP2TerrainDiffusion.Water
             if (levelOn) level.Enabled = true;
         }
 
+        // Waves are calmed where the water is shallow, by Crest's depth data. The game has its islands' own ground in them and leaves other terrains out, so waves as
+        // high as at sea ran over rivers of half a metre and out on the fields. Shallow water also gets the shore's foam: over a brook that would be all of it, so
+        // near raised water the foam keeps to depths under foamDepth and to foamPart of its strength.
+        private static DepthLod grounded;
+        private static bool wasGrounded;
+        private static FoamLodSettings foamed;
+        private static float wasFoamDepth, wasFoamStrength;
+
+        public static void UseGround(bool on, float foamDepth, float foamPart)
+        {
+            WaterRenderer w = WaterRenderer.Instance;
+            if (w == null) return;
+            DepthLod depth = w.DepthLod;
+            if (on && depth != null && !ReferenceEquals(depth, grounded))
+            {
+                grounded = depth;
+                wasGrounded = depth.IncludeTerrainHeight;
+                depth.IncludeTerrainHeight = true;
+                if (!wasGrounded) Log.Info("[WATER] the ground calms the waves in shallow water");
+            }
+            else if (!on && grounded != null)
+            {
+                if (ReferenceEquals(depth, grounded)) depth.IncludeTerrainHeight = wasGrounded;
+                grounded = null;
+            }
+            FoamLodSettings foam = w.FoamLod != null ? w.FoamLod.Settings : null;
+            if (!ReferenceEquals(foam, foamed))
+            {
+                if (foamed != null)
+                {
+                    foamed.ShorelineFoamMaximumDepth = wasFoamDepth;
+                    foamed.ShorelineFoamStrength = wasFoamStrength;
+                }
+                foamed = foam;
+                if (foam != null)
+                {
+                    wasFoamDepth = foam.ShorelineFoamMaximumDepth;
+                    wasFoamStrength = foam.ShorelineFoamStrength;
+                }
+            }
+            if (foam == null) return;
+            float want = on ? Mathf.Min(wasFoamDepth, foamDepth) : wasFoamDepth;
+            if (foam.ShorelineFoamMaximumDepth != want) foam.ShorelineFoamMaximumDepth = want;
+            want = on ? wasFoamStrength * foamPart : wasFoamStrength;
+            if (foam.ShorelineFoamStrength != want) foam.ShorelineFoamStrength = want;
+            if (!on) foamed = null;
+        }
+
         // Height of the sea in Unity coordinates (the floating origin can move it).
         public static float SeaLevelY
         {

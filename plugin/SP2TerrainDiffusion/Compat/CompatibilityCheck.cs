@@ -151,6 +151,9 @@ namespace SP2TerrainDiffusion.Compat
                 Find(game, "WaveHarmonic.Crest.FoamTextureLodInputData");
                 Property(Find(game, "WaveHarmonic.Crest.DepthLod"), "IncludeTerrainHeight");
                 Property(Find(game, "WaveHarmonic.Crest.Lod"), "TextureFormatMode");
+                Property(Find(game, "WaveHarmonic.Crest.FoamLod"), "Settings");
+                Property(Find(game, "WaveHarmonic.Crest.FoamLodSettings"), "ShorelineFoamMaximumDepth");
+                Property(Find(game, "WaveHarmonic.Crest.FoamLodSettings"), "ShorelineFoamStrength");
             }
             catch (Exception e)
             {

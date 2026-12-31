@@ -24,6 +24,8 @@ namespace SP2TerrainDiffusion
         public static ConfigEntry<int> WaterUploadsPerFrame;
         public static ConfigEntry<float> WaterLogSeconds;
         public static ConfigEntry<bool> WaterPrecise;
+        public static ConfigEntry<bool> WaterCalm;
+        public static ConfigEntry<float> WaterShoreFoam, WaterShoreFoamPart, WaterSink;
 
         // ---- The rivers' current and foam ----
         public static ConfigEntry<bool> FlowEnabled;
@@ -250,6 +252,17 @@ namespace SP2TerrainDiffusion
             WaterPrecise = config.Bind("Water", "PreciseHeights", true,
                 "Crest keeps water heights as 32-bit floats while our lakes are around. With its usual 16 bits a lake at 3000 m is off by up " +
                 "to a metre. Costs some video memory.");
+
+            WaterCalm = config.Bind("Water", "CalmShallows", true,
+                "The generated ground calms the waves where the water is shallow: rivers and shores. Off: waves as high as at sea everywhere.");
+            WaterShoreFoam = config.Bind("Water", "ShoreFoamDepth", 0.12f,
+                new ConfigDescription("Near raised water only water shallower than this (m) gets the shore's foam. The game's own value (0.65) would cover brooks in foam.",
+                    new AcceptableValueRange<float>(0.01f, 2f)));
+            WaterShoreFoamPart = config.Bind("Water", "ShoreFoam", 0.3f,
+                new ConfigDescription("Strength of the shore's foam near raised water, as a part of the game's own.", new AcceptableValueRange<float>(0f, 1f)));
+            WaterSink = config.Bind("Water", "SinkPerKm", 40f,
+                new ConfigDescription("Under dry ground the water's level falls by so many m per km from the water, so that it does not show on fields or " +
+                    "far mountainsides (0 = as the generator made it).", new AcceptableValueRange<float>(0f, 500f)));
 
             FlowEnabled = config.Bind("Current", "Enabled", true,
                 "The rivers near the camera flow: the water's ripples and foam run downstream, faster where the river is steep, with white water on " +

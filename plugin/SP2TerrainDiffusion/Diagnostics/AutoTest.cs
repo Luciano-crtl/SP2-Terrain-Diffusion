@@ -546,7 +546,7 @@ namespace SP2TerrainDiffusion.Diagnostics
         {
             foreach (KeyValuePair<string, BepInEx.Configuration.ConfigEntry<bool>> part in new Dictionary<string, BepInEx.Configuration.ConfigEntry<bool>>
                      {
-                         ["the game's pieces"] = TdConfig.PiecesEnabled, ["buildings"] = TdConfig.BuildingsEnabled, ["roads"] = TdConfig.RoadsEnabled, ["fields"] = TdConfig.FarmsEnabled, ["trees"] = TdConfig.TreesEnabled,
+                         ["the ground under the water"] = TdConfig.WaterCalm, ["the game's pieces"] = TdConfig.PiecesEnabled, ["buildings"] = TdConfig.BuildingsEnabled, ["roads"] = TdConfig.RoadsEnabled, ["fields"] = TdConfig.FarmsEnabled, ["trees"] = TdConfig.TreesEnabled,
                      })
             {
                 part.Value.Value = false;

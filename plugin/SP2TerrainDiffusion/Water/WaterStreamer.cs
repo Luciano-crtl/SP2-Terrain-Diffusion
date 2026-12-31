@@ -187,6 +187,7 @@ namespace SP2TerrainDiffusion.Water
                 SelectUnits(now);
                 KeepHeights();
                 if (TdConfig.WaterPrecise.Value && CrestWater.LevelsOn) CrestWater.UsePrecision();
+                CrestWater.UseGround(TdConfig.WaterCalm.Value, Inputs > 0 ? TdConfig.WaterShoreFoam.Value : float.MaxValue, Inputs > 0 ? TdConfig.WaterShoreFoamPart.Value : 1f);
                 Report(now);
             }
             ShowRivers();
@@ -266,13 +267,14 @@ namespace SP2TerrainDiffusion.Water
                 if (e.Reading != null || e.Ready != null || e.Done || now < e.RetryAt) continue;
                 string dir = folder;
                 bool narrow = TdConfig.RiversEnabled.Value;
-                e.Reading = Task.Run(() => Read(dir, bi, bj, narrow));
+                float step = BlockTerrain.Spacing, slope = TdConfig.WaterSink.Value * 0.001f;
+                e.Reading = Task.Run(() => Read(dir, bi, bj, narrow, step, slope));
             }
         }
 
         // ---- reading (worker threads) ---------------------------------------------------------------------------------------------------
 
-        private static Loaded Read(string dir, int bi, int bj, bool narrow)
+        private static Loaded Read(string dir, int bi, int bj, bool narrow, float step, float slope)
         {
             try
             {
@@ -282,6 +284,8 @@ namespace SP2TerrainDiffusion.Water
                 if (!File.Exists(Path.Combine(dir, "b_" + name + ".f32"))) return new Loaded { Missing = true };
                 Loaded r = new Loaded();
                 string error;
+                byte[] land = slope > 0f ? Buffers.ReadFile(Path.Combine(dir, "b_" + name + ".f32")) : null;
+                if (land != null && land.Length != Samples * Samples * 4) return new Loaded { Error = "(its ground) has " + land.Length + " bytes (being written?)" };
                 if (File.Exists(Path.Combine(dir, "v_" + name + ".none")))
                 {
                     r.None = true;
@@ -292,14 +296,24 @@ namespace SP2TerrainDiffusion.Water
                     if (!File.Exists(path)) return new Loaded { Missing = true };
                     byte[] data = Buffers.ReadFile(path);
                     if (data.Length != Samples * Samples * 4) return new Loaded { Error = "has " + data.Length + " bytes (being written?)" };
+                    if (land != null) LevelSink.Apply(data, land, 0, Samples, step, slope);
                     r.Rows = Cut(data, Samples, 0, 0, Samples, out r.Min, out r.Max, out error);
                     Buffers.ReturnBytes(data);
                     if (error != null) return new Loaded { Error = error };
                 }
                 string all = Path.Combine(dir, "w_" + name + ".f32");
-                if (!narrow || !File.Exists(all)) return r;
+                if (!narrow || !File.Exists(all))
+                {
+                    if (land != null) Buffers.ReturnBytes(land);
+                    return r;
+                }
                 byte[] levels = Buffers.ReadFile(all);
                 if (levels.Length != Samples * Samples * 4) return new Loaded { Error = "(rivers) has " + levels.Length + " bytes (being written?)" };
+                if (land != null)
+                {
+                    LevelSink.Apply(levels, land, 0, Samples, step, slope);
+                    Buffers.ReturnBytes(land);
+                }
                 r.Quads = new Quad[4];
                 for (int k = 0; k < 4; k++)
                 {
@@ -441,13 +455,14 @@ namespace SP2TerrainDiffusion.Water
                     units[k] = e = new Unit { U = u, V = v };
                 }
                 if (e.Read || e.Reading != null || now < e.RetryAt) continue;
-                string path = Path.Combine(folder, "g_" + e.U + "_" + e.V + ".f32");
-                e.Reading = Task.Run(() => ReadUnit(path));
+                string path = Path.Combine(folder, "g_" + e.U + "_" + e.V + ".f32"), under = Path.Combine(folder, "f_" + e.U + "_" + e.V + ".f32");
+                float step = BlockTerrain.Spacing * 0.5f, slope = TdConfig.WaterSink.Value * 0.001f;
+                e.Reading = Task.Run(() => ReadUnit(path, under, step, slope));
             }
         }
 
         // The ground's file is written after this one, so without it there is only the plain sea.
-        private static Loaded ReadUnit(string path)
+        private static Loaded ReadUnit(string path, string under, float step, float slope)
         {
             try
             {
@@ -455,6 +470,13 @@ namespace SP2TerrainDiffusion.Water
                 int n = FineStore.Half;
                 byte[] data = Buffers.ReadFile(path);
                 if (data.Length != n * n * 4) return new Loaded { Error = "has " + data.Length + " bytes (being written?)" };
+                if (slope > 0f && File.Exists(under))
+                {
+                    byte[] land = Buffers.ReadFile(under);
+                    int skip = FineStore.Samples * FineStore.Samples * 4;      // the ground every 15 m follows that every 7.5 m
+                    if (land.Length == skip + n * n * 4) LevelSink.Apply(data, land, skip, n, step, slope);
+                    Buffers.ReturnBytes(land);
+                }
                 Loaded r = new Loaded();
                 r.Rows = Cut(data, n, 0, 0, n, out r.Min, out r.Max, out r.Error);
                 Buffers.ReturnBytes(data);
@@ -737,6 +759,7 @@ namespace SP2TerrainDiffusion.Water
             foreach (Quad q in details.Values) FreeQuad(q);
             details.Clear();
             CrestWater.RestorePrecision();
+            CrestWater.UseGround(false, float.MaxValue, 1f);
             return n;
         }
     }
