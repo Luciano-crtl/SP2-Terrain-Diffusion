@@ -213,7 +213,7 @@ def refine(L, site: dict) -> dict | None:
                     ends.append(along[p[0]] if len(p) else np.inf)
                 crest = ends[0] + ends[1]
                 if crest <= CREST:
-                    best.append((crest / (level - y) + 0.05 * less, tuple(c + 0.5 * (ends[0] - ends[1]) * axis), tuple(out), crest, float(level), float(y)))
+                    best.append((crest / (level - y) + 0.05 * less, tuple(c + 0.5 * (ends[0] - ends[1]) * axis), tuple(out), crest, float(level), float(y), float(0.5 * (ends[1] - ends[0]))))
                     break
     lo = np.maximum((np.argwhere(plan).min(0) - 2) * k, 0)
     hi = np.minimum((np.argwhere(plan).max(0) + 3) * k, L.n)
@@ -224,7 +224,7 @@ def refine(L, site: dict) -> dict | None:
     rows, cols = np.meshgrid(np.arange(lo[0], hi[0]), np.arange(lo[1], hi[1]), indexing="ij")
     px, pz = L.place(rows, cols)
     tried = []
-    for _, c, out, crest, level, bed in sorted(best):
+    for _, c, out, crest, level, bed, river in sorted(best):
         if any(np.hypot(c[0] - o[0], c[1] - o[1]) < 90.0 for o in tried):
             continue
         tried.append(c)
@@ -267,7 +267,7 @@ def refine(L, site: dict) -> dict | None:
     middle = c + 0.5 * thick * out
     row = (middle[0] - c[0], middle[1] - c[1], float(np.arctan2(*out)), crest + 24.0, thick, level + OVER, bed - 3.0, 0)
     return {"x": float(c[0]), "z": float(c[1]), "i0": a0, "j0": b0, "level": np.full((n, n), level, dtype=np.float32), "far": out_.astype(np.float32),
-            "row": row, "crest": float(crest), "out": out, "water": float(level), "bed": float(bed), "km2": round(float(lake.sum() * L.m ** 2 / 1e6), 2)}
+            "row": row, "crest": float(crest), "river": river, "out": out, "water": float(level), "bed": float(bed), "km2": round(float(lake.sum() * L.m ** 2 / 1e6), 2)}
 
 
 # --- on the samples of blocks and fine units --------------------------------------------------------------------------------

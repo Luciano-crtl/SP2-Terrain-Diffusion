@@ -1257,7 +1257,7 @@ def dams_of(L) -> list:
         if d is None:
             continue
         dx, dz, heading, w, deep, floor, low, floors = d["row"]
-        rows = np.array([(dx, dz, heading, w, deep, floor, low, floors, yards.DAM, 0.5, d["crest"], s["flow"], 0.0)], dtype=np.float32)
+        rows = np.array([(dx, dz, heading, w, deep, floor, low, floors, yards.DAM, 0.5, d["crest"], s["flow"], d["river"])], dtype=np.float32)
         out.append({"name": s["name"][0], "square": [int(t) for t in s["at"][0]], "function": dams.FUNCTION, "tier": SITE, "people": 0, "temp": s["temp"][0], "dry": s["dry"][0], "x": d["x"], "z": d["z"],
                     "i0": d["i0"], "j0": d["j0"], "level": d["level"], "far": d["far"], "houses": rows, "made": d})
     return out

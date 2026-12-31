@@ -465,6 +465,8 @@ namespace SP2TerrainDiffusion.Civil
             Set(h, square, h.Floor);
             float half = 0.5f * h.Width, deep = h.Depth - Crest, lake = -0.5f * h.Depth, edge = lake + Crest, toe = 0.5f * h.Depth, own = 0.5f * Math.Min(h.LotWidth, h.Width);
             float spill = 0.5f * Math.Max(9f, Math.Min(27f, 5f + 2.3f * (float)Math.Sqrt(Math.Max(h.LotDepth, 0f)))), slope = deep * 1.4142f;
+            // The water runs down where the river is (m along the crest from its middle), the power house on the side with more room.
+            float room = Math.Max(0f, own - spill - 30f), river = Math.Max(-room, Math.Min(room, h.Setback));
             int bays = Math.Max(2, (int)Math.Round(2f * half / 30f));
             float bay = 2f * half / bays;
             for (int i = 0; i < bays; i++)
@@ -498,10 +500,14 @@ namespace SP2TerrainDiffusion.Civil
             for (int i = 1; i < bays; i++)
             {
                 float a = -half + i * bay;
-                if (Math.Abs(a) > spill + 4f) Rib(a, 1.3f, 1.5f, edge, deep);
+                if (Math.Abs(a - river) > spill + 4f) Rib(a, 1.3f, 1.5f, edge, deep);
             }
-            foreach (float s in new[] { -1f, 1f }) Rib(s * (spill + 1.4f), 1.4f, 3f, edge, deep);
+            foreach (float s in new[] { -1f, 1f }) Rib(river + s * (spill + 1.4f), 1.4f, 3f, edge, deep);
+            ox += river * cos;
+            oz -= river * sin;
             Spillway(spill, edge, deep);
+            ox -= river * cos;
+            oz += river * sin;
 
             foreach (float b in new[] { lake + 0.55f, edge - 0.55f })
             {
@@ -512,10 +518,14 @@ namespace SP2TerrainDiffusion.Civil
                 for (int i = 0; i < n; i++) Block(new Box(-own + (i + 0.5f) * 2f * own / n, b, 0.9f, 0.55f), 1.25f, 2.15f, Part.Base, 3f, false);
             }
             // Towers on the lake's side: at both ends and where the water is taken in.
-            float side = h.Luck < 0.5f ? 1f : -1f, intake = side * (spill + 20f);
+            float side = river > 1f ? -1f : river < -1f ? 1f : h.Luck < 0.5f ? 1f : -1f, intake = river + side * (spill + 20f);
             foreach (float s in new[] { -1f, 1f }) Keep(new Box(s * (own - 7f), lake - 1f, 4.6f, 4.6f), -Math.Min(deep, 26f), 12f, true);
             Keep(new Box(intake, lake - 2.5f, 5.2f, 4.2f), -deep, 7f, false);
+            ox += river * cos;
+            oz -= river * sin;
             Works(side, spill, edge, toe, deep);
+            ox -= river * cos;
+            oz += river * sin;
             if (!far)
             {
                 flat = 0f;

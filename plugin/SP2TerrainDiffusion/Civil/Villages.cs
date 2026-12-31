@@ -75,7 +75,7 @@ namespace SP2TerrainDiffusion.Civil
             "farming", "logging", "fishing", "mining", "quarrying", "trade", "roadside",
             "hydro", "nuclear", "coal", "refinery", "port", "pit", "oil", "wind", "solar", "dish", "lighthouse", "lookout", "mast", "fuel", "power",
         };
-        private const int Version = 7;
+        private const int Version = 8;
         public const int Columns = 13;    // of a building in the files
         private const float Cell = 64f, Margin = 40f;    // m: Distance() looks that far
         public const float Far = Margin;

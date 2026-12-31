@@ -17,7 +17,7 @@ from .. import drainage as D, valleys
 from ..blocks import BLOCK as SIDE
 from . import airfields, settle, sites, yards
 
-VERSION = 7  # goes up when a rule changes: the villages are laid again and only the ground under them changes
+VERSION = 8  # goes up when a rule changes: the villages are laid again and only the ground under them changes
 
 HOUSE, BARN, HALL, WORK, BLOCK, DEPOT = range(6)  # kinds of buildings; HALL: church, school or market, in the middle; WORK: what the place lives
 # on; BLOCK, DEPOT: flats, offices and warehouses of cities; the kinds after these: yards.py
