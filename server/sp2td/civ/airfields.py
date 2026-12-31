@@ -499,6 +499,9 @@ class Store:
         s = villages_.shape(villages, h, levels, i0, j0, step, self.spacing)
         return keep(fields, h, roads_.shape(roads, s, levels, i0, j0, step, self.spacing), i0, j0, step, self.spacing)
 
+    def behind_dams(self, levels: np.ndarray | None, i0: int, j0: int, step: float) -> np.ndarray | None:
+        return levels if levels is None else dams.behind(self.known((i0 + SIDE // 2) // SIDE, (j0 + SIDE // 2) // SIDE)[1], levels, i0, j0, step, self.spacing)
+
     def shape_fine(self, h: np.ndarray, u: int, v: int, i0: int, j0: int, step: float, levels: np.ndarray | None = None) -> np.ndarray:
         """levels: the unit's water levels every half px."""
         fields, villages, roads = self.known((i0 + SIDE // 2) // SIDE, (j0 + SIDE // 2) // SIDE)

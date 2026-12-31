@@ -495,6 +495,7 @@ class Server:
         with self.fine_lock:  # the airfields' thread holds it while it publishes them
             i0, j0 = terrainsr.origin(job.bi, job.bj)
             bare = h15
+            levels = w.air.behind_dams(levels, i0, j0, 0.5)
             h, h15 = (w.air.shape_fine(a, job.bi, job.bj, i0, j0, step, levels) for a, step in ((h, 0.25), (h15, 0.5)))
             levels = roads.dry_out(bare, h15, levels, np.minimum(ndimage.minimum_filter(h, 5)[::2, ::2], h15))
             near = {(a, b): w.store.read_fine(a, b) for a in range(job.bi - 1, job.bi + 2) for b in range(job.bj - 1, job.bj + 2)}

@@ -348,6 +348,30 @@ def flood(places: list, h: np.ndarray, levels: np.ndarray | None, i0: float, j0:
     return out
 
 
+def behind(places: list, levels: np.ndarray, i0: float, j0: float, step: float, spacing: float) -> np.ndarray:
+    """Finer levels taken from a block's: between its last sample of a lake and the first one behind the wall they came out in the middle, water above the foot.
+    There the sheet is what it is 45 m farther down the river, if that is lower."""
+    out = levels
+    for v in of(places):
+        found = _part(v, levels.shape, i0, j0, step, spacing)
+        if found is None:
+            continue
+        at, _, s, t = found
+        near = (np.abs(t) < 0.5 * float(v["houses"][0][3]) + 45.0) & (s > CORE[0]) & (s < CORE[0] + 60.0)
+        if not near.any():
+            continue
+        # one sample towards more s, from the frame itself
+        d = np.array([s[1, 0] - s[0, 0], s[0, 1] - s[0, 0]]) if min(s.shape) > 1 else np.zeros(2)
+        d *= 45.0 / max(float((d * d).sum()), 1e-9)
+        i, j = np.nonzero(near)
+        i, j = i + at[0].start, j + at[1].start
+        n, m = levels.shape
+        down = levels[np.clip(np.rint(i + d[0]).astype(int), 0, n - 1), np.clip(np.rint(j + d[1]).astype(int), 0, m - 1)]
+        out = np.array(out)
+        out[i, j] = np.minimum(out[i, j], down)
+    return out
+
+
 def lines(places: list, rivers: list, i0: float, j0: float, spacing: float) -> list | None:
     """A block's rivers (n x 4: row, column, level, width; px from its first sample) without what lies in the lakes or under the dams; None: nothing changes."""
     changed = False
